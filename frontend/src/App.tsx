@@ -54,7 +54,12 @@ export default function App() {
   const [selectedClipIdx, setSelectedClipIdx] = useState<number>(0);
   const [trimModalOpen, setTrimModalOpen] = useState<boolean>(false);
   const [showAdvancedDirector, setShowAdvancedDirector] = useState<boolean>(false);
-  const [showRemotePairing, setShowRemotePairing] = useState<boolean>(false);
+  const isNativeApp =
+    typeof window !== 'undefined' &&
+    ((window as any).Capacitor?.isNativePlatform?.() || window.location.protocol === 'capacitor:');
+  const needsMobileSetup = isNativeApp && !getHostUrl();
+  const [showRemotePairing, setShowRemotePairing] = useState<boolean>(needsMobileSetup);
+  const [connError, setConnError] = useState<boolean>(false);
   const [audioSection, setAudioSection] = useState<'overlays' | 'subtitles' | 'music' | 'voiceover'>('music');
 
   const [toast, setToast] = useState('');
@@ -128,13 +133,19 @@ export default function App() {
       ]);
       setCatalogs(cats);
       setProjects(projs);
+      setConnError(false);
       if (projs.length > 0 && !activeProjectId) {
         setActiveProjectId(projs[0].id);
       } else if (projs.length === 0) {
         setTab('projects');
       }
     } catch (e: any) {
-      notify(e.message || '連線失敗，請先於「系統資安」頁完成裝置配對');
+      setConnError(true);
+      if (isNativeApp) {
+        setTab('system');
+        setShowRemotePairing(true);
+      }
+      notify(e.message || '連線失敗，請先於「系統」頁設定電腦主機位址並完成配對');
     }
   };
 
@@ -515,6 +526,27 @@ export default function App() {
       {toast && <div className="toast">{toast}</div>}
 
       <main className="studio-shell">
+        {(needsMobileSetup || (isNativeApp && connError)) && tab !== 'system' && (
+          <div className="card" style={{ borderColor: 'var(--teal)', background: 'rgba(20, 184, 166, 0.10)' }}>
+            <div className="row" style={{ justifyContent: 'space-between', gap: 10 }}>
+              <div>
+                <strong style={{ fontSize: 14 }}>📱 首次使用手機 App，請先連線到你的電腦主機</strong>
+                <div className="muted" style={{ marginTop: 3 }}>
+                  輸入電腦的 Tailscale 或區網位址（例如 <code>http://100.x.x.x:8765</code>）與一次性配對碼即可開始剪輯。
+                </div>
+              </div>
+              <button
+                className="teal-btn"
+                onClick={() => {
+                  setTab('system');
+                  setShowRemotePairing(true);
+                }}
+              >
+                前往設定連線 →
+              </button>
+            </div>
+          </div>
+        )}
         {/* ================= TAB 1: PROJECTS & UPLOAD ================= */}
         {tab === 'projects' && (
           <>

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">旅剪大腦</string>
+    <string name="title_activity_main">旅剪大腦</string>
+    <string name="package_name">com.travelaieditor.studio</string>
+    <string name="custom_url_scheme">com.travelaieditor.studio</string>
+</resources>

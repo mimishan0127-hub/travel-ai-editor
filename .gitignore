@@ -32,5 +32,10 @@ backend/assets/fonts/*.otf
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/android/.gradle/
+frontend/android/build/
+frontend/android/app/build/
+frontend/android/capacitor-cordova-android-plugins/build/
+*.apk
 .DS_Store
 Thumbs.db

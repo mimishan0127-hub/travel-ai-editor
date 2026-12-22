@@ -1,0 +1,9 @@
+{
+  "name": "Travel AI Editor",
+  "short_name": "旅剪大腦",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d0f14",
+  "theme_color": "#0d0f14",
+  "orientation": "portrait"
+}

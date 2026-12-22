@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Secrets & local config (NEVER commit!)
+.env
+.env.local
+*.token
+*.key
+*.pem
+
+# Data & media caches (stored in DATA_DIR, also ignored if placed locally)
+data/
+uploads/
+proxies/
+renders/
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+*.sqlite
+*.db
+
+# Portable fonts (auto-downloaded by setup-windows.ps1 or UI button; excluded from git to keep repo fast)
+backend/assets/fonts/*.ttf
+backend/assets/fonts/*.otf
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+.DS_Store
+Thumbs.db

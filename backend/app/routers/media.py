@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import mimetypes
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +9,7 @@ from fastapi.responses import FileResponse
 from ..config import settings
 from .. import db
 from ..security import require_auth, safe_resolve_under, sanitize_filename
+from ..services.fonts_subtitles import FONT_CATALOG, get_fonts_dir
 
 router = APIRouter(prefix="/api/media", tags=["media"])
 
@@ -62,7 +64,7 @@ def download_render(
     variant: str,
     _user: dict = Depends(require_auth),
 ):
-    if quality not in {"preview_1080p", "final_4k"} or variant not in {"final", "clean"}:
+    if quality not in {"fast_480p", "preview_1080p", "final_4k"} or variant not in {"final", "clean"}:
         raise HTTPException(status_code=400, detail="無效的輸出規格參數")
     proj_safe = sanitize_filename(project_id)
     target = safe_resolve_under(
@@ -92,3 +94,47 @@ def get_cover_image(
     if not target.exists():
         raise HTTPException(status_code=404, detail="尚未產生封面圖")
     return FileResponse(str(target), media_type="image/jpeg", filename=f"{proj_safe}_cover_{ratio}.jpg")
+
+
+@router.get("/audio/{asset_id}")
+def stream_audio_asset(asset_id: str, _user: dict = Depends(require_auth)):
+    """Stream uploaded project background music for live timeline preview."""
+    asset = db.get_asset(asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="找不到配樂素材")
+    raw = asset.get("file_path") or asset.get("normalized_path")
+    if not raw:
+        raise HTTPException(status_code=404, detail="找不到配樂檔案")
+    p = Path(raw).resolve()
+    safe_resolve_under(settings.data_dir, str(p.relative_to(settings.data_dir.resolve())))
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="配樂檔案不存在")
+    mime, _ = mimetypes.guess_type(str(p))
+    return FileResponse(str(p), media_type=mime or "audio/mpeg")
+
+
+@router.get("/font/{font_id}")
+def get_bundled_font(font_id: str, _user: dict = Depends(require_auth)):
+    """Serve bundled portable TTF font so browser live preview matches FFmpeg ASS rendering."""
+    entry = next((f for f in FONT_CATALOG if f["id"] == font_id), None)
+    if not entry:
+        raise HTTPException(status_code=404, detail="找不到字體")
+    fname = entry.get("file") or ""
+    if not fname:
+        raise HTTPException(status_code=404, detail="此字體為系統內建字體，無須下載檔案")
+    portable = (get_fonts_dir() / fname).resolve()
+    if portable.exists():
+        return FileResponse(
+            str(portable),
+            media_type="font/ttf",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    data_font = (settings.data_dir / "fonts" / fname).resolve()
+    if data_font.exists():
+        safe_resolve_under(settings.data_dir, str(data_font.relative_to(settings.data_dir.resolve())))
+        return FileResponse(
+            str(data_font),
+            media_type="font/ttf",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    raise HTTPException(status_code=404, detail="尚未下載此字體檔案")

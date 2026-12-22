@@ -155,7 +155,17 @@ def render_edited_music(
     if y.ndim == 1:
         y = np.stack([y, y], axis=0)  # stereo [2, N]
 
-    segments = music_plan.get("segments") or [{"start": 0.0, "end": music_plan.get("target_duration_sec", 45.0), "role": "full"}]
+    target_dur = float(music_plan.get("target_duration_sec", 45.0))
+    start_offset = max(0.0, float(music_plan.get("start_offset_sec") or 0.0))
+    total_audio_sec = float(y.shape[1] / sr)
+    is_surgery = music_plan.get("music_mode") == "surgery"
+
+    if not is_surgery:
+        # Respect user-chosen music start point (e.g. starting right at the chorus/drop!)
+        clamped_start = min(start_offset, max(0.0, total_audio_sec - 2.0))
+        segments = [{"start": clamped_start, "end": min(total_audio_sec, clamped_start + target_dur), "role": "continuous"}]
+    else:
+        segments = music_plan.get("segments") or [{"start": 0.0, "end": target_dur, "role": "full"}]
     xfade_samples = int(0.18 * sr)
 
     assembled: Optional[np.ndarray] = None
@@ -183,15 +193,14 @@ def render_edited_music(
                 assembled = np.concatenate([assembled, piece], axis=1)
 
     if assembled is None:
-        assembled = y[:, : min(y.shape[1], int(music_plan.get("target_duration_sec", 45.0) * sr))].copy()
+        assembled = y[:, : min(y.shape[1], int(target_dur * sr))].copy()
 
-    target_samples = int(music_plan.get("target_duration_sec", 45.0) * sr)
+    target_samples = int(target_dur * sr)
     if assembled.shape[1] > target_samples:
         assembled = assembled[:, :target_samples]
 
     # Silence Drop: only apply in explicit 'surgery' mode (never mute vocal lyrics mid-sentence in continuous mode)
     drop_sec = music_plan.get("drop_sec")
-    is_surgery = music_plan.get("music_mode") == "surgery"
     if is_surgery and silence_drop_enabled and drop_sec and drop_sec > 2.5 and drop_sec * sr < assembled.shape[1] - sr:
         drop_idx = int(drop_sec * sr)
         dip_len = int(0.55 * sr)
@@ -204,8 +213,13 @@ def render_edited_music(
             env[-ramp:] = np.linspace(0.06, 1.0, ramp)
         assembled[:, dip_start : dip_start + len(env)] *= env[None, :]
 
-    # Natural 1.6s outro fade
-    fade_out_len = min(int(1.6 * sr), assembled.shape[1] // 4)
+    # Smooth customizable Intro Fade-In & Outro Fade-Out
+    fade_in_sec = max(0.0, min(5.0, float(music_plan.get("fade_in_sec") if music_plan.get("fade_in_sec") is not None else 0.6)))
+    fade_out_sec = max(0.0, min(6.0, float(music_plan.get("fade_out_sec") if music_plan.get("fade_out_sec") is not None else 1.6)))
+    fade_in_len = min(int(fade_in_sec * sr), assembled.shape[1] // 4)
+    if fade_in_len > 16:
+        assembled[:, :fade_in_len] *= np.linspace(0.0, 1.0, fade_in_len)[None, :]
+    fade_out_len = min(int(fade_out_sec * sr), assembled.shape[1] // 4)
     if fade_out_len > 16:
         assembled[:, -fade_out_len:] *= np.linspace(1.0, 0.0, fade_out_len)[None, :]
 

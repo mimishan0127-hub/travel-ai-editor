@@ -109,6 +109,8 @@ export interface TimelineDocument {
   transition_style?: 'hard_cut_focus' | 'energy_peaks' | 'cinematic_dissolve';
   ken_burns_enabled?: boolean;
   cinema_bookends_enabled?: boolean;
+  intro_transition?: string;
+  outro_transition?: string;
   auto_color_match_enabled?: boolean;
   use_preference_memory?: boolean;
   opening_title: string;
@@ -128,6 +130,10 @@ export interface TimelineDocument {
     asset_id?: string | null;
     original_name: string;
     bpm: number;
+    track_duration_sec?: number;
+    start_offset_sec?: number;
+    fade_in_sec?: number;
+    fade_out_sec?: number;
     target_duration_sec: number;
     drop_sec?: number | null;
   };
@@ -161,6 +167,16 @@ export interface Catalogs {
   emotions: { id: string; label: string; tone: string }[];
   luts: { id: string; name: string; category: string; desc: string }[];
   transitions: { id: string; name: string; category: string }[];
-  fonts: { id: string; name: string; style: string; category?: string; desc: string; installed?: boolean }[];
+  fonts: {
+    id: string;
+    name: string;
+    style?: string;
+    category?: string;
+    family?: string;
+    file?: string;
+    fallback?: string;
+    desc: string;
+    installed?: boolean;
+  }[];
   voices: { id: string; name: string }[];
 }

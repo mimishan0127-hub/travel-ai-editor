@@ -98,6 +98,10 @@ class MusicPlan(BaseModel):
     original_name: str = ""
     music_mode: Literal["continuous", "surgery"] = "continuous"
     bpm: float = 110.0
+    track_duration_sec: float = 0.0
+    start_offset_sec: float = Field(default=0.0, ge=0.0)
+    fade_in_sec: float = Field(default=0.6, ge=0.0, le=5.0)
+    fade_out_sec: float = Field(default=1.6, ge=0.0, le=6.0)
     target_duration_sec: float = 45.0
     drop_sec: Optional[float] = None
     energy_peaks: List[float] = Field(default_factory=list)
@@ -121,6 +125,8 @@ class TimelineDocument(BaseModel):
     transition_style: Literal["hard_cut_focus", "energy_peaks", "cinematic_dissolve"] = "energy_peaks"
     ken_burns_enabled: bool = True
     cinema_bookends_enabled: bool = True
+    intro_transition: str = "fade_black"
+    outro_transition: str = "fade_black"
     auto_color_match_enabled: bool = True
     use_preference_memory: bool = True
     opening_title: str = ""
@@ -159,6 +165,8 @@ class GenerateTimelineRequest(BaseModel):
     transition_style: Literal["hard_cut_focus", "energy_peaks", "cinematic_dissolve"] = "energy_peaks"
     ken_burns_enabled: bool = True
     cinema_bookends_enabled: bool = True
+    intro_transition: str = "fade_black"
+    outro_transition: str = "fade_black"
     auto_color_match_enabled: bool = True
     use_preference_memory: bool = True
     opening_title: str = ""
@@ -178,7 +186,7 @@ class GenerateTimelineRequest(BaseModel):
 
 
 class RenderRequest(BaseModel):
-    quality: Literal["preview_1080p", "final_4k"] = "preview_1080p"
+    quality: Literal["fast_480p", "preview_1080p", "final_4k"] = "preview_1080p"
     fps: Literal[30, 60] = 30
     bitrate_quality: int = Field(default=70, ge=0, le=100)  # 0-100 位元率精細微調
     export_clean_feed: bool = True  # 同時輸出無字幕乾淨備份版

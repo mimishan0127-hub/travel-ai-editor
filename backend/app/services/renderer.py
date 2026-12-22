@@ -30,28 +30,38 @@ def _filter_complex_script_flag() -> str:
     return "-/filter_complex"
 
 
-# 20 curated transitions (default remains Hard Cut 75-85% per Pro-Editor Brain)
+# 30 curated transitions (default remains Hard Cut 75-85% per Pro-Editor Brain)
 TRANSITION_CATALOG: List[Dict[str, str]] = [
     {"id": "hard_cut", "name": "硬切 (Hard Cut)", "category": "電影基礎", "xfade": ""},
     {"id": "cross_dissolve", "name": "交叉淡化 (Cross Dissolve)", "category": "電影基礎", "xfade": "fade"},
     {"id": "fade_black", "name": "淡入黑場 (Fade to Black)", "category": "電影基礎", "xfade": "fadeblack"},
     {"id": "fade_white", "name": "淡入白場 (Fade to White)", "category": "電影基礎", "xfade": "fadewhite"},
     {"id": "dip_warm", "name": "暖灰疊化 (Dip to Warm)", "category": "電影基礎", "xfade": "fadegrays"},
+    {"id": "dissolve", "name": "顆粒溶解 (Dissolve)", "category": "電影基礎", "xfade": "dissolve"},
     {"id": "whip_pan_left", "name": "左甩鏡 (Whip Pan Left)", "category": "動感運鏡", "xfade": "smoothleft"},
     {"id": "whip_pan_right", "name": "右甩鏡 (Whip Pan Right)", "category": "動感運鏡", "xfade": "smoothright"},
+    {"id": "smooth_up", "name": "柔滑上推 (Smooth Up)", "category": "動感運鏡", "xfade": "smoothup"},
+    {"id": "smooth_down", "name": "柔滑下推 (Smooth Down)", "category": "動感運鏡", "xfade": "smoothdown"},
+    {"id": "slide_left", "name": "左滑切換 (Slide Left)", "category": "動感運鏡", "xfade": "slideleft"},
+    {"id": "slide_right", "name": "右滑切換 (Slide Right)", "category": "動感運鏡", "xfade": "slideright"},
     {"id": "slide_up", "name": "上推過渡 (Slide Up)", "category": "動感運鏡", "xfade": "slideup"},
     {"id": "slide_down", "name": "下推過渡 (Slide Down)", "category": "動感運鏡", "xfade": "slidedown"},
     {"id": "zoom_in", "name": "推近縮放 (Zoom In)", "category": "動感運鏡", "xfade": "zoomin"},
     {"id": "zoom_out", "name": "垂直擠壓 (Squeeze Out)", "category": "動感運鏡", "xfade": "squeezev"},
-    {"id": "smooth_rotate", "name": "對角切換 (Diagonal)", "category": "動感運鏡", "xfade": "diagtl"},
+    {"id": "squeeze_h", "name": "水平擠壓 (Squeeze H)", "category": "動感運鏡", "xfade": "squeezeh"},
+    {"id": "smooth_rotate", "name": "左上斜切 (Diag TL)", "category": "幾何遮罩", "xfade": "diagtl"},
+    {"id": "diag_tr", "name": "右上斜切 (Diag TR)", "category": "幾何遮罩", "xfade": "diagtr"},
     {"id": "wipe_left", "name": "向左擦拭 (Wipe Left)", "category": "幾何遮罩", "xfade": "wipeleft"},
     {"id": "wipe_right", "name": "向右擦拭 (Wipe Right)", "category": "幾何遮罩", "xfade": "wiperight"},
     {"id": "wipe_up", "name": "向上拉簾 (Wipe Up)", "category": "幾何遮罩", "xfade": "wipeup"},
     {"id": "wipe_down", "name": "向下拉簾 (Wipe Down)", "category": "幾何遮罩", "xfade": "wipedown"},
     {"id": "circle_open", "name": "圓形展開 (Circle Open)", "category": "幾何遮罩", "xfade": "circleopen"},
     {"id": "circle_close", "name": "圓形收合 (Circle Close)", "category": "幾何遮罩", "xfade": "circleclose"},
+    {"id": "rect_crop", "name": "矩形收展 (Rect Crop)", "category": "幾何遮罩", "xfade": "rectcrop"},
+    {"id": "horz_open", "name": "電影雙開門 (Curtain Open)", "category": "風格點綴", "xfade": "horzopen"},
     {"id": "radial_scan", "name": "徑向掃描 (Radial)", "category": "風格點綴", "xfade": "radial"},
     {"id": "smooth_blur", "name": "柔和模糊 (Smooth Blur)", "category": "風格點綴", "xfade": "hblur"},
+    {"id": "pixelize", "name": "復古像素 (Pixelize)", "category": "風格點綴", "xfade": "pixelize"},
 ]
 
 XFADE_MAP = {t["id"]: t["xfade"] for t in TRANSITION_CATALOG}
@@ -68,6 +78,8 @@ def _escape_ffmpeg_filter_path(p: Path) -> str:
 def _resolve_dimensions(aspect_ratio: str, quality: str) -> Tuple[int, int]:
     if quality == "final_4k":
         return (2160, 3840) if aspect_ratio == "9:16" else (3840, 2160)
+    if quality == "fast_480p":
+        return (480, 854) if aspect_ratio == "9:16" else (854, 480)
     return (1080, 1920) if aspect_ratio == "9:16" else (1920, 1080)
 
 
@@ -131,7 +143,9 @@ def _estimate_clip_color_match(src_video: Path, in_sec: float, dur: float) -> Tu
 
 
 def _compute_bitrate_args(quality: str, fps: int, bitrate_quality: int) -> List[str]:
-    """Map 0-100 bitrate slider + 1080p/4K + 30/60fps into crisp, predictable FFmpeg bitrate flags."""
+    """Map 0-100 bitrate slider + 480p/1080p/4K + 30/60fps into crisp, predictable FFmpeg bitrate flags."""
+    if quality == "fast_480p":
+        return ["-b:v", "1400k", "-maxrate", "1800k", "-bufsize", "2800k"]
     q = max(0, min(100, int(bitrate_quality))) / 100.0
     fps_mult = 1.35 if fps >= 60 else 1.0
     if quality == "final_4k":
@@ -347,11 +361,26 @@ def render_timeline_video(
         v_dur = _probe_video_stream_duration(seg_file)
         seg_durs.append(max(0.5, v_dur))
 
-    # 2. Stitch segments with 20 transitions via -filter_complex_script
+    # 2. Stitch segments with 30 transitions + custom intro/outro bookends via -filter_complex_script
     report(0.55, "正在串接鏡頭與轉場特效...")
     stitched_path = cache_dir / f"stitched_{quality}_{fps}fps.mp4"
+    eff_intro = timeline.intro_transition if timeline.intro_transition else ("fade_black" if timeline.cinema_bookends_enabled else "hard_cut")
+    eff_outro = timeline.outro_transition if timeline.outro_transition else ("fade_black" if timeline.cinema_bookends_enabled else "hard_cut")
     _stitch_segments_with_transitions(
-        seg_paths, seg_durs, timeline.clips, stitched_path, cache_dir, enc, fps, bitrate_args, timeline.cinema_bookends_enabled
+        seg_paths,
+        seg_durs,
+        timeline.clips,
+        stitched_path,
+        cache_dir,
+        enc,
+        fps,
+        bitrate_args,
+        timeline.cinema_bookends_enabled,
+        fast_preset=(quality == "fast_480p"),
+        intro_transition=eff_intro,
+        outro_transition=eff_outro,
+        width=width,
+        height=height,
     )
     stitched_dur = max(1.0, probe_media(stitched_path).get("duration_sec", timeline.target_duration_sec))
 
@@ -402,7 +431,7 @@ def render_timeline_video(
             "-c:v",
             "libx264",
             "-preset",
-            "veryfast",
+            "ultrafast" if quality == "fast_480p" else "veryfast",
             "-profile:v",
             "high",
             "-level",
@@ -455,8 +484,15 @@ def _stitch_segments_with_transitions(
     fps: int = 30,
     bitrate_args: Optional[List[str]] = None,
     cinema_bookends: bool = True,
+    fast_preset: bool = False,
+    intro_transition: str = "fade_black",
+    outro_transition: str = "fade_black",
+    width: int = 1080,
+    height: int = 1920,
 ) -> None:
-    if len(seg_paths) == 1:
+    intro_id = intro_transition if intro_transition else ("fade_black" if cinema_bookends else "hard_cut")
+    outro_id = outro_transition if outro_transition else ("fade_black" if cinema_bookends else "hard_cut")
+    if len(seg_paths) == 1 and intro_id == "hard_cut" and outro_id == "hard_cut":
         shutil.copy2(seg_paths[0], out_path)
         return
 
@@ -464,17 +500,21 @@ def _stitch_segments_with_transitions(
     for p in seg_paths:
         args += ["-i", str(p)]
 
-    has_xfade = any(XFADE_MAP.get(c.transition_in, "") for c in clips[1:])
+    has_xfade = len(seg_paths) > 1 and any(XFADE_MAP.get(c.transition_in, "") for c in clips[1:])
     filter_lines: List[str] = []
 
     for i in range(len(seg_paths)):
         filter_lines.append(f"[{i}:v]settb=AVTB,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[vin{i}]")
         filter_lines.append(f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[ain{i}]")
 
-    if not has_xfade:
+    if len(seg_paths) == 1:
+        v_out, a_out = "[vin0]", "[ain0]"
+        accum_dur = seg_durs[0]
+    elif not has_xfade:
         inputs = "".join(f"[vin{i}][ain{i}]" for i in range(len(seg_paths)))
         filter_lines.append(f"{inputs}concat=n={len(seg_paths)}:v=1:a=1[vcat][acat]")
         v_out, a_out = "[vcat]", "[acat]"
+        accum_dur = sum(seg_durs)
     else:
         # Group consecutive hard-cut clips into concat chunks first, then apply xfade ONLY at actual transition points!
         # This eliminates the classic FFmpeg xfade offset drift freeze across 15-30+ clips!
@@ -531,11 +571,50 @@ def _stitch_segments_with_transitions(
             cur_v, cur_a = next_v, next_a
         v_out, a_out = cur_v, cur_a
 
-    if cinema_bookends:
-        est_final_dur = accum_dur if has_xfade else sum(seg_durs)
-        fade_out_st = max(0.6, est_final_dur - 1.25)
-        filter_lines.append(f"{v_out}fade=t=in:st=0:d=0.45,fade=t=out:st={fade_out_st:.3f}:d=1.20[v_bookend]")
-        v_out = "[v_bookend]"
+    est_final_dur = accum_dur if (has_xfade or len(seg_paths) == 1) else sum(seg_durs)
+
+    # Apply Intro Transition (before Clip #1)
+    if intro_id and intro_id != "hard_cut":
+        if intro_id in {"fade_black", "cross_dissolve", "dip_warm"}:
+            filter_lines.append(f"{v_out}fade=t=in:st=0:d=0.55[v_intro]")
+            v_out = "[v_intro]"
+        elif intro_id == "fade_white":
+            filter_lines.append(f"{v_out}fade=t=in:st=0:d=0.55:color=white[v_intro]")
+            v_out = "[v_intro]"
+        else:
+            xf_intro = XFADE_MAP.get(intro_id, "fade")
+            if xf_intro:
+                in_d = min(0.60, max(0.25, est_final_dur * 0.25))
+                filter_lines.append(
+                    f"color=c=black:s={width}x{height}:r={fps}:d={in_d + 0.05:.3f},settb=AVTB,format=yuv420p[intro_blk]"
+                )
+                filter_lines.append(
+                    f"[intro_blk]{v_out}xfade=transition={xf_intro}:duration={in_d:.3f}:offset=0.000[v_intro]"
+                )
+                v_out = "[v_intro]"
+
+    # Apply Outro Transition (after Last Clip)
+    if outro_id and outro_id != "hard_cut" and est_final_dur > 0.8:
+        if outro_id in {"fade_black", "cross_dissolve", "dip_warm"}:
+            fade_out_st = max(0.3, est_final_dur - 1.15)
+            filter_lines.append(f"{v_out}fade=t=out:st={fade_out_st:.3f}:d=1.10[v_outro]")
+            v_out = "[v_outro]"
+        elif outro_id == "fade_white":
+            fade_out_st = max(0.3, est_final_dur - 1.15)
+            filter_lines.append(f"{v_out}fade=t=out:st={fade_out_st:.3f}:d=1.10:color=white[v_outro]")
+            v_out = "[v_outro]"
+        else:
+            xf_outro = XFADE_MAP.get(outro_id, "fade")
+            if xf_outro:
+                out_d = min(0.85, max(0.25, est_final_dur * 0.25))
+                out_off = max(0.2, est_final_dur - out_d - 0.05)
+                filter_lines.append(
+                    f"color=c=black:s={width}x{height}:r={fps}:d={out_d + 0.15:.3f},settb=AVTB,format=yuv420p[outro_blk]"
+                )
+                filter_lines.append(
+                    f"{v_out}[outro_blk]xfade=transition={xf_outro}:duration={out_d:.3f}:offset={out_off:.3f}[v_outro]"
+                )
+                v_out = "[v_outro]"
 
     script_file = cache_dir / "stitch_graph.ffscript"
     script_file.write_text(";\n".join(filter_lines), encoding="utf-8")
@@ -577,7 +656,8 @@ def _stitch_segments_with_transitions(
         return run_cmd(cmd, timeout=1200)
 
     # Always encode final stitched master with clean libx264 High@4.1 yuv420p (eliminates Intel QSV rainbow macroblock corruption in browsers!)
-    res = _run_stitch("libx264", ["-preset", "veryfast", "-profile:v", "high", "-level", "4.1", "-g", str(fps), *b_args])
+    preset_name = "ultrafast" if fast_preset else "veryfast"
+    res = _run_stitch("libx264", ["-preset", preset_name, "-profile:v", "high", "-level", "4.1", "-g", str(fps), *b_args])
     if res.returncode != 0 and has_xfade:
         fb_lines: List[str] = []
         for i in range(len(seg_paths)):
@@ -592,7 +672,7 @@ def _stitch_segments_with_transitions(
             v_fb = "[v_bk]"
         script_file.write_text(";\n".join(fb_lines), encoding="utf-8")
         v_out, a_out = v_fb, "[acat]"
-        res = _run_stitch("libx264", ["-preset", "veryfast", "-profile:v", "high", "-level", "4.1", "-g", str(fps), *b_args])
+        res = _run_stitch("libx264", ["-preset", preset_name, "-profile:v", "high", "-level", "4.1", "-g", str(fps), *b_args])
     if res.returncode != 0:
         raise RuntimeError(f"轉場串接失敗：{res.stderr[-500:]}")
 
@@ -606,7 +686,7 @@ def _build_smooth_ducking_expr(timeline: TimelineDocument, base_gain: float, duc
     windows: List[Tuple[float, float]] = []
     t = 0.0
     for c in timeline.clips:
-        dur = c.duration_sec
+        dur = c.duration_sec / max(0.5, float(c.speed or 1.0))
         if c.keep_original_audio and c.original_audio_gain >= 0.65:
             windows.append((max(0.0, t - 0.15), t + dur + 0.15))
         t += dur

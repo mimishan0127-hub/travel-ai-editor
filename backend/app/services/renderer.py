@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -13,6 +15,20 @@ from .ffmpeg_utils import detect_hardware_encoder, probe_media, run_cmd
 from .fonts_subtitles import generate_ass_subtitles, get_fonts_dir, synthesize_voiceover_sync
 from .lut_generator import get_lut_path
 from .music_engine import render_edited_music
+
+@lru_cache(maxsize=1)
+def _filter_complex_script_flag() -> str:
+    """FFmpeg 7/8/9 uses '-/filter_complex'; FFmpeg 6.x and older uses '-filter_complex_script'."""
+    try:
+        res = run_cmd([settings.ffmpeg_bin, "-version"], timeout=10)
+        first_line = (res.stdout or "").splitlines()[0] if res.stdout else ""
+        m = re.search(r"ffmpeg version (\d+)\.", first_line)
+        if m and int(m.group(1)) < 7:
+            return "-filter_complex_script"
+    except Exception:
+        pass
+    return "-/filter_complex"
+
 
 # 20 curated transitions (default remains Hard Cut 75-85% per Pro-Editor Brain)
 TRANSITION_CATALOG: List[Dict[str, str]] = [
@@ -226,7 +242,7 @@ def _render_single_segment(
     script_file.write_text(vf_chain + af_chain, encoding="utf-8")
 
     args += [
-        "-/filter_complex",
+        _filter_complex_script_flag(),
         str(script_file),
         "-map",
         "[vout]",
@@ -529,7 +545,7 @@ def _stitch_segments_with_transitions(
     def _run_stitch(codec: str, extra: List[str]) -> object:
         cmd = [
             *args,
-            "-/filter_complex",
+            _filter_complex_script_flag(),
             str(script_file),
             "-map",
             v_out,
@@ -697,7 +713,7 @@ def _mix_audio_and_loudnorm(
     script_file.write_text(";\n".join(lines), encoding="utf-8")
 
     args += [
-        "-/filter_complex",
+        _filter_complex_script_flag(),
         str(script_file),
         "-map",
         "0:v",

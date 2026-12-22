@@ -1,9 +1,8 @@
 @echo off
-chcp 65001 >nul
-title Travel AI Editor - 專業旅遊剪輯大腦
+title Travel AI Editor - Server
 echo ============================================
-echo   正在啟動 Travel AI Editor（請勿關閉此黑窗）
-echo   啟動完成後會自動打開瀏覽器操作畫面...
+echo   Starting Travel AI Editor (keep window open)
+echo   Browser will open at http://127.0.0.1:8765
 echo ============================================
 cd /d "%~dp0backend"
 start "" cmd /c "timeout /t 3 >nul && start http://127.0.0.1:8765"

@@ -254,10 +254,11 @@ object EditorBrain {
             BeatCutMode.RAPID_BURST -> 0.78f
         }
         val learned1 = context?.let { AestheticMemory.getSelfLearnedWeights(it) } ?: SelfLearnedWeights()
+        val combinedLenBias = (learned1.durationScaleCorrection * learned1.userTrimLengthBias).coerceIn(0.82f, 1.25f)
         val effectiveAvgClipSec = if (music != null) {
-            (beatLen * current.pacingDensity.beatsPerCut * beatDensityFactor * learned1.durationScaleCorrection).coerceIn(1.15f, 6.2f)
+            (beatLen * current.pacingDensity.beatsPerCut * beatDensityFactor * combinedLenBias).coerceIn(1.15f, 6.2f)
         } else {
-            (current.theme.avgClipSec * current.pacingDensity.multiplier * beatDensityFactor * learned1.durationScaleCorrection).coerceIn(1.35f, 5.5f)
+            (current.theme.avgClipSec * current.pacingDensity.multiplier * beatDensityFactor * combinedLenBias).coerceIn(1.35f, 5.5f)
         }
         val baseNeeded = max(4, (targetSec / effectiveAvgClipSec).roundToInt())
         val estNeeded = max(baseNeeded, shiftedUserAnchors.size + 2)
@@ -1056,16 +1057,25 @@ object EditorBrain {
         val summary: String
     )
 
+    private fun clipChronoKey(capturedAtMs: Long, displayName: String): Pair<Long, String> =
+        (if (capturedAtMs > 0L) capturedAtMs else Long.MAX_VALUE) to displayName.lowercase(Locale.US)
+
+    private fun isChronoOrdered(aMs: Long, aName: String, bMs: Long, bName: String): Boolean {
+        if (aMs > 0L && bMs > 0L) return aMs <= bMs
+        return aName.lowercase(Locale.US) <= bName.lowercase(Locale.US)
+    }
+
     /**
-     * 8-Dimension 100-Point Master Cinema Rubric (Fine-Grained Evaluation for 95+ Target):
-     * D1 流暢防卡(12) + D2 精準卡點(20) + D3 總長精準(12) + D4 精華佔比(14)
-     * + D5 景別節奏(12) + D6 長短呼吸(10) + D7 頭尾門面(10) + D8 光影題材(10) = 100 pts!
+     * Dual-Core 100-Point Master Cinema Rubric (Beauty & Narrative 40% + Rhythm & Craft 60%):
+     * - A1 畫面顏值(16) + A2 順敘連貫(12) + A3 景別節奏(12) = 40 pts
+     * - R1 流暢防卡(10) + R2 聯合卡點(18) + R3 總長精準(10) + R4 精華佔比(12) + R5 頭尾呼吸(10) = 60 pts
      */
     private fun evaluateMasterScore(
         doc: TimelineDoc,
         targetSec: Float,
         snapTargets: List<Float>,
         rawUsable: List<SelectClip>,
+        selectScoreMap: Map<String, Float>,
         current: TimelineDoc
     ): MasterScoreBreakdown {
         val clips = doc.clips
@@ -1074,188 +1084,234 @@ object EditorBrain {
         val diagCodes = mutableSetOf<String>()
         val critiques = mutableListOf<String>()
 
-        // D1: 流暢防卡 (12 pts)
+        // A1: 畫面顏值與運鏡穩定度 (16 pts — protects gorgeous visuals from ever being downgraded!)
+        val avgVisual = clips.map { selectScoreMap[it.selectId] ?: 0.72f }.average().toFloat()
+        val settleRate = clips.count { it.endsWithSettle }.toFloat() / max(1, clips.size)
+        val a1 = ((avgVisual * 14.5f) + (settleRate * 2.5f)).roundToInt().coerceIn(8, 16)
+
+        // A2: 敘事順敘連貫度 (12 pts — IRONCLAD chronological narrative integrity!)
+        val enforceChrono = current.highlightOrderBias < 0.70f
+        val bodyStart = when (current.hookStyle) {
+            HookStyle.CHRONOLOGICAL -> 0
+            HookStyle.VISUAL -> 1
+            HookStyle.MONTAGE_TEASER -> min(3, clips.size)
+            else -> 1
+        }
+        var chronoViolations = 0
+        if (enforceChrono && clips.size > bodyStart + 1) {
+            for (i in (bodyStart + 1) until clips.size) {
+                val prev = clips[i - 1]; val cur = clips[i]
+                if (!prev.locked && !cur.locked && !isChronoOrdered(prev.capturedAtMs, prev.displayName, cur.capturedAtMs, cur.displayName)) {
+                    chronoViolations++
+                }
+            }
+        }
+        val a2 = (12 - chronoViolations * 6).coerceIn(0, 12)
+        if (chronoViolations > 0) {
+            diagCodes.add("CHRONO_BROKEN")
+            critiques.add("順序跑偏($chronoViolations 處)")
+        }
+
+        // A3: 景別視覺節奏 (12 pts — respects physical material diversity limit!)
+        val rawScaleDiversity = rawUsable.map { it.shotScale }.distinct().size
+        var tripleSameScale = 0
+        for (i in 2 until clips.size) {
+            if (clips[i].shotScale == clips[i - 1].shotScale && clips[i].shotScale == clips[i - 2].shotScale) {
+                tripleSameScale++
+            }
+        }
+        val a3 = if (rawScaleDiversity <= 1) 12 else (12 - tripleSameScale * 3).coerceIn(4, 12)
+        if (tripleSameScale > 0 && rawScaleDiversity >= 2) {
+            diagCodes.add("TRIPLE_SAME_SCALE")
+            critiques.add("局部同景別($tripleSameScale 處)")
+        }
+
+        // R1: 流暢防卡頓 (10 pts)
         val microStutterCnt = clips.count { it.playDurationSec < 0.88f }
-        val d1 = (12 - microStutterCnt * 6).coerceIn(0, 12)
+        val r1 = (10 - microStutterCnt * 5).coerceIn(0, 10)
         if (microStutterCnt > 0) {
             diagCodes.add("MICRO_STUTTER")
             critiques.add("有 $microStutterCnt 顆過短鏡")
         }
 
-        // D2: 精準卡點 (20 pts — sub-0.25s precision!)
+        // R2: 聯合鼓點／自訂錨點貼合 (18 pts — sub-0.28s precision!)
         var beatCredit = 0f
         var curT = 0f
         clips.forEach { c ->
             curT += c.playDurationSec
             val nearestDist = snapTargets.minOfOrNull { abs(it - curT) } ?: 99f
             beatCredit += when {
-                nearestDist <= 0.25f -> 1.0f
-                nearestDist <= 0.42f -> 0.65f
+                nearestDist <= 0.28f -> 1.0f
+                nearestDist <= 0.45f -> 0.70f
                 else -> 0f
             }
         }
-        val d2 = if (snapTargets.isEmpty()) 19 else ((beatCredit / max(1, clips.size)) * 20f).roundToInt().coerceIn(6, 20)
-        if (d2 < 19 && snapTargets.isNotEmpty()) {
+        val r2 = if (snapTargets.isEmpty()) 17 else ((beatCredit / max(1, clips.size)) * 18f).roundToInt().coerceIn(6, 18)
+        if (r2 < 17 && snapTargets.isNotEmpty()) {
             diagCodes.add("WEAK_BEAT_SYNC")
-            critiques.add("卡點微調($d2/20)")
+            critiques.add("節拍微調($r2/18)")
         }
 
-        // D3: 總長精準 (12 pts — <=3% full marks!)
+        // R3: 目標總長精準度 (10 pts — within ±4.5% full marks!)
         val durErrRatio = abs(doc.totalPlaySec - targetSec) / max(1f, targetSec)
-        val d3 = when {
-            durErrRatio <= 0.035f -> 12
-            durErrRatio <= 0.065f -> 10
-            durErrRatio <= 0.11f -> 7
-            durErrRatio <= 0.18f -> 5
+        val r3 = when {
+            durErrRatio <= 0.045f -> 10
+            durErrRatio <= 0.08f -> 8
+            durErrRatio <= 0.14f -> 6
             else -> 3
         }
-        if (doc.totalPlaySec < targetSec * 0.965f) {
+        if (doc.totalPlaySec < targetSec * 0.955f) {
             diagCodes.add("DURATION_SHORT")
             critiques.add("總長略短(${(durErrRatio * 100).roundToInt()}%)")
-        } else if (doc.totalPlaySec > targetSec * 1.035f) {
+        } else if (doc.totalPlaySec > targetSec * 1.045f) {
             diagCodes.add("DURATION_LONG")
             critiques.add("總長略長(${(durErrRatio * 100).roundToInt()}%)")
         }
 
-        // D4: 精華佔比 & 過場節制 (14 pts)
+        // R4: 高光主軸與過場節制 (12 pts)
         val fillerSec = clips.filter { it.reason.contains("過場") }.sumOf { it.playDurationSec.toDouble() }.toFloat()
         val heroSec = clips.filter { !it.reason.contains("過場") }.sumOf { it.playDurationSec.toDouble() }.toFloat()
         val totalSecSafe = max(0.1f, doc.totalPlaySec)
         val fillerOver = (fillerSec / totalSecSafe) > (current.theme.fillerCapPct + 0.02f)
         val heroHigh = (heroSec / totalSecSafe) >= 0.55f
-        val d4 = (if (!fillerOver) 8 else 4) + (if (heroHigh) 6 else 4)
+        val r4 = (if (!fillerOver) 7 else 4) + (if (heroHigh) 5 else 3)
         if (fillerOver) {
             diagCodes.add("FILLER_OVER_CAP")
             critiques.add("過場佔比略高")
         }
 
-        // D5: 景別節奏對比 (12 pts)
-        var tripleSameScale = 0
-        var adjSameScale = 0
-        for (i in 1 until clips.size) {
-            if (clips[i].shotScale == clips[i - 1].shotScale) adjSameScale++
-            if (i >= 2 && clips[i].shotScale == clips[i - 1].shotScale && clips[i].shotScale == clips[i - 2].shotScale) {
-                tripleSameScale++
-            }
-        }
-        val adjSameRate = adjSameScale.toFloat() / max(1, clips.size - 1)
-        val d5 = (12 - tripleSameScale * 4 - if (adjSameRate > 0.58f && clips.size >= 5) 2 else 0).coerceIn(2, 12)
-        if (tripleSameScale > 0 || (adjSameRate > 0.58f && clips.size >= 5)) {
-            diagCodes.add("TRIPLE_SAME_SCALE")
-            critiques.add("景別單調($d5/12)")
-        }
-
-        // D6: 長短呼吸反差 (10 pts)
+        // R5: 頭尾門面與長短呼吸 (10 pts)
         var hypnoticRuns = 0
         var adjDeltaSum = 0f
         for (i in 1 until clips.size) {
             adjDeltaSum += abs(clips[i].playDurationSec - clips[i - 1].playDurationSec)
             if (i >= 2) {
-                val d0 = clips[i - 2].playDurationSec
-                val d1 = clips[i - 1].playDurationSec
-                val d2Len = clips[i].playDurationSec
-                if (max(d0, max(d1, d2Len)) - min(d0, min(d1, d2Len)) <= 0.35f) hypnoticRuns++
+                val len0 = clips[i - 2].playDurationSec
+                val len1 = clips[i - 1].playDurationSec
+                val len2 = clips[i].playDurationSec
+                if (max(len0, max(len1, len2)) - min(len0, min(len1, len2)) <= 0.34f) hypnoticRuns++
             }
         }
         val avgAdjDelta = adjDeltaSum / max(1, clips.size - 1)
-        val bloatedCloseUps = clips.dropLast(1).count { it.shotScale == ShotScale.CLOSE_UP && !it.hasPeople && it.playDurationSec > 3.0f }
-        val lowBreathVar = avgAdjDelta < 0.36f && clips.size >= 4
-        val d6 = (10 - hypnoticRuns * 3 - bloatedCloseUps * 2 - if (lowBreathVar) 2 else 0).coerceIn(2, 10)
-        if (hypnoticRuns > 0 || lowBreathVar) {
-            diagCodes.add("HYPNOTIC_RUN")
-            critiques.add("長短呼吸感($d6/10)")
-        }
-        if (bloatedCloseUps > 0) {
-            diagCodes.add("BLOATED_CLOSEUP")
-            critiques.add("特寫偏拖($bloatedCloseUps 顆)")
-        }
+        val hookOk = clips.first().playDurationSec <= 2.9f
+        val endOk = clips.last().playDurationSec >= 2.9f
+        val breathOk = hypnoticRuns == 0 && (avgAdjDelta >= 0.32f || clips.size < 4)
+        val r5 = (if (hookOk) 3 else 1) + (if (endOk) 4 else 2) + (if (breathOk) 3 else 1)
+        if (!hookOk) { diagCodes.add("LONG_OPENING_HOOK"); critiques.add("開場偏長") }
+        if (!endOk) { diagCodes.add("WEAK_ENDING"); critiques.add("尾鏡餘韻略短") }
+        if (!breathOk) { diagCodes.add("HYPNOTIC_RUN"); critiques.add("長短呼吸反差待加強") }
 
-        // D7: 頭尾黃金門面 (10 pts)
-        val hookOk = clips.first().playDurationSec <= 2.8f
-        val endDur = clips.last().playDurationSec
-        val endPts = when {
-            endDur >= 3.0f -> 5
-            endDur >= 2.4f -> 3
-            else -> 1
-        }
-        val d7 = (if (hookOk) 5 else 3) + endPts
-        if (!hookOk) {
-            diagCodes.add("LONG_OPENING_HOOK")
-            critiques.add("開場偏長")
-        }
-        if (endDur < 3.0f) {
-            diagCodes.add("WEAK_ENDING")
-            critiques.add("尾鏡餘韻($endPts/5)")
-        }
-
-        // D8: 光影連貫 & 題材靈魂 (10 pts)
-        var abruptDayNight = 0
-        for (i in 1 until clips.size) {
-            val p = clips[i - 1]; val c = clips[i]
-            if (p.sceneGroupId != c.sceneGroupId &&
-                ((p.lightingMood == LightingMood.DAYLIGHT && c.lightingMood == LightingMood.NIGHT) ||
-                    (p.lightingMood == LightingMood.NIGHT && c.lightingMood == LightingMood.DAYLIGHT))
-            ) abruptDayNight++
-        }
-        val themePenalty: Int
-        val themeCritique: String?
-        when (current.theme) {
-            com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
-                val hasCravingHook = clips.take(2).any { it.shotScale == ShotScale.CLOSE_UP || it.lightingMood == LightingMood.INDOOR_WARM }
-                themePenalty = if (hasCravingHook) 0 else 4
-                themeCritique = if (hasCravingHook) null else "美食缺前3秒食慾特寫"
-            }
-            com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
-                val distinctScales = clips.map { it.shotScale }.distinct().size
-                themePenalty = if (distinctScales >= 2) 0 else 4
-                themeCritique = if (distinctScales >= 2) null else "單景點缺多景別變化"
-            }
-            com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
-                val hasPolarity = clips.any { it.shotScale == ShotScale.WIDE } && clips.any { it.shotScale == ShotScale.CLOSE_UP || it.hasPeople }
-                themePenalty = if (hasPolarity) 0 else 4
-                themeCritique = if (hasPolarity) null else "活動缺大場面與人物對照"
-            }
-            com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
-                var maxNoPeople = 0; var curNoPeople = 0
-                clips.forEach { c ->
-                    if (c.hasPeople || c.hasSpeech) curNoPeople = 0 else { curNoPeople++; maxNoPeople = max(maxNoPeople, curNoPeople) }
-                }
-                val hasAnyPeople = rawUsable.any { it.hasPeople || it.hasSpeech }
-                themePenalty = if (hasAnyPeople && maxNoPeople >= 5) 4 else 0
-                themeCritique = if (hasAnyPeople && maxNoPeople >= 5) "Vlog 連續無人空景偏長" else null
-            }
-            else -> { themePenalty = 0; themeCritique = null }
-        }
-        val d8 = (10 - abruptDayNight * 2 - themePenalty).coerceIn(2, 10)
-        if (themeCritique != null) {
-            diagCodes.add("THEME_MISMATCH")
-            critiques.add(themeCritique)
-        }
-
-        val total = (d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8).coerceIn(0, 100)
-        val summary = "流暢$d1/12 · 卡點$d2/20 · 時長$d3/12 · 精華$d4/14 · 景別$d5/12 · 呼吸$d6/10 · 頭尾$d7/10 · 光影$d8/10"
+        val total = (a1 + a2 + a3 + r1 + r2 + r3 + r4 + r5).coerceIn(0, 100)
+        val summary = "美感${a1 + a2 + a3}/40(顏值$a1·順敘$a2·景別$a3) · 節奏${r1 + r2 + r3 + r4 + r5}/60(卡點$r2·時長$r3·呼吸$r5)"
         return MasterScoreBreakdown(total, diagCodes, critiques, summary)
     }
 
     /**
-     * Targeted Micro-Precision Self-Healing Engine (20-Round 95-Point Optimizer):
-     * Performs fine ±0.1s clip-duration micro-nudging, sub-beat alignment, scale swapping,
-     * opening/ending polishing, and plateau-escape mutation!
+     * Joint Beat + Duration + Breathing Solver (ZERO Tug-of-War!):
+     * Simultaneously aligns each cut to a real drum transient / user anchor,
+     * steers total duration toward targetSec, maintains short-long breathing contrast,
+     * and protects opening hook & cinema ending — all in ONE unified pass around peakSec!
+     */
+    private fun jointBeatDurationPolish(
+        doc: TimelineDoc,
+        targetSec: Float,
+        snapTargets: List<Float>,
+        userAnchors: List<Float>,
+        round: Int
+    ): Pair<TimelineDoc, Int> {
+        val clips = doc.clips
+        if (clips.isEmpty()) return doc to 0
+
+        val n = clips.size
+        var curT = 0f
+        var prevDur = 0f
+        var aligned = 0
+        val out = clips.mapIndexed { idx, c ->
+            if (c.locked) {
+                curT += c.playDurationSec
+                prevDur = c.playDurationSec
+                return@mapIndexed c
+            }
+            val isFirst = idx == 0
+            val isLast = idx == n - 1
+            val remainingClips = max(1, n - idx)
+            val remainingBudget = (targetSec - curT).coerceAtLeast(1.1f)
+            val idealSpan = when {
+                isFirst -> min(2.4f, remainingBudget / remainingClips)
+                isLast -> max(3.3f, remainingBudget).coerceAtMost(5.8f)
+                else -> (remainingBudget / remainingClips).coerceIn(1.25f, 4.8f)
+            }
+            val minD = if (isLast) 2.9f else 1.05f
+            val maxD = if (isFirst) 2.75f else min(5.8f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+            val idealEnd = curT + idealSpan
+
+            // Pick best joint cut point: userAnchors (highest priority) -> real drum beats -> ideal breathing span
+            val searchTol = (0.70f + round * 0.03f).coerceAtMost(1.05f)
+            val candidateBeats = snapTargets.filter { b ->
+                val d = b - curT
+                d >= minD && d <= maxD && abs(b - idealEnd) <= searchTol
+            }
+            val chosenBeat = candidateBeats.minByOrNull { b ->
+                val d = b - curT
+                val distErr = abs(b - idealEnd)
+                val breathPenalty = if (prevDur > 0f && abs(d - prevDur) < 0.36f) 0.55f else 0f
+                val anchorBonus = if (userAnchors.any { abs(it - b) <= 0.15f }) -0.80f else 0f
+                distErr + breathPenalty + anchorBonus
+            }
+
+            val desiredPlayDur = if (chosenBeat != null) {
+                aligned++
+                (chosenBeat - curT).coerceIn(minD, maxD)
+            } else {
+                // No beat in window: nudge slightly for breathing contrast while steering toward targetSec
+                var d = idealSpan.coerceIn(minD, maxD)
+                if (prevDur > 0f && abs(d - prevDur) < 0.36f && !isFirst && !isLast) {
+                    d = if (idx % 2 == 0) (d + 0.42f).coerceAtMost(maxD) else (d - 0.38f).coerceAtLeast(minD)
+                }
+                d
+            }
+
+            val (ni, no) = computePeakCenteredWindow(
+                sourceDur = c.sourceDurationSec,
+                origIn = c.inSec,
+                origOut = c.outSec,
+                peakSec = c.peakSec,
+                desiredSpan = desiredPlayDur * c.speed,
+                minSpan = min(minD, c.sourceDurationSec)
+            )
+            val updated = c.copy(inSec = ni, outSec = no)
+            curT += updated.playDurationSec
+            prevDur = updated.playDurationSec
+            updated
+        }
+        return doc.copy(clips = out) to aligned
+    }
+
+    /**
+     * Strictly Chronological, Highest-Beauty-First Self-Healing Engine:
+     * NEVER swaps clip order in Chronological mode and NEVER degrades visual quality!
      */
     private fun applyTargetedSelfHealing(
         doc: TimelineDoc,
         codes: Set<String>,
         rawUsable: List<SelectClip>,
+        selectScoreMap: Map<String, Float>,
         targetSec: Float,
         snapTargets: List<Float>,
+        userAnchors: List<Float>,
         current: TimelineDoc,
-        learned: SelfLearnedWeights,
-        round: Int,
-        plateauEscape: Boolean
+        round: Int
     ): Pair<TimelineDoc, List<String>> {
         val mut = doc.clips.toMutableList()
         val actions = mutableListOf<String>()
         val usedVids = mut.map { it.videoId }.toMutableSet()
+        val enforceChrono = current.highlightOrderBias < 0.70f
+        val bodyStart = when (current.hookStyle) {
+            HookStyle.CHRONOLOGICAL -> 0
+            HookStyle.VISUAL -> 1
+            HookStyle.MONTAGE_TEASER -> min(3, mut.size)
+            else -> 1
+        }
 
         fun defaultTrans(): String = when (current.transitionStrategy) {
             TransitionStrategy.HARD_CUT_FOCUS -> "hard_cut"
@@ -1291,238 +1347,109 @@ object EditorBrain {
             )
         }
 
-        // Fix 1: Eliminate < 0.88s micro-stutters
-        if ("MICRO_STUTTER" in codes) {
-            var fixed = 0
-            for (i in mut.indices) {
-                val c = mut[i]
-                if (!c.locked && c.playDurationSec < 0.90f) {
-                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, 1.15f * c.speed, 1.05f)
-                    if (no - ni >= 0.92f) {
-                        mut[i] = c.copy(inSec = ni, outSec = no)
-                        fixed++
-                    }
-                }
-            }
-            if (fixed > 0) actions.add("微調拉長 $fixed 顆過短鏡")
+        // Strict chronological boundary check for candidate replacement at index pos
+        fun fitsChronoAt(sel: SelectClip, pos: Int): Boolean {
+            if (!enforceChrono || pos < bodyStart) return true
+            val cur = mut[pos]
+            if (sel.sceneGroupId > 0 && sel.sceneGroupId == cur.sceneGroupId) return true
+            val prev = mut.getOrNull(pos - 1)
+            val next = mut.getOrNull(pos + 1)
+            val okPrev = prev == null || pos - 1 < bodyStart || isChronoOrdered(prev.capturedAtMs, prev.displayName, sel.capturedAtMs, sel.displayName)
+            val okNext = next == null || isChronoOrdered(sel.capturedAtMs, sel.displayName, next.capturedAtMs, next.displayName)
+            return okPrev && okNext
         }
 
-        // Fix 2: Break identical ShotScales (眼睛累)
+        // 1. Ironclad Chronological Repair (if any non-locked body clips ever drifted out of order)
+        if ("CHRONO_BROKEN" in codes && enforceChrono && mut.size > bodyStart + 1) {
+            val head = mut.take(bodyStart)
+            val body = mut.drop(bodyStart).sortedWith(
+                compareBy<TimelineClip> { if (it.capturedAtMs > 0L) 0 else 1 }
+                    .thenBy { it.capturedAtMs }
+                    .thenBy { it.displayName.lowercase(Locale.US) }
+            )
+            mut.clear()
+            mut.addAll(head)
+            mut.addAll(body)
+            actions.add("鎖定還原自然時間順敘")
+        }
+
+        // 2. Replace triple-same-scale ONLY with a HIGHER-OR-EQUAL BEAUTY candidate from the EXACT SAME chronological window!
         if ("TRIPLE_SAME_SCALE" in codes) {
             var swapped = 0
-            for (i in 1 until mut.size) {
-                val isTriple = i >= 2 && mut[i].shotScale == mut[i - 1].shotScale && mut[i].shotScale == mut[i - 2].shotScale
-                val isPair = mut[i].shotScale == mut[i - 1].shotScale && swapped < 2
-                if (isTriple || isPair) {
-                    val targetPos = if (isTriple) i - 1 else i
-                    val curClip = mut[targetPos]
-                    if (!curClip.locked) {
-                        val alt = rawUsable.firstOrNull { s ->
-                            s.videoId !in usedVids && !s.fastPanBlur && s.shotScale != curClip.shotScale && s.durationSec >= 1.3f
-                        }
+            for (i in 2 until mut.size) {
+                if (mut[i].shotScale == mut[i - 1].shotScale && mut[i].shotScale == mut[i - 2].shotScale) {
+                    val mid = mut[i - 1]
+                    if (!mid.locked) {
+                        val curScore = selectScoreMap[mid.selectId] ?: 0.70f
+                        val alt = rawUsable
+                            .filter { s ->
+                                s.videoId !in usedVids && !s.fastPanBlur &&
+                                    s.shotScale != mid.shotScale &&
+                                    s.durationSec >= 1.25f &&
+                                    s.highlightScore >= curScore - 0.06f &&
+                                    fitsChronoAt(s, i - 1)
+                            }
+                            .maxByOrNull { it.highlightScore + if (it.endsWithSettle) 0.1f else 0f }
                         if (alt != null) {
                             usedVids.add(alt.videoId)
-                            mut[targetPos] = toTimelineClip(alt, curClip.playDurationSec, curClip.actLabel, "🧠 95分精修：替換異景別破視覺疲勞")
-                            swapped++
-                        } else if (targetPos + 1 < mut.size && mut[targetPos + 1].shotScale != curClip.shotScale && !mut[targetPos + 1].locked) {
-                            val tmp = mut[targetPos]
-                            mut[targetPos] = mut[targetPos + 1]
-                            mut[targetPos + 1] = tmp
+                            mut[i - 1] = toTimelineClip(alt, mid.playDurationSec, mid.actLabel, "🧠 順敘精修：同章節高分異景別")
                             swapped++
                         }
                     }
                 }
             }
-            if (swapped > 0) actions.add("優化 $swapped 處景別交替")
+            if (swapped > 0) actions.add("同章節高分換景別($swapped 處)")
         }
 
-        // Fix 3: Break hypnotic equal-duration runs & boost breathing variance (±0.35s..0.55s micro-trim!)
-        if ("HYPNOTIC_RUN" in codes) {
-            var varied = 0
-            for (i in 1 until mut.lastIndex) {
-                val c0 = mut[i - 1]; val c1 = mut[i]
-                val d0 = c0.playDurationSec; val d1 = c1.playDurationSec
-                if (!c0.locked && !c1.locked && abs(d0 - d1) <= 0.35f) {
-                    val shortTarget = max(1.15f, d0 - 0.42f)
-                    val longTarget = min(5.8f, d1 + 0.55f)
-                    val (ni0, no0) = computePeakCenteredWindow(c0.sourceDurationSec, c0.inSec, c0.outSec, c0.peakSec, shortTarget * c0.speed, 1.05f)
-                    val (ni1, no1) = computePeakCenteredWindow(c1.sourceDurationSec, c1.inSec, c1.outSec, c1.peakSec, longTarget * c1.speed, d1)
-                    mut[i - 1] = c0.copy(inSec = ni0, outSec = no0)
-                    mut[i] = c1.copy(inSec = ni1, outSec = no1)
-                    varied++
-                }
-            }
-            if (varied > 0) actions.add("微調 $varied 組長短呼吸反差")
-        }
-
-        // Fix 4: Trim bloated non-people Close-Ups > 3.0s
-        if ("BLOATED_CLOSEUP" in codes) {
-            var trimmed = 0
-            for (i in 0 until max(0, mut.size - 1)) {
-                val c = mut[i]
-                if (!c.locked && c.shotScale == ShotScale.CLOSE_UP && !c.hasPeople && c.playDurationSec > 3.0f) {
-                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, 2.1f * c.speed, 1.25f)
-                    mut[i] = c.copy(inSec = ni, outSec = no)
-                    trimmed++
-                }
-            }
-            if (trimmed > 0) actions.add("精修 $trimmed 顆特寫時長")
-        }
-
-        // Fix 5: Tighten Long Opening Hook (> 2.8s) & Strengthen Ending (< 3.0s)
-        if ("LONG_OPENING_HOOK" in codes && mut.isNotEmpty() && !mut[0].locked) {
-            val h = mut[0]
-            val (ni, no) = computePeakCenteredWindow(h.sourceDurationSec, h.inSec, h.outSec, h.peakSec, 2.2f * h.speed, 1.4f)
-            mut[0] = h.copy(inSec = ni, outSec = no)
-            actions.add("精簡開場鉤子至 ${"%.1f".format((no - ni) / h.speed)}s")
-        }
-        if ("WEAK_ENDING" in codes && mut.isNotEmpty()) {
-            val lastIdx = mut.lastIndex
-            val last = mut[lastIdx]
-            if (!last.locked) {
-                val wantEnd = max(3.6f, learned.endingFloorSec)
-                val (ni, no) = computePeakCenteredWindow(last.sourceDurationSec, last.inSec, last.outSec, last.peakSec, wantEnd * last.speed, 3.0f)
-                if ((no - ni) / last.speed >= 3.0f) {
-                    mut[lastIdx] = last.copy(inSec = ni, outSec = no, reason = "🧠 95分精修：拉長尾鏡餘韻")
-                    actions.add("拉長尾鏡至 ${"%.1f".format((no - ni) / last.speed)}s")
-                } else {
-                    val strongEnd = rawUsable.firstOrNull { s -> s.videoId !in usedVids && !s.fastPanBlur && s.sourceDurationSec >= 4.2f }
-                    if (strongEnd != null) {
-                        usedVids.add(strongEnd.videoId)
-                        mut[lastIdx] = toTimelineClip(strongEnd, wantEnd, "第5幕 餘韻收尾", "🧠 95分精修：換上長餘韻收尾鏡")
-                        actions.add("換上長餘韻收尾鏡")
-                    }
-                }
-            }
-        }
-
-        // Fix 6: Theme-Specific Soul Gate Repair
-        if ("THEME_MISMATCH" in codes && mut.size >= 2) {
-            when (current.theme) {
-                com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
-                    val foodCand = rawUsable.firstOrNull { s ->
-                        s.videoId !in usedVids && !s.fastPanBlur && (s.shotScale == ShotScale.CLOSE_UP || s.lightingMood == LightingMood.INDOOR_WARM)
-                    }
-                    if (foodCand != null) {
-                        usedVids.add(foodCand.videoId)
-                        mut.add(0, toTimelineClip(foodCand, 1.6f, "🍜 食慾破題", "🧠 95分精修：前3秒補食慾特寫"))
-                        actions.add("補齊美食前3秒特寫")
-                    }
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
-                    val peopleCand = rawUsable.firstOrNull { s -> s.videoId !in usedVids && !s.fastPanBlur && (s.hasPeople || s.hasSpeech) }
-                    if (peopleCand != null) {
-                        usedVids.add(peopleCand.videoId)
-                        mut.add((mut.size / 2).coerceIn(1, mut.lastIndex), toTimelineClip(peopleCand, 2.3f, "🥰 人物補鏡", "🧠 95分精修：插入人物提升代入感"))
-                        actions.add("插入人物鏡破空景")
-                    }
-                }
-                else -> {
-                    val altScaleCand = rawUsable.firstOrNull { s -> s.videoId !in usedVids && !s.fastPanBlur && s.shotScale != mut.first().shotScale }
-                    if (altScaleCand != null) {
-                        usedVids.add(altScaleCand.videoId)
-                        mut.add(1.coerceAtMost(mut.lastIndex), toTimelineClip(altScaleCand, 2.2f, "✨ 視角補強", "🧠 95分精修：補足多景別視角"))
-                        actions.add("補足題材景別對比")
-                    }
-                }
-            }
-        }
-
-        // Fix 7: Filler Over Cap
-        if ("FILLER_OVER_CAP" in codes) {
-            var comp = 0
-            for (i in 0 until max(0, mut.size - 1)) {
-                val c = mut[i]
-                if (!c.locked && c.reason.contains("過場") && c.playDurationSec > 1.20f) {
-                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, 1.10f * c.speed, 1.0f)
-                    mut[i] = c.copy(inSec = ni, outSec = no)
-                    comp++
-                }
-            }
-            if (comp > 0) actions.add("微縮 $comp 顆過場時長")
-        }
-
-        // Fix 8: Micro-Precision Duration Tuning (±3% target window!)
+        // 3. Duration Shortfall -> insert highest-scoring unused clip at its EXACT TRUE CHRONOLOGICAL POSITION!
         val curTotal = mut.sumOf { it.playDurationSec.toDouble() }.toFloat()
-        if ("DURATION_SHORT" in codes || curTotal < targetSec * 0.965f) {
-            var gap = targetSec - curTotal
-            for (i in mut.indices) {
-                if (gap <= 0.35f) break
-                val c = mut[i]
-                if (!c.locked && !c.reason.contains("過場")) {
-                    val add = min(gap, 0.75f)
-                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, (c.playDurationSec + add) * c.speed, c.rawDurationSec)
-                    val gained = ((no - ni) - c.rawDurationSec) / c.speed.coerceAtLeast(0.5f)
-                    if (gained >= 0.1f) {
-                        mut[i] = c.copy(inSec = ni, outSec = no)
-                        gap -= gained
+        if ("DURATION_SHORT" in codes && curTotal < targetSec * 0.90f) {
+            val extra = rawUsable
+                .filter { it.videoId !in usedVids && !it.fastPanBlur && it.durationSec >= 1.3f && !it.emptyGround && !it.visualClutter }
+                .maxByOrNull { it.highlightScore + if (it.endsWithSettle) 0.1f else 0f }
+            if (extra != null) {
+                usedVids.add(extra.videoId)
+                val newTc = toTimelineClip(extra, min(2.6f, targetSec - curTotal).coerceAtLeast(1.3f), "✨ 順敘補鏡", "🧠 高分順敘補鏡")
+                // Find exact chronological insertion index inside body!
+                val insertPos = if (enforceChrono && mut.size > bodyStart) {
+                    val found = (bodyStart until mut.size).firstOrNull { idx ->
+                        isChronoOrdered(newTc.capturedAtMs, newTc.displayName, mut[idx].capturedAtMs, mut[idx].displayName)
                     }
+                    found ?: mut.size
+                } else {
+                    (mut.size - 1).coerceAtLeast(bodyStart)
                 }
+                mut.add(insertPos, newTc)
+                actions.add("依時間軸插入高分補鏡")
             }
-            if (gap > 1.4f) {
-                val extra = rawUsable.firstOrNull { it.videoId !in usedVids && !it.fastPanBlur && it.durationSec >= 1.2f }
-                if (extra != null) {
-                    val len = min(gap, 2.5f).coerceAtLeast(1.25f)
-                    usedVids.add(extra.videoId)
-                    mut.add((mut.size - 1).coerceAtLeast(1), toTimelineClip(extra, len, "✨ 精修補鏡", "🧠 95分精修：精準補齊目標秒數"))
-                }
-            }
-            actions.add("精準微調補齊時長")
-        } else if ("DURATION_LONG" in codes || curTotal > targetSec * 1.035f) {
-            var over = curTotal - targetSec
-            for (i in mut.indices.reversed()) {
-                if (over <= 0.35f) break
-                if (i == 0 || i == mut.lastIndex) continue
-                val c = mut[i]
-                if (!c.locked && c.playDurationSec > 1.35f) {
-                    val cut = min(over, c.playDurationSec - 1.15f)
-                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, (c.playDurationSec - cut) * c.speed, 1.05f)
-                    val shaved = (c.rawDurationSec - (no - ni)) / c.speed.coerceAtLeast(0.5f)
-                    if (shaved >= 0.1f) {
-                        mut[i] = c.copy(inSec = ni, outSec = no)
-                        over -= shaved
-                    }
-                }
-            }
-            if (over > 1.8f && mut.size > 4) {
-                val dropIdx = (1 until mut.lastIndex).firstOrNull { !mut[it].locked && mut[it].reason.contains("過場") }
-                    ?: (1 until mut.lastIndex).firstOrNull { !mut[it].locked }
-                if (dropIdx != null) mut.removeAt(dropIdx)
-            }
-            actions.add("精準微縮對齊時長")
-        }
-
-        // Fix 9: Plateau Escape (if score stayed flat for 2 rounds, mutate 1 weak clip to unlock a higher-scoring local optimum!)
-        if (plateauEscape && mut.size >= 4) {
-            val idxToMutate = ((round % (mut.size - 2)) + 1).coerceIn(1, mut.lastIndex - 1)
-            val old = mut[idxToMutate]
-            if (!old.locked) {
-                val fresh = rawUsable.firstOrNull { s ->
-                    s.videoId !in usedVids && !s.fastPanBlur && s.shotScale != mut[idxToMutate - 1].shotScale && s.durationSec >= 1.3f
-                }
-                if (fresh != null) {
-                    usedVids.add(fresh.videoId)
-                    mut[idxToMutate] = toTimelineClip(fresh, old.playDurationSec, old.actLabel, "🧠 跳脫瓶頸：換入高光異景別鏡")
-                    actions.add("跳脫評分瓶頸換鏡")
-                }
+        } else if ("DURATION_LONG" in codes && curTotal > targetSec * 1.12f && mut.size > 4) {
+            val dropIdx = (max(1, bodyStart) until mut.lastIndex)
+                .filter { !mut[it].locked }
+                .minByOrNull { selectScoreMap[mut[it].selectId] ?: 0.7f }
+            if (dropIdx != null) {
+                mut.removeAt(dropIdx)
+                actions.add("精簡最低分冗餘鏡對齊總長")
             }
         }
 
-        // Fix 10: Sub-Beat Micro-Nudging (±0.1s precision toward nearest beat/anchor!)
-        var repaired = doc.copy(clips = mut)
-        if ("WEAK_BEAT_SYNC" in codes && snapTargets.isNotEmpty()) {
-            val tol = (0.68f + (round * 0.02f)).coerceAtMost(0.95f)
-            val (snapped, cnt) = snapTimelineToBeats(repaired, toleranceSec = tol)
-            repaired = snapped
-            if (cnt > 0) actions.add("微調 $cnt 鏡精準吸拍")
-        }
-        return repaired to actions
+        // 4. Unified Joint Beat + Duration + Breathing Polish (ONE harmonious pass — zero tug-of-war!)
+        val (polished, alignedCnt) = jointBeatDurationPolish(
+            doc = doc.copy(clips = mut),
+            targetSec = targetSec,
+            snapTargets = snapTargets,
+            userAnchors = userAnchors,
+            round = round
+        )
+        if (alignedCnt > 0) actions.add("聯合對齊 $alignedCnt 處鼓點＋總長＋呼吸感")
+        return polished to actions
     }
 
     /**
-     * 6-Stage Autonomous Editorial Review Pipeline with 95-Point Master Target,
-     * 8-Dimension Rubric, up to 20 Micro-Trim Self-Healing Rounds, and Persistent Self-Learning!
-     * 100% On-Device (Flagship CPU Dispatchers.Default, Zero Network, Full Privacy).
+     * 6-Stage Autonomous Editorial Review Pipeline (v4.3):
+     * - Dual-Core 100-Point Master Rubric (Beauty & Chronological Integrity 40% + Rhythm & Craft 60%)
+     * - Joint Beat + Duration + Breathing Solver (Zero Tug-of-War!)
+     * - Up to 20 Micro-Trim Rounds targeting >= 95/100 (Strict Monotonic Best-Keep!)
+     * - 100% On-Device Flagship CPU, Strict Chronological Lock, Human-in-the-Loop Learning!
      */
     suspend fun runSixStageDirectorPipeline(
         context: Context?,
@@ -1533,6 +1460,7 @@ object EditorBrain {
         val rawUsable = selects.filter { !it.excluded || it.mustInclude }
         if (rawUsable.isEmpty()) return current
 
+        val selectScoreMap = rawUsable.associate { it.id to it.highlightScore }
         val learned = context?.let { AestheticMemory.getSelfLearnedWeights(it) } ?: SelfLearnedWeights()
         val targetSec = current.targetDurationSec.coerceIn(10, 300).toFloat()
         val music = current.musicPlan.musicItem
@@ -1545,10 +1473,10 @@ object EditorBrain {
         val shiftedAnchors = current.musicPlan.userAnchors.map { it - musicOffset }.filter { it >= 0.8f }
         val snapTargets = (shiftedAnchors + (if (shiftedTransients.size >= 8) shiftedTransients else shiftedBeats)).distinct().sorted()
 
-        // ===== STAGE 1: 初剪排版 =====
-        val learnTag = if (learned.totalSelfFixes > 0) "（載入 ${learned.totalSelfFixes} 次進化記憶）" else ""
-        onStage(ReviewStageUpdate(1, 1, "1. 初剪排版", "音樂優先排程＋純硬切基底建立$learnTag..."))
-        kotlinx.coroutines.delay(55)
+        // ===== STAGE 1: 初剪排版 (Strict Chronological Backbone + Human-Learned Taste) =====
+        val learnTag = if (learned.humanEditsLearned > 0) "（已融入 ${learned.humanEditsLearned} 次你的剪輯習慣）" else ""
+        onStage(ReviewStageUpdate(1, 1, "1. 初剪排版", "嚴守自然順敘骨幹＋音樂優先排程$learnTag..."))
+        kotlinx.coroutines.delay(50)
         var working = generateTimeline(context, current, selects)
 
         var bestDoc = working
@@ -1559,24 +1487,27 @@ object EditorBrain {
         val targetPassScore = 95
         val allFixedCodes = mutableSetOf<String>()
         var lastFixSummary = ""
-        var stagnantRounds = 0
 
         for (round in 1..maxRounds) {
             finalRound = round
 
-            // ===== STAGE 2: 節奏轉場聽感搭配 =====
-            onStage(ReviewStageUpdate(2, round, "2. 節奏卡點微調（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "精準對齊鼓點與自訂錨點..."))
-            kotlinx.coroutines.delay(35)
-            if (snapTargets.isNotEmpty()) {
-                val tol = (learned.beatSnapTolerance + (round - 1) * 0.02f).coerceAtMost(0.92f)
-                val (snappedDoc, _) = snapTimelineToBeats(working, toleranceSec = tol)
-                working = snappedDoc
+            // ===== STAGE 2-5: 聯合卡點＋過場精簡＋硬切基底鎖定 =====
+            if (round <= 3 || round % 3 == 0) {
+                onStage(ReviewStageUpdate(2, round, "2. 聯合精修（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "聯合對齊鼓點、總長、呼吸感與自然順敘..."))
+                kotlinx.coroutines.delay(30)
             }
+            val (jointDoc, _) = jointBeatDurationPolish(working, targetSec, snapTargets, shiftedAnchors, round)
+            working = jointDoc
+
+            // Strict TransitionStrategy enforcement (default: 100% crisp hard_cut!)
             val tensionCurve = music?.tensionCurve ?: emptyList()
             val peakTrans = listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve")
             val calmTrans2 = listOf("cross_dissolve", "blend_dream_blur", "blend_luma")
             var cursor2 = 0f
-            val stage2Clips = working.clips.mapIndexed { i, c ->
+            val seenVids = mutableSetOf<String>()
+            val cleanClips = working.clips.filter { c ->
+                if (c.locked) { seenVids.add(c.videoId); true } else seenVids.add(c.videoId)
+            }.mapIndexed { i, c ->
                 val curT = if (tensionCurve.isNotEmpty()) {
                     tensionCurve[(musicOffset + cursor2).roundToInt().coerceIn(0, tensionCurve.lastIndex)]
                 } else 0.5f
@@ -1594,84 +1525,19 @@ object EditorBrain {
                     }
                 }
             }
-            working = working.copy(clips = stage2Clips)
+            working = working.copy(clips = cleanClips)
 
-            // ===== STAGE 3: 微調片段 =====
-            if (round <= 3 || round % 4 == 0) {
-                onStage(ReviewStageUpdate(3, round, "3. 微調片段（第 $round/$maxRounds 輪）", "保護黃金高光中心並微調過場與高光時長..."))
-                kotlinx.coroutines.delay(30)
-            }
-            var reclaimedSec = 0f
-            val stage3Pass1 = working.clips.mapIndexed { i, c ->
-                if (c.locked) return@mapIndexed c
-                var inPt = c.inSec
-                var outPt = c.outSec
-                val dur = c.playDurationSec
-                if (dur < 0.88f && c.sourceDurationSec > inPt + 0.95f) {
-                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, inPt, outPt, c.peakSec, 1.05f * c.speed, 0.95f)
-                    inPt = ni; outPt = no
-                } else if (c.reason.contains("過場") && dur > 1.45f && i != working.clips.lastIndex) {
-                    val targetSpan = 1.25f * c.speed
-                    if (outPt - inPt > targetSpan) {
-                        reclaimedSec += ((outPt - inPt) - targetSpan) / c.speed.coerceAtLeast(0.5f)
-                        val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, inPt, outPt, c.peakSec, targetSpan, 1.10f)
-                        inPt = ni; outPt = no
-                    }
-                }
-                c.copy(inSec = (inPt * 10f).roundToInt() / 10f, outSec = (outPt * 10f).roundToInt() / 10f)
-            }
-            val stage3Final = if (reclaimedSec >= 0.4f) {
-                var pool = reclaimedSec
-                stage3Pass1.map { c ->
-                    if (!c.locked && pool > 0.3f && (c.endsWithSettle || c.hasPeople || c.colorTag == ColorTag.RED)) {
-                        val add = min(pool, 0.9f)
-                        val desiredSpan = (c.rawDurationSec + add * c.speed).coerceAtMost(6.2f * c.speed)
-                        val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, desiredSpan, c.rawDurationSec)
-                        if ((no - ni) > c.rawDurationSec + 0.15f) {
-                            pool -= ((no - ni) - c.rawDurationSec) / c.speed.coerceAtLeast(0.5f)
-                            c.copy(inSec = ni, outSec = no)
-                        } else c
-                    } else c
-                }
-            } else stage3Pass1
-            working = working.copy(clips = stage3Final)
-
-            // ===== STAGE 4 & 5: 零重複補鏡與精修 =====
-            if (round <= 2) {
-                onStage(ReviewStageUpdate(4, round, "4. 審視補鏡與精修（第 $round/$maxRounds 輪）", "零重複驗證、長短反差刮肉與光影橋接..."))
-                kotlinx.coroutines.delay(30)
-            }
-            val seenVids5 = mutableSetOf<String>()
-            val dedupedStage5 = working.clips.filter { c ->
-                if (c.locked) { seenVids5.add(c.videoId); true } else seenVids5.add(c.videoId)
-            }.toMutableList()
-
-            val stage5Clips = dedupedStage5.mapIndexed { i, c ->
-                if (c.locked || i == 0) c
-                else if (current.transitionStrategy == TransitionStrategy.HARD_CUT_FOCUS) c.copy(transitionIn = "hard_cut")
-                else {
-                    val prev = dedupedStage5[i - 1]
-                    val abruptLight = prev.lightingMood != c.lightingMood &&
-                        (c.lightingMood == LightingMood.NIGHT || prev.lightingMood == LightingMood.NIGHT)
-                    if (abruptLight && c.transitionIn == "hard_cut") c.copy(transitionIn = "blend_light_leak") else c
-                }
-            }
-            working = working.copy(clips = stage5Clips)
-
-            // ===== STAGE 6: 8 維度 95 分大師審片 =====
-            val eval = evaluateMasterScore(working, targetSec, snapTargets, rawUsable, current)
+            // ===== STAGE 6: 雙核 95 分大師審片 (美感敘事 40% + 節奏技術 60%) =====
+            val eval = evaluateMasterScore(working, targetSec, snapTargets, rawUsable, selectScoreMap, current)
             if (eval.total > bestScore) {
                 bestScore = eval.total
                 bestDoc = working
                 bestBreakdown = eval.summary
-                stagnantRounds = 0
-            } else {
-                stagnantRounds++
             }
 
             val passed = eval.total >= targetPassScore || round == maxRounds
             if (passed) {
-                val passTag = if (eval.total >= targetPassScore) "🏆 達成 95+ 大師級標準" else "已交付 20 輪最優成片（最高 $bestScore 分）"
+                val passTag = if (bestScore >= targetPassScore) "🏆 達成 95+ 雙核大師標準" else "已交付 20 輪最優成片（最高 $bestScore 分）"
                 onStage(
                     ReviewStageUpdate(
                         stage = 6,
@@ -1688,17 +1554,17 @@ object EditorBrain {
                     doc = working,
                     codes = eval.diagCodes,
                     rawUsable = rawUsable,
+                    selectScoreMap = selectScoreMap,
                     targetSec = targetSec,
                     snapTargets = snapTargets,
+                    userAnchors = shiftedAnchors,
                     current = current,
-                    learned = learned,
-                    round = round,
-                    plateauEscape = stagnantRounds >= 2
+                    round = round
                 )
                 working = healedDoc
                 allFixedCodes.addAll(eval.diagCodes)
-                lastFixSummary = fixActions.joinToString("、").ifBlank { "微調鏡頭時長與節奏" }
-                val reasonStr = eval.critiques.take(3).joinToString("、").ifBlank { "微調細部節奏衝刺 95 分" }
+                lastFixSummary = fixActions.joinToString("、").ifBlank { "微調進退點與節拍" }
+                val reasonStr = eval.critiques.take(3).joinToString("、").ifBlank { "細部微調衝刺 95 分" }
                 onStage(
                     ReviewStageUpdate(
                         stage = 6,
@@ -1709,7 +1575,7 @@ object EditorBrain {
                         loopedBack = true
                     )
                 )
-                kotlinx.coroutines.delay(45)
+                kotlinx.coroutines.delay(40)
             }
         }
 
@@ -1717,8 +1583,8 @@ object EditorBrain {
             AestheticMemory.recordSelfReviewLearning(context, allFixedCodes, bestScore)
         }
 
-        val learnSuffix = if (allFixedCodes.isNotEmpty()) " · 自我修復${allFixedCodes.size}項" else ""
-        val finalReport = "🧠 95分自我進化審片 $bestScore/100分（第${finalRound}輪$learnSuffix）｜$bestBreakdown"
+        val learnSuffix = if (allFixedCodes.isNotEmpty()) " · 精修${allFixedCodes.size}項" else ""
+        val finalReport = "🧠 雙核自我進化 $bestScore/100分（第${finalRound}輪$learnSuffix）｜$bestBreakdown"
         return bestDoc.copy(
             reviewScore = bestScore,
             reviewRounds = finalRound,

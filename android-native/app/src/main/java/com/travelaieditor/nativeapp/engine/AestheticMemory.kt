@@ -8,6 +8,8 @@ data class SelfLearnedWeights(
     val beatSnapTolerance: Float = 0.62f,    // 0.62..0.88 (learned from fixing WEAK_BEAT_SYNC)
     val endingFloorSec: Float = 3.0f,        // 3.0..4.2 (learned from fixing WEAK_ENDING)
     val durationScaleCorrection: Float = 1f, // 0.88..1.14 (learned from fixing DURATION_SHORT/LONG)
+    val userTrimLengthBias: Float = 1.0f,    // 0.85..1.18 (learned from user's manual clip trims!)
+    val humanEditsLearned: Int = 0,          // Total manual user tweaks learned
     val totalSelfFixes: Int = 0,
     val passes90Plus: Int = 0
 )
@@ -64,9 +66,48 @@ object AestheticMemory {
             beatSnapTolerance = sp.getFloat("learn_beat_tol", 0.62f).coerceIn(0.62f, 0.88f),
             endingFloorSec = sp.getFloat("learn_end_floor", 3.0f).coerceIn(3.0f, 4.2f),
             durationScaleCorrection = sp.getFloat("learn_dur_corr", 1.0f).coerceIn(0.88f, 1.14f),
+            userTrimLengthBias = sp.getFloat("learn_user_trim_bias", 1.0f).coerceIn(0.85f, 1.18f),
+            humanEditsLearned = sp.getInt("learn_human_edits", 0),
             totalSelfFixes = sp.getInt("learn_total_fixes", 0),
             passes90Plus = sp.getInt("learn_passes_90", 0)
         )
+    }
+
+    /**
+     * Human-in-the-Loop Learning: learns silently from every manual clip delete, trim, or swap!
+     */
+    fun recordManualClipDelete(context: Context, tag: ColorTag) {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = "tag_${tag.id}"
+        val cur = sp.getFloat(key, 0f)
+        sp.edit()
+            .putFloat(key, (cur - 0.04f).coerceIn(-0.25f, 0.25f))
+            .putInt("learn_human_edits", sp.getInt("learn_human_edits", 0) + 1)
+            .putInt("director_xp", sp.getInt("director_xp", 0) + 4)
+            .apply()
+    }
+
+    fun recordManualClipTrim(context: Context, oldDurSec: Float, newDurSec: Float) {
+        if (kotlin.math.abs(newDurSec - oldDurSec) < 0.25f) return
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val curBias = sp.getFloat("learn_user_trim_bias", 1.0f)
+        val delta = if (newDurSec > oldDurSec) 0.025f else -0.025f
+        sp.edit()
+            .putFloat("learn_user_trim_bias", (curBias + delta).coerceIn(0.85f, 1.18f))
+            .putInt("learn_human_edits", sp.getInt("learn_human_edits", 0) + 1)
+            .putInt("director_xp", sp.getInt("director_xp", 0) + 3)
+            .apply()
+    }
+
+    fun recordManualClipSwap(context: Context, chosenTag: ColorTag) {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = "tag_${chosenTag.id}"
+        val cur = sp.getFloat(key, 0f)
+        sp.edit()
+            .putFloat(key, (cur + 0.05f).coerceIn(-0.25f, 0.25f))
+            .putInt("learn_human_edits", sp.getInt("learn_human_edits", 0) + 1)
+            .putInt("director_xp", sp.getInt("director_xp", 0) + 5)
+            .apply()
     }
 
     /**
@@ -120,12 +161,14 @@ object AestheticMemory {
         val bestVal = bestTag?.let { sp.getFloat("tag_${it.id}", 0f) } ?: 0f
         val totalFixes = sp.getInt("learn_total_fixes", 0)
         val passes90 = sp.getInt("learn_passes_90", 0)
-        val dna = if (exports == 0 && totalFixes == 0 && bestVal <= 0.01f) {
-            "標記 ★必用 或啟動 90 分自我進化審片後，大腦會持續學習你的專屬美感"
+        val humanEdits = sp.getInt("learn_human_edits", 0)
+        val dna = if (exports == 0 && totalFixes == 0 && humanEdits == 0 && bestVal <= 0.01f) {
+            "標記 ★必用 或手動微調鏡頭後，大腦會持續向你學習專屬剪輯手感"
         } else {
             val parts = mutableListOf<String>()
-            if (passes90 > 0) parts.add("95分+大師達標 ${passes90}次")
-            if (totalFixes > 0) parts.add("自我修正 ${totalFixes}項瑕疵")
+            if (passes90 > 0) parts.add("95分+達標 ${passes90}次")
+            if (humanEdits > 0) parts.add("學會你的習慣 ${humanEdits}次")
+            if (totalFixes > 0) parts.add("自我精修 ${totalFixes}項")
             if (exports > 0) parts.add("完成 ${exports}支成片")
             if (bestVal > 0.01f && bestTag != null) parts.add("最愛：${bestTag.label}")
             parts.joinToString("｜")

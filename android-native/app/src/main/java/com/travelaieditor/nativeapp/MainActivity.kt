@@ -1056,6 +1056,7 @@ private fun DirectorTimelineScreen(
             sameSceneAltCount = vm.getSameSceneAlternates(editingClip).size,
             onDismiss = { trimModalClipIdx = null },
             onUpdateClip = { updated ->
+                vm.learnFromManualTrim(editingClip, updated)
                 vm.updateTimeline { cur ->
                     cur.copy(clips = cur.clips.mapIndexed { i, c -> if (i == editingIdx) updated else c })
                 }
@@ -1087,6 +1088,7 @@ private fun DirectorTimelineScreen(
                 }
             },
             onRemove = {
+                vm.learnFromManualDelete(editingClip)
                 vm.updateTimeline { cur -> cur.copy(clips = cur.clips.filterIndexed { i, _ -> i != editingIdx }) }
                 trimModalClipIdx = null
             }

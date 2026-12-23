@@ -505,7 +505,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateTimeline { doc ->
             doc.copy(clips = doc.clips.mapIndexed { i, c -> if (i == clipIdx) swapped else c })
         }
-        notify("🔄 已切換同景點備用鏡：${alt.displayName}")
+        val ctx = getApplication<Application>()
+        AestheticMemory.recordManualClipSwap(ctx, alt.colorTag)
+        _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
+        notify("🔄 已切換同景點備用鏡（大腦已學習你的偏好）")
+    }
+
+    fun learnFromManualDelete(clip: TimelineClip) {
+        val ctx = getApplication<Application>()
+        AestheticMemory.recordManualClipDelete(ctx, clip.colorTag)
+        _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
+    }
+
+    fun learnFromManualTrim(oldClip: TimelineClip, newClip: TimelineClip) {
+        val ctx = getApplication<Application>()
+        AestheticMemory.recordManualClipTrim(ctx, oldClip.playDurationSec, newClip.playDurationSec)
+        _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
     }
 
     fun applyColorToSameScene(clipIdx: Int) {

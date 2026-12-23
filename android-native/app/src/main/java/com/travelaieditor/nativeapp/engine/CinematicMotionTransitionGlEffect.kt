@@ -31,6 +31,7 @@ class CinematicMotionTransitionGlEffect(
     private val prevTailBitmap: Bitmap? = null,
     private val baseZoom: Float = 1.0f,
     private val panX: Float = 0f,
+    private val panEndX: Float = panX,
     private val panY: Float = 0f,
     private val transitionInDurSec: Float = 0.62f,
     private val transitionOutDurSec: Float = 0.62f
@@ -47,6 +48,7 @@ class CinematicMotionTransitionGlEffect(
             prevTailBitmap = prevTailBitmap,
             baseZoom = baseZoom.coerceIn(1.0f, 2.2f),
             panX = panX.coerceIn(-0.45f, 0.45f),
+            panEndX = panEndX.coerceIn(-0.45f, 0.45f),
             panY = panY.coerceIn(-0.45f, 0.45f),
             transitionInDurSec = kotlin.math.min(transitionInDurSec, safeClip * 0.85f).coerceIn(0.25f, 5.00f),
             transitionOutDurSec = kotlin.math.min(transitionOutDurSec, safeClip * 0.85f).coerceIn(0.25f, 5.00f)
@@ -57,6 +59,7 @@ class CinematicMotionTransitionGlEffect(
         return !kenBurnsEnabled &&
             baseZoom <= 1.01f &&
             kotlin.math.abs(panX) < 0.01f &&
+            kotlin.math.abs(panEndX) < 0.01f &&
             kotlin.math.abs(panY) < 0.01f &&
             transitionInId == "hard_cut" &&
             transitionOutId == "hard_cut"
@@ -117,6 +120,7 @@ private class MotionTransitionShaderProgram(
     private val prevTailBitmap: Bitmap?,
     private val baseZoom: Float,
     private val panX: Float,
+    private val panEndX: Float,
     private val panY: Float,
     private val transitionInDurSec: Float,
     private val transitionOutDurSec: Float
@@ -172,7 +176,9 @@ private class MotionTransitionShaderProgram(
             glProgram.setFloatUniform("uClipProg", normProgress)
             glProgram.setIntUniform("uKenBurns", if (kenBurnsEnabled) 1 else 0)
             glProgram.setFloatUniform("uBaseZoom", baseZoom)
-            glProgram.setFloatUniform("uPanX", panX)
+            val smoothT = normProgress * normProgress * (3f - 2f * normProgress)
+            val dynamicPanX = panX + (panEndX - panX) * smoothT
+            glProgram.setFloatUniform("uPanX", dynamicPanX)
             glProgram.setFloatUniform("uPanY", panY)
             glProgram.setIntUniform("uInMode", inMode)
             glProgram.setFloatUniform("uInProg", inProg)

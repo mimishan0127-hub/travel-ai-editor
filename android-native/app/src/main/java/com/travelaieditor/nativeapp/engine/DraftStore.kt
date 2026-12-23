@@ -189,6 +189,10 @@ object DraftStore {
                     put("detectedSignText", s.detectedSignText)
                     put("hasActionPose", s.hasActionPose)
                     put("audioSceneTag", s.audioSceneTag)
+                    put("personRole", s.personRole.name)
+                    put("lufsNormGain", s.lufsNormGain.toDouble())
+                    put("focusStartX", s.focusStartX.toDouble())
+                    put("focusEndX", s.focusEndX.toDouble())
                     put("sceneGroupId", s.sceneGroupId)
                     put("colorSig", JSONArray(s.colorSig.map { it.toDouble() }))
                     put("summary", s.summary)
@@ -466,6 +470,10 @@ object DraftStore {
                         detectedSignText = o.optString("detectedSignText", ""),
                         hasActionPose = o.optBoolean("hasActionPose", false),
                         audioSceneTag = o.optString("audioSceneTag", "clean"),
+                        personRole = runCatching { com.travelaieditor.nativeapp.model.PersonRole.valueOf(o.optString("personRole", "NONE")) }.getOrDefault(com.travelaieditor.nativeapp.model.PersonRole.NONE),
+                        lufsNormGain = o.optDouble("lufsNormGain", 1.0).toFloat(),
+                        focusStartX = o.optDouble("focusStartX", o.optDouble("focusX", 0.5)).toFloat(),
+                        focusEndX = o.optDouble("focusEndX", o.optDouble("focusX", 0.5)).toFloat(),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         colorSig = (o.optJSONArray("colorSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
                         summary = o.optString("summary", ""),

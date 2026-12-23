@@ -5,23 +5,21 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class AudioSceneResult(
     val hasSpeech: Boolean = false,
     val audioSceneTag: String = "clean", // clean | wind_noise | laughter | nature | speech
-    val displayLabel: String = ""
+    val displayLabel: String = "",
+    val lufsNormGain: Float = 1.0f,      // Auto -14 LUFS broadcast loudness normalization multiplier (0.40..1.40)
+    val deadLeadingSec: Float = 0f       // Leading dead-silence seconds before speech starts (for auto-trim!)
 )
 
 /**
- * 100% On-Device Environmental Audio Classifier (Real PCM Spectral & Envelope DSP):
- * Classifies real video audio tracks into:
- * - wind_noise (風切雜音 -> auto-mutes ONLY that windy clip!)
- * - laughter   (笑聲／歡呼 -> boosts highlight score & original audio!)
- * - nature     (海浪／自然環境音 -> preserves warm ambient sound!)
- * - speech     (清晰人聲 -> prioritizes dialogue volume!)
- * - clean      (一般乾淨音軌)
+ * 100% On-Device Cinema Audio Intelligence (Real PCM DSP):
+ * 1. Environmental Audio Classifier (Wind Noise -> auto-mute, Laughter -> boost, Nature -> warm, Speech -> dialogue)
+ * 2. -14 LUFS Broadcast Loudness Normalization (auto-balances quiet & loud clips to uniform cinema volume!)
+ * 3. Dead-Silence Leading Trim Detector (detects silent lead-in before voice starts!)
  */
 object OnDeviceAudioAI {
 
@@ -52,7 +50,6 @@ object OnDeviceAudioAI {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            // Sample ~3.5 seconds of PCM from the video's audio track
             val maxSamples = sampleRate * 3
             var totalSamples = 0
             var lowEnergySum = 0.0
@@ -62,7 +59,7 @@ object OnDeviceAudioAI {
             var prevSample = 0f
             var lpState = 0f
             var lpMidState = 0f
-            val alphaLow = 0.05f   // ~250 Hz low-pass (wind rumble band)
+            val alphaLow = 0.05f   // ~250 Hz low-pass (wind rumble + 100Hz hum band)
             val alphaMid = 0.28f   // ~2200 Hz mid-band (human voice/laughter band)
 
             val chunkEnergies = mutableListOf<Float>()
@@ -139,27 +136,30 @@ object OnDeviceAudioAI {
             val highRatio = (highEnergySum / totalE).toFloat()
             val zcr = zeroCrossings.toFloat() / totalSamples
 
+            // Broadcast -14 LUFS Loudness Normalization (target RMS ~ 0.16f)
+            val lufsGain = if (rms >= 0.015f) (0.16f / rms).coerceIn(0.45f, 1.38f) else 1.0f
+
+            // Detect leading dead silence before voice/sound kicks in (for auto-trimming awkward silent starts!)
+            val firstActiveIdx = chunkEnergies.indexOfFirst { it >= rms * 0.45f && it >= 0.02f }
+            val deadLeading = if (firstActiveIdx in 6..30) firstActiveIdx * 0.05f else 0f
+
             val meanChunk = chunkEnergies.average().toFloat().coerceAtLeast(1e-4f)
             val stdChunk = sqrt(chunkEnergies.map { (it - meanChunk) * (it - meanChunk) }.average().toFloat())
-            val modIndex = stdChunk / meanChunk // High for rhythmic laughter/speech, low for steady ocean/ambient
+            val modIndex = stdChunk / meanChunk
 
-            // 1. Severe Wind Noise: loud low-frequency rumble (>72% low band) + high RMS + low ZCR
             if (rms >= 0.085f && lowRatio >= 0.72f && zcr < 0.06f) {
-                return AudioSceneResult(hasSpeech = false, audioSceneTag = "wind_noise", displayLabel = "💨風切降噪")
+                return AudioSceneResult(false, "wind_noise", "💨風切降噪", 0.08f, deadLeading)
             }
-            // 2. Laughter / Cheering: lively mid+high bursts with strong amplitude modulation
             if (rms >= 0.055f && midRatio >= 0.34f && modIndex >= 0.68f && highRatio >= 0.14f) {
-                return AudioSceneResult(hasSpeech = true, audioSceneTag = "laughter", displayLabel = "😄歡笑聲")
+                return AudioSceneResult(true, "laughter", "😄歡笑聲", lufsGain, deadLeading)
             }
-            // 3. Clear Human Speech: strong mid voice band with natural syllable modulation
             if (rms >= 0.032f && midRatio >= 0.36f && modIndex in 0.38f..0.78f) {
-                return AudioSceneResult(hasSpeech = true, audioSceneTag = "speech", displayLabel = "🗣️人聲")
+                return AudioSceneResult(true, "speech", "🗣️人聲", lufsGain, deadLeading)
             }
-            // 4. Nature / Ocean / Waterfall Ambient: smooth steady broadband sound
             if (rms >= 0.025f && modIndex <= 0.34f && highRatio >= 0.16f) {
-                return AudioSceneResult(hasSpeech = false, audioSceneTag = "nature", displayLabel = "🌊自然環境音")
+                return AudioSceneResult(false, "nature", "🌊自然環境音", lufsGain, deadLeading)
             }
-            AudioSceneResult(hasSpeech = false, audioSceneTag = "clean", displayLabel = "")
+            AudioSceneResult(false, "clean", "", lufsGain, deadLeading)
         } catch (_: Exception) {
             AudioSceneResult()
         } finally {

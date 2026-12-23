@@ -44,15 +44,18 @@ object EditorBrain {
 
     private fun isThemeSubjectMatch(theme: com.travelaieditor.nativeapp.model.ContentTheme, subj: SubjectType): Boolean = when (theme) {
         com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG ->
-            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.AMBIENT_BROLL
+            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.NATURE_WATER ||
+                subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.TRANSPORT_RIDE || subj == SubjectType.ANIMAL_PET
         com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE ->
-            subj == SubjectType.FOOD_SHOP || subj == SubjectType.PEOPLE_INTERACTION
+            subj == SubjectType.FOOD_SHOP || subj == SubjectType.SHOP_CAFE || subj == SubjectType.PEOPLE_INTERACTION
         com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE ->
-            subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.NATURE_SCENERY
+            subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.NATURE_WATER ||
+                subj == SubjectType.TRANSPORT_RIDE || subj == SubjectType.ANIMAL_PET
         com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD ->
             subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.ARCHITECTURE_LANDMARK
         com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT ->
-            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.FOOD_SHOP
+            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.NATURE_WATER ||
+                subj == SubjectType.FOOD_SHOP || subj == SubjectType.SHOP_CAFE || subj == SubjectType.ANIMAL_PET
     }
 
     private fun chronoComparator(): Comparator<SelectClip> =
@@ -172,9 +175,11 @@ object EditorBrain {
                 continue
             }
             val dupIdx = kept.indexOfFirst { prev ->
-                prev.colorSig.isNotEmpty() &&
-                    prev.shotScale == item.shotScale &&
+                val sameColor = prev.colorSig.isNotEmpty() && item.colorSig.isNotEmpty() &&
                     colorL1Distance(prev.colorSig, item.colorSig) <= simCutoff
+                val sameSemantic = prev.semanticSig.isNotEmpty() && item.semanticSig.isNotEmpty() &&
+                    colorL1Distance(prev.semanticSig, item.semanticSig) <= 0.16f
+                prev.shotScale == item.shotScale && (sameColor || sameSemantic)
             }
             if (dupIdx < 0) {
                 kept.add(item)
@@ -394,27 +399,39 @@ object EditorBrain {
                 v -= pDelta * 0.42f
             }
 
-            // Strict Theme-to-Subject Affinity Matrix (Matches Creator's 5-Theme Editorial Rules!)
+            // Protagonist / Supporting / Passerby Cross-Project Role Weighting!
+            when (s.personRole) {
+                com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST -> v += 0.34f
+                com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING -> v += 0.14f
+                com.travelaieditor.nativeapp.model.PersonRole.PASSERBY -> v -= 0.18f
+                com.travelaieditor.nativeapp.model.PersonRole.NONE -> {}
+            }
+
+            // Strict 10-Class Theme-to-Subject Affinity Matrix!
             val subj = inferSubject(s)
             if (subj == SubjectType.NO_SUBJECT_DEFECT) {
-                v -= 0.55f
+                v -= 0.60f
             } else {
                 when (current.theme) {
                     com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
                         when (subj) {
                             SubjectType.PEOPLE_INTERACTION -> v += 0.30f
-                            SubjectType.NATURE_SCENERY -> v += 0.26f
-                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.18f
-                            SubjectType.AMBIENT_BROLL -> v += 0.12f
+                            SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER -> v += 0.26f
+                            SubjectType.ARCHITECTURE_LANDMARK, SubjectType.TRANSPORT_RIDE -> v += 0.20f
+                            SubjectType.ANIMAL_PET -> v += 0.22f
+                            SubjectType.SHOP_CAFE -> v += 0.14f
+                            SubjectType.AMBIENT_BROLL -> v += 0.06f
                             else -> {}
                         }
                         if (s.endsWithSettle) v += 0.08f
                     }
                     com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
                         when (subj) {
-                            SubjectType.FOOD_SHOP -> v += 0.48f
+                            SubjectType.FOOD_SHOP -> v += 0.50f
+                            SubjectType.SHOP_CAFE -> v += 0.38f
                             SubjectType.PEOPLE_INTERACTION -> v += 0.14f
-                            SubjectType.NATURE_SCENERY -> v -= 0.20f
+                            SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER -> v -= 0.22f
+                            SubjectType.AMBIENT_BROLL -> v -= 0.18f
                             else -> {}
                         }
                         if (s.shotScale == ShotScale.CLOSE_UP) v += 0.16f
@@ -422,9 +439,11 @@ object EditorBrain {
                     }
                     com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
                         when (subj) {
-                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.44f
-                            SubjectType.NATURE_SCENERY -> v += 0.36f
-                            SubjectType.FOOD_SHOP -> v -= 0.16f
+                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.46f
+                            SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER -> v += 0.38f
+                            SubjectType.TRANSPORT_RIDE, SubjectType.ANIMAL_PET -> v += 0.26f
+                            SubjectType.FOOD_SHOP -> v -= 0.18f
+                            SubjectType.AMBIENT_BROLL -> v -= 0.10f
                             else -> {}
                         }
                         if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v += 0.14f
@@ -432,8 +451,8 @@ object EditorBrain {
                     com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
                         when (subj) {
                             SubjectType.PEOPLE_INTERACTION -> v += 0.46f
-                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.14f
-                            SubjectType.AMBIENT_BROLL -> v -= 0.22f
+                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.16f
+                            SubjectType.AMBIENT_BROLL -> v -= 0.26f
                             else -> {}
                         }
                         if (s.motionScore >= 0.45f) v += 0.20f
@@ -441,9 +460,9 @@ object EditorBrain {
                     com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT -> {
                         when (subj) {
                             SubjectType.PEOPLE_INTERACTION -> v += 0.48f
-                            SubjectType.NATURE_SCENERY -> v += 0.28f
-                            SubjectType.FOOD_SHOP -> v += 0.14f
-                            SubjectType.AMBIENT_BROLL -> v -= 0.20f
+                            SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER, SubjectType.ANIMAL_PET -> v += 0.28f
+                            SubjectType.FOOD_SHOP, SubjectType.SHOP_CAFE -> v += 0.18f
+                            SubjectType.AMBIENT_BROLL -> v -= 0.22f
                             else -> {}
                         }
                     }
@@ -741,20 +760,25 @@ object EditorBrain {
                 transIn.contains("whip") || transIn.contains("zoom") -> "whip_in_out"
                 else -> "none"
             }
-            // Smart Per-Clip Environmental Audio Mixing (auto-mutes ONLY windy clips; boosts laughter & nature!)
+            // Smart Per-Clip Environmental Audio Mixing + Broadcast -14 LUFS Loudness Normalization!
             val isWindy = sel.audioSceneTag == "wind_noise"
             val baseGain = when {
                 isWindy -> 0.05f
-                sel.audioSceneTag == "laughter" -> 0.94f
-                sel.hasSpeech -> 0.95f
-                sel.audioSceneTag == "nature" -> 0.72f
-                sel.colorTag == ColorTag.YELLOW -> 0.78f
-                else -> 0.38f
-            }
-            // Smart 9:16 Auto-Reframe: centers ML Kit's detected face/subject so it NEVER gets cropped off!
-            val autoPanX = if (current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) {
-                ((0.5f - sel.focusX) * 0.65f).coerceIn(-0.35f, 0.35f)
+                sel.audioSceneTag == "laughter" -> 0.90f
+                sel.hasSpeech -> 0.92f
+                sel.audioSceneTag == "nature" -> 0.70f
+                sel.colorTag == ColorTag.YELLOW -> 0.76f
+                else -> 0.40f
+            } * sel.lufsNormGain.coerceIn(0.45f, 1.38f)
+
+            // Dynamic 9:16 Auto-Reframe Keyframes (smoothly tracks subject from focusStartX -> focusEndX!)
+            val autoPanStartX = if (current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) {
+                ((0.5f - sel.focusStartX) * 0.65f).coerceIn(-0.35f, 0.35f)
             } else 0f
+            val autoPanEndX = if (current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) {
+                ((0.5f - sel.focusEndX) * 0.65f).coerceIn(-0.35f, 0.35f)
+            } else 0f
+            val autoSub = if (sel.detectedSignText.isNotBlank()) "📍 ${sel.detectedSignText}" else ""
             return TimelineClip(
                 selectId = sel.id,
                 videoId = sel.videoId,
@@ -772,13 +796,16 @@ object EditorBrain {
                 lightingMood = sel.lightingMood,
                 hasPeople = sel.hasPeople,
                 hasSpeech = sel.hasSpeech,
+                personRole = sel.personRole,
                 subjectType = inferSubject(sel),
                 subjectClarity = sel.subjectClarity,
                 aestheticScore = sel.aestheticScore,
                 detectedSignText = sel.detectedSignText,
                 hasActionPose = sel.hasActionPose,
                 audioSceneTag = sel.audioSceneTag,
-                cropPanX = autoPanX,
+                lufsNormGain = sel.lufsNormGain,
+                cropPanX = autoPanStartX,
+                cropPanEndX = autoPanEndX,
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
                 endsWithSettle = sel.endsWithSettle,
@@ -788,6 +815,7 @@ object EditorBrain {
                 transitionIn = transIn,
                 keepOriginalAudio = !isWindy,
                 originalAudioGain = (baseGain + audioBoost).coerceIn(0.05f, 1.0f),
+                subtitleText = autoSub,
                 thumbnail = sel.thumbnail
             )
         }
@@ -1600,10 +1628,13 @@ object EditorBrain {
             .filter { it >= 0.3f }
         val shiftedBeats = (music?.beats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.3f }
         val shiftedPhrases = (music?.phrasePoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.0f }
+        val shiftedDownbeats = (music?.strongDownbeats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.8f }
+        val shiftedStutters = (music?.pauseStutterPoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.5f && it <= targetSec - 1.5f }
+        val shiftedDynamics = (music?.dynamicShiftPoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.5f && it <= targetSec - 1.5f }
         val shiftedPreDrop = music?.preDropBreathSec?.let { it - musicOffset }?.takeIf { it in 2.5f..(targetSec - 2.0f) }
         val shiftedAnchors = (current.musicPlan.userAnchors.map { it - musicOffset }.filter { it >= 0.8f } +
-            listOfNotNull(shiftedPreDrop)).distinct().sorted()
-        val snapTargets = (shiftedAnchors + shiftedPhrases + (if (shiftedTransients.size >= 8) shiftedTransients else shiftedBeats)).distinct().sorted()
+            shiftedStutters + shiftedDynamics + listOfNotNull(shiftedPreDrop)).distinct().sorted()
+        val snapTargets = (shiftedAnchors + shiftedDownbeats + shiftedPhrases + (if (shiftedTransients.size >= 8) shiftedTransients else shiftedBeats)).distinct().sorted()
 
         // ===== STAGE 1: 初剪排版 (Strict Chronological Backbone + Human-Learned Taste) =====
         val learnTag = if (learned.humanEditsLearned > 0) "（已融入 ${learned.humanEditsLearned} 次你的剪輯習慣）" else ""

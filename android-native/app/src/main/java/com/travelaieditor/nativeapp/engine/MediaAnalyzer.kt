@@ -183,6 +183,9 @@ object MediaAnalyzer {
                 val rawPeakBmp = probeBmps[bestProbeIdx] ?: probeBmps[3]
                 // Upscale winning peak thumbnail cleanly if needed, recycle all other probe bitmaps
                 val peakThumb = rawPeakBmp?.let { if (it.width < 260) scaleThumb(it, 260) else it }
+                // Track dynamic subject horizontal movement (Start 15% -> End 90%) BEFORE recycling probe bitmaps!
+                val focusStartX = OnDeviceVisionAI.detectQuickFocusX(probeBmps[0] ?: rawPeakBmp)
+                val focusEndX = OnDeviceVisionAI.detectQuickFocusX(probeBmps[5] ?: rawPeakBmp)
                 for (p in probeBmps.indices) {
                     val b = probeBmps[p]
                     if (b != null && b != peakThumb) b.recycle()
@@ -219,10 +222,11 @@ object MediaAnalyzer {
                         fastPanPenalty
                     ).coerceIn(0.10f, 0.99f)
 
-                // Accurate Auto-Reject: ONLY reject true pocket-black/blown-out, extreme whip-blur, or truly empty/unfocused frames with ZERO detected subjects!
+                // Accurate Auto-Reject: ONLY reject true pocket-black/blown-out, extreme whip-blur, dead empty floor/wall, or truly empty unfocused frames!
                 val hasClearVisionSubject = vision.faceCount > 0 || vision.subjectConfidence >= 0.56f
                 val isAutoUnusable = metrics.isPocketOrBlown ||
                     isFastPanBlur ||
+                    vision.isDeadUselessSurface ||
                     (!hasClearVisionSubject && metrics.score < 0.24f && !isArtisticBokeh)
 
                 val subjectType = if (isAutoUnusable) {
@@ -260,13 +264,22 @@ object MediaAnalyzer {
                 val audioTagStr = if (audioScene.displayLabel.isNotBlank()) " · ${audioScene.displayLabel}" else ""
                 val summary = "${subjectType.icon}${subjectType.label}$hintTag · ${(highlightScore * 100).toInt()}分 · $motTag$audioTagStr$warnTag"
 
+                val trimmedInSec = if (audioScene.hasSpeech && audioScene.deadLeadingSec >= 0.35f && inSec < audioScene.deadLeadingSec && (outSec - audioScene.deadLeadingSec) >= 1.5f) {
+                    audioScene.deadLeadingSec
+                } else inSec
+                val initRole = when {
+                    vision.isForegroundFace -> com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING
+                    vision.faceCount > 0 -> com.travelaieditor.nativeapp.model.PersonRole.PASSERBY
+                    else -> com.travelaieditor.nativeapp.model.PersonRole.NONE
+                }
+
                 rawSlices.add(
                     SelectClip(
                         videoId = videoId,
                         uri = uri,
                         displayName = name,
                         sourceDurationSec = durSec,
-                        inSec = (inSec * 10f).toInt() / 10f,
+                        inSec = (trimmedInSec * 10f).toInt() / 10f,
                         outSec = (outSec * 10f).toInt() / 10f,
                         capturedAtMs = capturedAtMs,
                         gpsLat = gpsLat,
@@ -285,17 +298,24 @@ object MediaAnalyzer {
                         panX = panX,
                         focusX = vision.focusX,
                         focusY = vision.focusY,
+                        focusStartX = focusStartX,
+                        focusEndX = focusEndX,
                         colorTemp = metrics.warmth,
                         shotScale = metrics.shotScale,
                         lightingMood = metrics.lightingMood,
                         hasPeople = realHasPeople,
                         hasSpeech = videoHasSpeech,
+                        personRole = initRole,
+                        faceAreaRatio = vision.faceAreaRatio,
+                        faceSig = vision.faceSig,
+                        semanticSig = vision.semanticSig,
                         subjectType = subjectType,
                         subjectClarity = subjectClarity,
                         aestheticScore = vision.aestheticScore,
                         detectedSignText = vision.detectedSignText,
                         hasActionPose = vision.hasActionPose,
                         audioSceneTag = audioScene.audioSceneTag,
+                        lufsNormGain = audioScene.lufsNormGain,
                         colorSig = metrics.colorSig,
                         summary = summary,
                         thumbnail = peakThumb,
@@ -387,12 +407,17 @@ object MediaAnalyzer {
                 haversineMeters(prev.gpsLat, prev.gpsLng, cur.gpsLat, cur.gpsLng)
             } else -1.0
 
+            val semDist = if (cur.semanticSig.isNotEmpty() && prev.semanticSig.isNotEmpty()) {
+                l1Distance(cur.semanticSig, prev.semanticSig)
+            } else 1.0f
+
             val sameChapter = when {
                 curDay != prevDay -> false // New travel day -> always start a new chapter!
                 sameVideo -> true
                 gpsDistM >= 0.0 && gpsDistM > 350.0 -> false // Moved to a new landmark (>350m away)
                 timeGapMs >= 0L && timeGapMs > 12 * 60 * 1000L -> false // >12 min gap -> new stop/chapter
                 gpsDistM in 0.0..350.0 && (timeGapMs < 0L || timeGapMs <= 20 * 60 * 1000L) -> true
+                semDist <= 0.22f && (timeGapMs < 0L || timeGapMs <= 15 * 60 * 1000L) -> true // Same landmark under different lighting!
                 timeGapMs in 0L..(5 * 60 * 1000L) -> true
                 cur.colorSig.isNotEmpty() && prev.colorSig.isNotEmpty() -> l1Distance(cur.colorSig, prev.colorSig) <= 0.30f
                 else -> false
@@ -401,7 +426,71 @@ object MediaAnalyzer {
             if (!sameChapter) currentGroupId++
             result.add(cur.copy(sceneGroupId = currentGroupId, dayIndex = curDay))
         }
-        return result
+        return assignPersonRoles(result)
+    }
+
+    /**
+     * Cross-Project Protagonist / Supporting / Passerby Clustering (100% On-Device!):
+     * - Appears in >= 2 distinct videos -> PROTAGONIST (⭐ 主角群)
+     * - Clear foreground face in 1 video -> SUPPORTING (🤝 旅伴配角)
+     * - Small distant background face in 1 video -> PASSERBY (🚶 路人過場 -> demoted from PEOPLE_INTERACTION!)
+     */
+    private fun assignPersonRoles(clips: List<SelectClip>): List<SelectClip> {
+        val withFace = clips.filter { it.faceSig.isNotEmpty() }
+        if (withFace.isEmpty()) return clips
+
+        val clusterCenters = mutableListOf<List<Float>>()
+        val clusterVideoIds = mutableListOf<MutableSet<String>>()
+        val clipToCluster = mutableMapOf<String, Int>()
+
+        for (c in withFace) {
+            var bestIdx = -1
+            var bestDist = 0.32f
+            for (k in clusterCenters.indices) {
+                val d = l1Distance(c.faceSig, clusterCenters[k])
+                if (d < bestDist) {
+                    bestDist = d
+                    bestIdx = k
+                }
+            }
+            if (bestIdx >= 0) {
+                clusterVideoIds[bestIdx].add(c.videoId)
+                clipToCluster[c.id] = bestIdx
+            } else {
+                clusterCenters.add(c.faceSig)
+                clusterVideoIds.add(mutableSetOf(c.videoId))
+                clipToCluster[c.id] = clusterCenters.lastIndex
+            }
+        }
+
+        return clips.map { c ->
+            val cid = clipToCluster[c.id] ?: return@map c
+            val vidAppearances = clusterVideoIds[cid].size
+            val role = when {
+                vidAppearances >= 2 -> com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST
+                c.faceAreaRatio >= 0.022f -> com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING
+                else -> com.travelaieditor.nativeapp.model.PersonRole.PASSERBY
+            }
+            when (role) {
+                com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST -> c.copy(
+                    personRole = role,
+                    hasPeople = true,
+                    subjectType = if (c.subjectType == com.travelaieditor.nativeapp.model.SubjectType.AMBIENT_BROLL) {
+                        com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION
+                    } else c.subjectType,
+                    summary = if (c.summary.startsWith("⭐")) c.summary else "⭐主角·${c.summary}"
+                )
+                com.travelaieditor.nativeapp.model.PersonRole.PASSERBY -> c.copy(
+                    personRole = role,
+                    hasPeople = false,
+                    subjectType = if (c.subjectType == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION) {
+                        com.travelaieditor.nativeapp.model.SubjectType.AMBIENT_BROLL
+                    } else c.subjectType,
+                    summary = if (c.summary.contains("路人")) c.summary else "🚶路人過場·${c.summary}"
+                )
+                else -> c.copy(personRole = role)
+            }
+        }
     }
 
     private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -1130,6 +1219,34 @@ object MediaAnalyzer {
             pCur += phraseStep
         }
 
+        // Compute Advanced Musical Cut Cues:
+        // 1. Strong Downbeats (重拍 — highest-strength bar-1 kick hits!)
+        val strongDownbeats = detectedTransients
+            .filter { it.strength >= 0.68f && it.band == "KICK" }
+            .map { it.timeSec }
+
+        // 2. Pause / Stutter Points (卡頓點 — sudden >=38% energy drop anywhere in song!)
+        val pauseStutterPoints = mutableListOf<Float>()
+        // 3. Dynamic Loud<->Soft Shifts (大小聲轉換點 — >=32% 2s-window energy jump or drop!)
+        val dynamicShiftPoints = mutableListOf<Float>()
+        if (energyCurve.size >= 8) {
+            for (s in 2 until energyCurve.size - 2) {
+                val prevAvg = (energyCurve[s - 2] + energyCurve[s - 1]) * 0.5f
+                val cur = energyCurve[s]
+                val nextAvg = (energyCurve[s + 1] + energyCurve[s + 2]) * 0.5f
+                if (prevAvg >= 0.32f && cur <= prevAvg * 0.62f && nextAvg >= cur * 1.35f) {
+                    if (pauseStutterPoints.isEmpty() || (s - pauseStutterPoints.last()) >= 4.0f) {
+                        pauseStutterPoints.add(s.toFloat())
+                    }
+                }
+                if (abs(nextAvg - prevAvg) >= 0.32f) {
+                    if (dynamicShiftPoints.isEmpty() || (s - dynamicShiftPoints.last()) >= 5.0f) {
+                        dynamicShiftPoints.add(s.toFloat())
+                    }
+                }
+            }
+        }
+
         MusicItem(
             uri = uri,
             displayName = name,
@@ -1145,7 +1262,10 @@ object MediaAnalyzer {
             phrasePoints = phrasePoints,
             preDropBreathSec = preDropBreathSec,
             introEndSec = introEndSec,
-            outroStartSec = outroStartSec
+            outroStartSec = outroStartSec,
+            strongDownbeats = strongDownbeats,
+            pauseStutterPoints = pauseStutterPoints,
+            dynamicShiftPoints = dynamicShiftPoints
         )
     }
 }

@@ -79,13 +79,24 @@ data class VideoItem(
     val thumbnail: Bitmap? = null
 )
 
+enum class PersonRole(val id: String, val label: String, val icon: String) {
+    PROTAGONIST("protagonist", "主角群", "⭐"),
+    SUPPORTING("supporting", "旅伴配角", "🤝"),
+    PASSERBY("passerby", "路人過場", "🚶"),
+    NONE("none", "無人物", "")
+}
+
 enum class SubjectType(val id: String, val label: String, val icon: String) {
-    PEOPLE_INTERACTION("people", "人物互動", "🥰"),
-    FOOD_SHOP("food_shop", "美食商店", "🍜"),
-    ARCHITECTURE_LANDMARK("architecture", "建築地標", "🏯"),
-    NATURE_SCENERY("nature", "山海自然", "🏔️"),
+    PEOPLE_INTERACTION("people", "主角互動", "🥰"),
+    FOOD_SHOP("food_shop", "美食特寫", "🍜"),
+    SHOP_CAFE("shop_cafe", "探店環境", "☕"),
+    ARCHITECTURE_LANDMARK("architecture", "地標建築", "🏯"),
+    TRANSPORT_RIDE("transport", "交通移動", "🚠"),
+    NATURE_SCENERY("nature", "山林自然", "🏔️"),
+    NATURE_WATER("nature_water", "海岸湖泊", "🌊"),
+    ANIMAL_PET("animal", "動物萌寵", "🐾"),
     AMBIENT_BROLL("ambient", "空景過場", "☁️"),
-    NO_SUBJECT_DEFECT("defect", "無主體/失誤", "⚠️")
+    NO_SUBJECT_DEFECT("defect", "無效淘汰", "⚠️")
 }
 
 data class MusicTransient(
@@ -115,7 +126,10 @@ data class MusicItem(
     val phrasePoints: List<Float> = emptyList(),
     val preDropBreathSec: Float = -1f,
     val introEndSec: Float = 8f,
-    val outroStartSec: Float = 0f
+    val outroStartSec: Float = 0f,
+    val strongDownbeats: List<Float> = emptyList(),   // Bar-1 heavy downbeats (重拍)
+    val pauseStutterPoints: List<Float> = emptyList(),// Sudden quiet pause/stutter drops (卡頓點)
+    val dynamicShiftPoints: List<Float> = emptyList() // Quiet<->Loud volume shifts (大小聲轉換點)
 )
 
 enum class ShotScale(val label: String) {
@@ -157,17 +171,24 @@ data class SelectClip(
     val panX: Float = 0f,
     val focusX: Float = 0.5f,
     val focusY: Float = 0.5f,
+    val focusStartX: Float = 0.5f,          // Dynamic subject tracking start X (20% of clip)
+    val focusEndX: Float = 0.5f,            // Dynamic subject tracking end X (80% of clip)
     val colorTemp: Float = 0f,
     val shotScale: ShotScale = ShotScale.MEDIUM,
     val lightingMood: LightingMood = LightingMood.DAYLIGHT,
     val hasPeople: Boolean = false,
     val hasSpeech: Boolean = false,
+    val personRole: PersonRole = PersonRole.NONE,
+    val faceAreaRatio: Float = 0f,
+    val faceSig: List<Float> = emptyList(), // 24-dim on-device face/upper-body signature for protagonist clustering!
+    val semanticSig: List<Float> = emptyList(), // 32-dim spatial+structural semantic embedding for deep dedup!
     val subjectType: SubjectType = SubjectType.AMBIENT_BROLL,
     val subjectClarity: Float = 0.65f,
     val aestheticScore: Float = 0.68f,
     val detectedSignText: String = "",
     val hasActionPose: Boolean = false,
     val audioSceneTag: String = "clean",
+    val lufsNormGain: Float = 1.0f,         // Auto -14 LUFS broadcast loudness gain multiplier!
     val sceneGroupId: Int = 0,
     val colorSig: List<Float> = emptyList(),
     val summary: String,
@@ -196,17 +217,20 @@ data class TimelineClip(
     val lightingMood: LightingMood = LightingMood.DAYLIGHT,
     val hasPeople: Boolean = false,
     val hasSpeech: Boolean = false,
+    val personRole: PersonRole = PersonRole.NONE,
     val subjectType: SubjectType = SubjectType.AMBIENT_BROLL,
     val subjectClarity: Float = 0.65f,
     val aestheticScore: Float = 0.68f,
     val detectedSignText: String = "",
     val hasActionPose: Boolean = false,
     val audioSceneTag: String = "clean",
+    val lufsNormGain: Float = 1.0f,
     val exposure: Float = 0f,
     val contrast: Float = 0f,
     val warmth: Float = 0f,
     val cropZoom: Float = 1.0f,
     val cropPanX: Float = 0f, // -0.45..+0.45
+    val cropPanEndX: Float = 0f, // Dynamic Auto-Reframe end pan X (-0.45..+0.45)
     val cropPanY: Float = 0f, // -0.45..+0.45
     val sceneGroupId: Int = 0,
     val motionScore: Float = 0.45f,

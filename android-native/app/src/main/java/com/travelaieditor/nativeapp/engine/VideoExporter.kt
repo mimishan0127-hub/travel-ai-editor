@@ -216,7 +216,7 @@ object VideoExporter {
                 extractTailFrameForBlend(context, doc.clips[idx - 1], targetAspect)
             } else null
 
-            if (doc.kenBurnsEnabled || clip.cropZoom > 1.01f || transIn != "hard_cut" || transOut != "hard_cut") {
+            if (doc.kenBurnsEnabled || clip.cropZoom > 1.01f || kotlin.math.abs(clip.cropPanX) > 0.01f || kotlin.math.abs(clip.cropPanEndX) > 0.01f || transIn != "hard_cut" || transOut != "hard_cut") {
                 val inDur = if (idx == 0) doc.introTransitionDurSec else clip.transitionDurSec
                 val outDur = if (idx == doc.clips.lastIndex) doc.outroTransitionDurSec else 0.60f
                 perClipVideoEffects.add(
@@ -228,6 +228,7 @@ object VideoExporter {
                         prevTailBitmap = prevTailBmp,
                         baseZoom = clip.cropZoom,
                         panX = clip.cropPanX,
+                        panEndX = clip.cropPanEndX,
                         panY = clip.cropPanY,
                         transitionInDurSec = inDur,
                         transitionOutDurSec = outDur

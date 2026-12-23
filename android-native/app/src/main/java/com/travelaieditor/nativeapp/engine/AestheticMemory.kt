@@ -3,6 +3,15 @@ package com.travelaieditor.nativeapp.engine
 import android.content.Context
 import com.travelaieditor.nativeapp.model.ColorTag
 
+data class SelfLearnedWeights(
+    val scalePenaltyBoost: Float = 0f,       // 0.0..0.35 (learned from fixing TRIPLE_SAME_SCALE)
+    val beatSnapTolerance: Float = 0.62f,    // 0.62..0.88 (learned from fixing WEAK_BEAT_SYNC)
+    val endingFloorSec: Float = 3.0f,        // 3.0..4.2 (learned from fixing WEAK_ENDING)
+    val durationScaleCorrection: Float = 1f, // 0.88..1.14 (learned from fixing DURATION_SHORT/LONG)
+    val totalSelfFixes: Int = 0,
+    val passes90Plus: Int = 0
+)
+
 data class DirectorGrowthProfile(
     val level: Int,
     val title: String,
@@ -48,6 +57,55 @@ object AestheticMemory {
         return sp.getFloat("tag_${tag.id}", 0f)
     }
 
+    fun getSelfLearnedWeights(context: Context): SelfLearnedWeights {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return SelfLearnedWeights(
+            scalePenaltyBoost = sp.getFloat("learn_scale_boost", 0f).coerceIn(0f, 0.35f),
+            beatSnapTolerance = sp.getFloat("learn_beat_tol", 0.62f).coerceIn(0.62f, 0.88f),
+            endingFloorSec = sp.getFloat("learn_end_floor", 3.0f).coerceIn(3.0f, 4.2f),
+            durationScaleCorrection = sp.getFloat("learn_dur_corr", 1.0f).coerceIn(0.88f, 1.14f),
+            totalSelfFixes = sp.getInt("learn_total_fixes", 0),
+            passes90Plus = sp.getInt("learn_passes_90", 0)
+        )
+    }
+
+    /**
+     * Records lessons learned from the 6-Stage Autonomous Self-Healing Review Loop!
+     * Future AI Director generations automatically start with these improved weights.
+     */
+    fun recordSelfReviewLearning(
+        context: Context,
+        fixedCodes: Set<String>,
+        finalScore: Int
+    ) {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        var scaleBoost = sp.getFloat("learn_scale_boost", 0f)
+        var beatTol = sp.getFloat("learn_beat_tol", 0.62f)
+        var endFloor = sp.getFloat("learn_end_floor", 3.0f)
+        var durCorr = sp.getFloat("learn_dur_corr", 1.0f)
+
+        if ("TRIPLE_SAME_SCALE" in fixedCodes) scaleBoost = (scaleBoost + 0.06f).coerceIn(0f, 0.35f)
+        if ("WEAK_BEAT_SYNC" in fixedCodes) beatTol = (beatTol + 0.05f).coerceIn(0.62f, 0.88f)
+        if ("WEAK_ENDING" in fixedCodes) endFloor = (endFloor + 0.25f).coerceIn(3.0f, 4.2f)
+        if ("DURATION_SHORT" in fixedCodes) durCorr = (durCorr + 0.03f).coerceIn(0.88f, 1.14f)
+        if ("DURATION_LONG" in fixedCodes) durCorr = (durCorr - 0.03f).coerceIn(0.88f, 1.14f)
+
+        val totalFixes = sp.getInt("learn_total_fixes", 0) + fixedCodes.size
+        val passes90 = sp.getInt("learn_passes_90", 0) + if (finalScore >= 90) 1 else 0
+        val xpGain = (fixedCodes.size * 4) + if (finalScore >= 90) 15 else 5
+        val xp = sp.getInt("director_xp", 0) + xpGain
+
+        sp.edit()
+            .putFloat("learn_scale_boost", scaleBoost)
+            .putFloat("learn_beat_tol", beatTol)
+            .putFloat("learn_end_floor", endFloor)
+            .putFloat("learn_dur_corr", durCorr)
+            .putInt("learn_total_fixes", totalFixes)
+            .putInt("learn_passes_90", passes90)
+            .putInt("director_xp", xp)
+            .apply()
+    }
+
     fun getGrowthProfile(context: Context): DirectorGrowthProfile {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val xp = sp.getInt("director_xp", 0)
@@ -60,10 +118,17 @@ object AestheticMemory {
         }
         val bestTag = ColorTag.entries.maxByOrNull { sp.getFloat("tag_${it.id}", 0f) }
         val bestVal = bestTag?.let { sp.getFloat("tag_${it.id}", 0f) } ?: 0f
-        val dna = if (exports == 0 && bestVal <= 0.01f) {
-            "標記 ★必用 或匯出成片後，大腦會持續進化學習你的專屬美感"
+        val totalFixes = sp.getInt("learn_total_fixes", 0)
+        val passes90 = sp.getInt("learn_passes_90", 0)
+        val dna = if (exports == 0 && totalFixes == 0 && bestVal <= 0.01f) {
+            "標記 ★必用 或啟動 90 分自我進化審片後，大腦會持續學習你的專屬美感"
         } else {
-            "累計完成 $exports 支成片" + if (bestVal > 0.01f && bestTag != null) "｜最愛鏡頭：${bestTag.label}" else ""
+            val parts = mutableListOf<String>()
+            if (passes90 > 0) parts.add("90分+達標 ${passes90}次")
+            if (totalFixes > 0) parts.add("自我修正 ${totalFixes}項瑕疵")
+            if (exports > 0) parts.add("完成 ${exports}支成片")
+            if (bestVal > 0.01f && bestTag != null) parts.add("最愛：${bestTag.label}")
+            parts.joinToString("｜")
         }
         return DirectorGrowthProfile(lvl, title, xp, nextXp, exports, dna)
     }

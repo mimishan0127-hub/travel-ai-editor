@@ -109,7 +109,6 @@ import com.travelaieditor.nativeapp.ui.DirectorAndMusicPanel
 import com.travelaieditor.nativeapp.ui.ElevBg
 import com.travelaieditor.nativeapp.ui.FullSequencePreviewDialog
 import com.travelaieditor.nativeapp.ui.MutedText
-import com.travelaieditor.nativeapp.ui.CapCutWorkspaceScreen
 import com.travelaieditor.nativeapp.ui.QuickOverlayEditBottomSheet
 import com.travelaieditor.nativeapp.ui.SelectPeekBottomSheet
 import com.travelaieditor.nativeapp.ui.SettingsBoostBottomSheet
@@ -154,8 +153,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
     val state by vm.state.collectAsState()
-    // 1=CapCut Pro NLE Workspace (default!), 0=素材精選與草稿管理
-    var activeTab by remember { mutableIntStateOf(1) }
+    // Clean 4-Tab Pro Cinema Flow: 0=素材精選, 1=導演剪輯, 2=調色字卡, 3=預覽匯出
+    var activeTab by remember { mutableIntStateOf(0) }
     var mediaSubTab by remember { mutableIntStateOf(0) } // 0: 匯入, 1: 四色精選
     var settingsOpen by remember { mutableStateOf(false) }
     var fullPreviewOpen by remember { mutableStateOf(false) }
@@ -181,72 +180,115 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
     }
 
     Scaffold(
-        containerColor = if (activeTab == 1) Color(0xFF0A0B0F) else BgDeep,
+        containerColor = BgDeep,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            if (activeTab != 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xFF111829), BgDeep)))
+                    .border(0.5.dp, BorderCol)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color(0xFF111829), BgDeep)))
-                        .border(0.5.dp, BorderCol)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(TealGradient),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(TealGradient),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
-                        }
-                        Column {
-                            Text("Travel AI Studio", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
-                            Text(
-                                state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
-                                fontSize = 10.sp,
-                                color = MutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        StudioPill(
-                            label = "🎬 剪輯台 →",
-                            selected = true,
-                            onClick = { activeTab = 1 },
-                            accentColor = Color(0xFF00D4E5)
+                    Column {
+                        Text("Travel AI Studio", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text(
+                            state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
+                            fontSize = 10.sp,
+                            color = MutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(ElevBg)
-                                .border(1.dp, BorderStrong, RoundedCornerShape(10.dp))
-                                .clickable { settingsOpen = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("⚙️", fontSize = 14.sp)
-                        }
                     }
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (state.canUndo) {
+                        StudioPill(label = "↩", selected = false, onClick = { vm.undoTimeline() })
+                    }
+                    if (state.canRedo) {
+                        StudioPill(label = "↪", selected = false, onClick = { vm.redoTimeline() })
+                    }
+                    val topCtx = LocalContext.current
+                    val lvl = remember(state.aestheticSummary) { AestheticMemory.getGrowthProfile(topCtx).level }
+                    StudioBadge(text = "Lv.$lvl", color = AmberAccent, bgColor = BgElev)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ElevBg)
+                            .border(1.dp, BorderStrong, RoundedCornerShape(10.dp))
+                            .clickable { settingsOpen = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("⚙️", fontSize = 14.sp)
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = Color(0xFF0D121F),
+                tonalElevation = 0.dp
+            ) {
+                val navColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = TealAccent,
+                    selectedTextColor = TealAccent,
+                    indicatorColor = Color(0xFF1A2B3D),
+                    unselectedIconColor = MutedText,
+                    unselectedTextColor = MutedText
+                )
+                NavigationBarItem(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    icon = { Text("📁", fontSize = 17.sp) },
+                    label = { Text("素材精選", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    icon = { Text("🎬", fontSize = 17.sp) },
+                    label = { Text("導演剪輯", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    icon = { Text("🎨", fontSize = 17.sp) },
+                    label = { Text("調色字卡", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    icon = { Text("🚀", fontSize = 17.sp) },
+                    label = { Text("預覽匯出", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    colors = navColors
+                )
             }
         }
     ) { pad ->
         Box(modifier = Modifier.fillMaxSize().padding(pad)) {
-            if (activeTab == 0) {
-                MediaHubScreen(
+            when (activeTab) {
+                0 -> MediaHubScreen(
                     state = state,
                     subTab = mediaSubTab,
                     onChangeSubTab = { mediaSubTab = it },
@@ -274,16 +316,21 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         activeTab = 1
                     }
                 )
-            } else {
-                CapCutWorkspaceScreen(
+                1 -> DirectorTimelineScreen(
                     state = state,
                     vm = vm,
-                    onOpenMediaHub = { activeTab = 0 },
-                    onOpenSettings = { settingsOpen = true },
-                    onPickVideos = {
-                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                    },
                     onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
+                    onOpenFullPreview = { fullPreviewOpen = true },
+                    onGoGrading = { activeTab = 2 }
+                )
+                2 -> ColorAndTextStudioScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenFullPreview = { fullPreviewOpen = true }
+                )
+                3 -> ExportStudioScreen(
+                    state = state,
+                    vm = vm,
                     onOpenFullPreview = { fullPreviewOpen = true }
                 )
             }

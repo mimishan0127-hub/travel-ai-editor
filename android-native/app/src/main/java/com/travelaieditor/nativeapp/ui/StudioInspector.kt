@@ -165,53 +165,12 @@ fun DirectorAndMusicPanel(
 }
 
 @Composable
-fun MusicOnlySheetContent(
-    state: StudioUiState,
-    vm: StudioViewModel,
-    onPickMusic: () -> Unit = {}
-) {
-    val doc = state.timeline
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(BgElev)
-            .border(
-                1.dp,
-                if (doc.muteAllOriginalAudio) DangerRed else BorderCol,
-                RoundedCornerShape(12.dp)
-            )
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                if (doc.muteAllOriginalAudio) "🔇 已全片關閉原片聲音（純配樂）" else "🔊 目前保留原片環境音／人聲",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (doc.muteAllOriginalAudio) Color(0xFFFCA5A5) else TextPrimary
-            )
-            Text("一鍵靜音所有影片原聲，只保留背景配樂", fontSize = 10.sp, color = MutedText)
-        }
-        StudioPill(
-            label = if (doc.muteAllOriginalAudio) "已靜音" else "關閉原音",
-            selected = doc.muteAllOriginalAudio,
-            onClick = { vm.updateTimeline { it.copy(muteAllOriginalAudio = !it.muteAllOriginalAudio) } },
-            accentColor = DangerRed
-        )
-    }
-    MusicFineTunePanel(state = state, vm = vm, onPickMusic = onPickMusic)
-}
-
-@Composable
 fun ColorAndTextPanel(
     state: StudioUiState,
-    vm: StudioViewModel,
-    initialTab: Int = 0
+    vm: StudioViewModel
 ) {
     val doc = state.timeline
-    var subTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0: 20 LUTs, 1: Overlays, 2: Subtitles
+    var subTab by remember { mutableIntStateOf(0) } // 0: 20 LUTs, 1: Overlays, 2: Subtitles
 
     StudioCard {
         StudioSegmentedTabs(
@@ -448,7 +407,7 @@ private fun AiDirectorSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     StudioGradientButton(
-                        text = if (state.isReviewingDirector) "⏳ 6階段自主審片中..." else "✨ 啟動 6 階段 AI 審片剪輯",
+                        text = if (state.isReviewingDirector) "🧠 自我修復衝 90 分中..." else "🧠 啟動 90 分自我進化 AI 審片",
                         onClick = { vm.runAiDirector(nextVariation = false) },
                         enabled = !state.isReviewingDirector,
                         modifier = Modifier.weight(1f),
@@ -487,7 +446,7 @@ private fun AiDirectorSection(
                                 fontWeight = FontWeight.Bold,
                                 color = if (state.reviewLoopedBack) AmberAccent else TealAccent
                             )
-                            StudioBadge(text = "第 ${state.reviewRound} 輪 · 階段 ${state.reviewStage}/6", color = BlueAccent)
+                            StudioBadge(text = "第 ${state.reviewRound}/6 輪 · 階段 ${state.reviewStage}/6", color = BlueAccent)
                         }
                         Text(state.reviewDetail, fontSize = 11.sp, color = MutedText)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {

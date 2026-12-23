@@ -79,6 +79,15 @@ data class VideoItem(
     val thumbnail: Bitmap? = null
 )
 
+enum class SubjectType(val id: String, val label: String, val icon: String) {
+    PEOPLE_INTERACTION("people", "人物互動", "🥰"),
+    FOOD_SHOP("food_shop", "美食商店", "🍜"),
+    ARCHITECTURE_LANDMARK("architecture", "建築地標", "🏯"),
+    NATURE_SCENERY("nature", "山海自然", "🏔️"),
+    AMBIENT_BROLL("ambient", "空景過場", "☁️"),
+    NO_SUBJECT_DEFECT("defect", "無主體/失誤", "⚠️")
+}
+
 data class MusicTransient(
     val timeSec: Float,
     val strength: Float, // 0.3..1.0
@@ -149,6 +158,8 @@ data class SelectClip(
     val lightingMood: LightingMood = LightingMood.DAYLIGHT,
     val hasPeople: Boolean = false,
     val hasSpeech: Boolean = false,
+    val subjectType: SubjectType = SubjectType.AMBIENT_BROLL,
+    val subjectClarity: Float = 0.65f,
     val sceneGroupId: Int = 0,
     val colorSig: List<Float> = emptyList(),
     val summary: String,
@@ -177,6 +188,8 @@ data class TimelineClip(
     val lightingMood: LightingMood = LightingMood.DAYLIGHT,
     val hasPeople: Boolean = false,
     val hasSpeech: Boolean = false,
+    val subjectType: SubjectType = SubjectType.AMBIENT_BROLL,
+    val subjectClarity: Float = 0.65f,
     val exposure: Float = 0f,
     val contrast: Float = 0f,
     val warmth: Float = 0f,

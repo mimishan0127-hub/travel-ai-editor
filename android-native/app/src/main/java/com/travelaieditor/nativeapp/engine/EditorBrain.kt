@@ -8,6 +8,7 @@ import com.travelaieditor.nativeapp.model.LightingMood
 import com.travelaieditor.nativeapp.model.PacingDensity
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.SubjectType
 import com.travelaieditor.nativeapp.model.TimelineClip
 import com.travelaieditor.nativeapp.model.TimelineDoc
 import com.travelaieditor.nativeapp.model.TransitionStrategy
@@ -28,6 +29,31 @@ import kotlin.math.roundToInt
  * - 3-Second Retention Shield + Shot Scale Alternation + Lighting Flow + Cinema Ending Formula
  */
 object EditorBrain {
+
+    private fun inferSubject(s: SelectClip): SubjectType {
+        if (s.subjectType != SubjectType.AMBIENT_BROLL) return s.subjectType
+        return when {
+            s.fastPanBlur || (s.emptyGround && s.centerPop < 0.28f && !s.hasPeople) -> SubjectType.NO_SUBJECT_DEFECT
+            s.hasPeople || s.hasSpeech -> SubjectType.PEOPLE_INTERACTION
+            (s.lightingMood == LightingMood.INDOOR_WARM || s.colorTemp >= 0.14f) && s.shotScale != ShotScale.WIDE -> SubjectType.FOOD_SHOP
+            s.shotScale == ShotScale.WIDE && s.colorTemp <= 0.08f && !s.emptyGround -> SubjectType.NATURE_SCENERY
+            s.centerPop >= 0.42f && !s.emptyGround -> SubjectType.ARCHITECTURE_LANDMARK
+            else -> SubjectType.AMBIENT_BROLL
+        }
+    }
+
+    private fun isThemeSubjectMatch(theme: com.travelaieditor.nativeapp.model.ContentTheme, subj: SubjectType): Boolean = when (theme) {
+        com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG ->
+            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.AMBIENT_BROLL
+        com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE ->
+            subj == SubjectType.FOOD_SHOP || subj == SubjectType.PEOPLE_INTERACTION
+        com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE ->
+            subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.NATURE_SCENERY
+        com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD ->
+            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.ARCHITECTURE_LANDMARK
+        com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT ->
+            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.FOOD_SHOP
+    }
 
     private fun chronoComparator(): Comparator<SelectClip> =
         compareBy<SelectClip> { if (it.capturedAtMs > 0L) 0 else 1 }
@@ -284,20 +310,26 @@ object EditorBrain {
                     usedVidIds.add(cand.videoId)
                 }
             }
-            // Pass B: only if still short after using EVERY unique video file in the project
+            // Pass B: if target duration needs more clips than unique videos (e.g. 2m-5m films!),
+            // smartly unlock distinct 2nd/3rd highlight slices from longer videos (>=4.5s apart)!
             if (visualDeduped.size + added.size < estNeeded) {
-                val combinedSoFar = visualDeduped + added
+                val combinedSoFar = (visualDeduped + added).toMutableList()
                 val secondarySlices = dayScoped
                     .filter { cand ->
-                        cand.id !in usedSelIds && !cand.fastPanBlur &&
+                        cand.id !in usedSelIds && !cand.fastPanBlur && inferSubject(cand) != SubjectType.NO_SUBJECT_DEFECT &&
                             combinedSoFar.filter { it.videoId == cand.videoId }.all { existing ->
-                                abs(existing.inSec - cand.inSec) >= 6.0f &&
-                                    colorL1Distance(existing.colorSig, cand.colorSig) >= 0.25f
+                                abs(existing.inSec - cand.inSec) >= 4.5f
                             }
                     }
-                    .sortedByDescending { it.highlightScore }
-                    .take(estNeeded - (visualDeduped.size + added.size))
-                added.addAll(secondarySlices)
+                    .sortedByDescending { it.highlightScore + if (isThemeSubjectMatch(current.theme, inferSubject(it))) 0.18f else 0f }
+                for (cand in secondarySlices) {
+                    if (visualDeduped.size + added.size >= estNeeded) break
+                    if (combinedSoFar.filter { it.videoId == cand.videoId }.all { abs(it.inSec - cand.inSec) >= 4.5f }) {
+                        added.add(cand)
+                        combinedSoFar.add(cand)
+                        usedSelIds.add(cand.id)
+                    }
+                }
             }
             (visualDeduped + added).sortedWith(chronoComparator())
         } else visualDeduped
@@ -362,24 +394,59 @@ object EditorBrain {
                 v -= pDelta * 0.42f
             }
 
-            // Gentle 20% Theme affinity accent (preserves v3.5 natural feel!)
-            when (current.theme) {
-                com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
-                    if (s.shotScale == ShotScale.CLOSE_UP) v += 0.12f
-                    if (s.lightingMood == LightingMood.INDOOR_WARM) v += 0.08f
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
-                    if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v += 0.12f
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
-                    if (s.motionScore >= 0.48f) v += 0.10f
-                    if (s.hasPeople) v += 0.08f
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT -> {
-                    if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += 0.14f
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
-                    if (s.endsWithSettle) v += 0.06f
+            // Strict Theme-to-Subject Affinity Matrix (Matches Creator's 5-Theme Editorial Rules!)
+            val subj = inferSubject(s)
+            if (subj == SubjectType.NO_SUBJECT_DEFECT) {
+                v -= 0.55f
+            } else {
+                when (current.theme) {
+                    com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
+                        when (subj) {
+                            SubjectType.PEOPLE_INTERACTION -> v += 0.30f
+                            SubjectType.NATURE_SCENERY -> v += 0.26f
+                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.18f
+                            SubjectType.AMBIENT_BROLL -> v += 0.12f
+                            else -> {}
+                        }
+                        if (s.endsWithSettle) v += 0.08f
+                    }
+                    com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
+                        when (subj) {
+                            SubjectType.FOOD_SHOP -> v += 0.48f
+                            SubjectType.PEOPLE_INTERACTION -> v += 0.14f
+                            SubjectType.NATURE_SCENERY -> v -= 0.20f
+                            else -> {}
+                        }
+                        if (s.shotScale == ShotScale.CLOSE_UP) v += 0.16f
+                        if (s.lightingMood == LightingMood.INDOOR_WARM) v += 0.12f
+                    }
+                    com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
+                        when (subj) {
+                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.44f
+                            SubjectType.NATURE_SCENERY -> v += 0.36f
+                            SubjectType.FOOD_SHOP -> v -= 0.16f
+                            else -> {}
+                        }
+                        if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v += 0.14f
+                    }
+                    com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
+                        when (subj) {
+                            SubjectType.PEOPLE_INTERACTION -> v += 0.46f
+                            SubjectType.ARCHITECTURE_LANDMARK -> v += 0.14f
+                            SubjectType.AMBIENT_BROLL -> v -= 0.22f
+                            else -> {}
+                        }
+                        if (s.motionScore >= 0.45f) v += 0.20f
+                    }
+                    com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT -> {
+                        when (subj) {
+                            SubjectType.PEOPLE_INTERACTION -> v += 0.48f
+                            SubjectType.NATURE_SCENERY -> v += 0.28f
+                            SubjectType.FOOD_SHOP -> v += 0.14f
+                            SubjectType.AMBIENT_BROLL -> v -= 0.20f
+                            else -> {}
+                        }
+                    }
                 }
             }
 
@@ -685,6 +752,8 @@ object EditorBrain {
                 lightingMood = sel.lightingMood,
                 hasPeople = sel.hasPeople,
                 hasSpeech = sel.hasSpeech,
+                subjectType = inferSubject(sel),
+                subjectClarity = sel.subjectClarity,
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
                 endsWithSettle = sel.endsWithSettle,
@@ -1084,10 +1153,20 @@ object EditorBrain {
         val diagCodes = mutableSetOf<String>()
         val critiques = mutableListOf<String>()
 
-        // A1: 畫面顏值與運鏡穩定度 (16 pts — protects gorgeous visuals from ever being downgraded!)
+        // A1: 畫面顏值＋主體清晰度＋題材契合度 (16 pts — calibrated to project's top 85th-percentile footage, NO artificial 9/16 ceiling!)
+        val sortedPoolScores = rawUsable.map { it.highlightScore }.sorted()
+        val poolP85 = if (sortedPoolScores.isNotEmpty()) {
+            sortedPoolScores[(sortedPoolScores.lastIndex * 0.85f).roundToInt().coerceIn(0, sortedPoolScores.lastIndex)]
+        } else 0.72f
         val avgVisual = clips.map { selectScoreMap[it.selectId] ?: 0.72f }.average().toFloat()
-        val settleRate = clips.count { it.endsWithSettle }.toFloat() / max(1, clips.size)
-        val a1 = ((avgVisual * 14.5f) + (settleRate * 2.5f)).roundToInt().coerceIn(8, 16)
+        val relVisual = (avgVisual / max(0.45f, poolP85)).coerceIn(0.55f, 1.08f)
+        val clarityAvg = clips.map { it.subjectClarity.coerceIn(0.3f, 1f) }.average().toFloat()
+        val themeMatchRate = clips.count { isThemeSubjectMatch(current.theme, it.subjectType) }.toFloat() / max(1, clips.size)
+        val a1 = ((relVisual * 9.5f) + (clarityAvg * 3.5f) + (themeMatchRate * 3.5f)).roundToInt().coerceIn(8, 16)
+        if (themeMatchRate < 0.65f) {
+            diagCodes.add("THEME_MISMATCH")
+            critiques.add("題材主體契合度(${(themeMatchRate * 100).roundToInt()}%)")
+        }
 
         // A2: 敘事順敘連貫度 (12 pts — IRONCLAD chronological narrative integrity!)
         val enforceChrono = current.highlightOrderBias < 0.70f
@@ -1336,6 +1415,8 @@ object EditorBrain {
                 lightingMood = sel.lightingMood,
                 hasPeople = sel.hasPeople,
                 hasSpeech = sel.hasSpeech,
+                subjectType = inferSubject(sel),
+                subjectClarity = sel.subjectClarity,
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
                 endsWithSettle = sel.endsWithSettle,
@@ -1401,16 +1482,30 @@ object EditorBrain {
             if (swapped > 0) actions.add("同章節高分換景別($swapped 處)")
         }
 
-        // 3. Duration Shortfall -> insert highest-scoring unused clip at its EXACT TRUE CHRONOLOGICAL POSITION!
+        // 3. Duration Shortfall -> Smart Multi-Slice Unlock!
+        // First uses unused video files; if ALL videos are used once (e.g. 2m-5m film with 32 videos!),
+        // automatically unlocks distinct 2nd/3rd highlight slices (>=4.5s apart, never back-to-back!) at true chronological position!
         val curTotal = mut.sumOf { it.playDurationSec.toDouble() }.toFloat()
-        if ("DURATION_SHORT" in codes && curTotal < targetSec * 0.90f) {
-            val extra = rawUsable
-                .filter { it.videoId !in usedVids && !it.fastPanBlur && it.durationSec >= 1.3f && !it.emptyGround && !it.visualClutter }
-                .maxByOrNull { it.highlightScore + if (it.endsWithSettle) 0.1f else 0f }
-            if (extra != null) {
-                usedVids.add(extra.videoId)
-                val newTc = toTimelineClip(extra, min(2.6f, targetSec - curTotal).coerceAtLeast(1.3f), "✨ 順敘補鏡", "🧠 高分順敘補鏡")
-                // Find exact chronological insertion index inside body!
+        val usedSelIds = mut.map { it.selectId }.toMutableSet()
+        if ("DURATION_SHORT" in codes && curTotal < targetSec * 0.94f) {
+            var shortfall = targetSec - curTotal
+            val maxToAdd = max(1, (shortfall / 2.6f).roundToInt()).coerceAtMost(8)
+            var addedNow = 0
+            // Pass A: unused video files first; Pass B: distinct slices from longer videos (>=4.5s apart)
+            val passA = rawUsable
+                .filter { it.id !in usedSelIds && it.videoId !in usedVids && !it.fastPanBlur && inferSubject(it) != SubjectType.NO_SUBJECT_DEFECT && it.durationSec >= 1.2f }
+                .sortedByDescending { it.highlightScore + (if (isThemeSubjectMatch(current.theme, inferSubject(it))) 0.25f else 0f) }
+            val passB = rawUsable
+                .filter { cand ->
+                    cand.id !in usedSelIds && !cand.fastPanBlur && inferSubject(cand) != SubjectType.NO_SUBJECT_DEFECT && cand.durationSec >= 1.2f &&
+                        mut.filter { it.videoId == cand.videoId }.all { existing -> abs(existing.inSec - cand.inSec) >= 4.5f }
+                }
+                .sortedByDescending { it.highlightScore + (if (isThemeSubjectMatch(current.theme, inferSubject(it))) 0.25f else 0f) }
+            val candidatesToAdd = (passA + passB).distinctBy { it.id }
+
+            for (extra in candidatesToAdd) {
+                if (addedNow >= maxToAdd || shortfall <= 1.2f) break
+                val newTc = toTimelineClip(extra, min(2.8f, shortfall).coerceAtLeast(1.35f), "✨ 順敘補鏡", "🧠 智慧解鎖備用精華補鏡")
                 val insertPos = if (enforceChrono && mut.size > bodyStart) {
                     val found = (bodyStart until mut.size).firstOrNull { idx ->
                         isChronoOrdered(newTc.capturedAtMs, newTc.displayName, mut[idx].capturedAtMs, mut[idx].displayName)
@@ -1419,9 +1514,18 @@ object EditorBrain {
                 } else {
                     (mut.size - 1).coerceAtLeast(bodyStart)
                 }
-                mut.add(insertPos, newTc)
-                actions.add("依時間軸插入高分補鏡")
+                // Never insert back-to-back identical videoId!
+                val prevSame = mut.getOrNull(insertPos - 1)?.videoId == newTc.videoId
+                val nextSame = mut.getOrNull(insertPos)?.videoId == newTc.videoId
+                if (!prevSame && !nextSame) {
+                    mut.add(insertPos, newTc)
+                    usedSelIds.add(extra.id)
+                    usedVids.add(extra.videoId)
+                    shortfall -= newTc.playDurationSec
+                    addedNow++
+                }
             }
+            if (addedNow > 0) actions.add("智慧解鎖補入 $addedNow 顆備用精華鏡")
         } else if ("DURATION_LONG" in codes && curTotal > targetSec * 1.12f && mut.size > 4) {
             val dropIdx = (max(1, bodyStart) until mut.lastIndex)
                 .filter { !mut[it].locked }
@@ -1487,26 +1591,36 @@ object EditorBrain {
         val targetPassScore = 95
         val allFixedCodes = mutableSetOf<String>()
         var lastFixSummary = ""
+        var stagnantRounds = 0
 
         for (round in 1..maxRounds) {
             finalRound = round
 
-            // ===== STAGE 2-5: 聯合卡點＋過場精簡＋硬切基底鎖定 =====
+            // ===== STAGE 2-5: 聯合卡點＋多段解鎖防相鄰重複＋硬切基底鎖定 =====
             if (round <= 3 || round % 3 == 0) {
-                onStage(ReviewStageUpdate(2, round, "2. 聯合精修（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "聯合對齊鼓點、總長、呼吸感與自然順敘..."))
+                onStage(ReviewStageUpdate(2, round, "2. 聯合精修（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "聯合對齊鼓點、總長、題材主體與自然順敘..."))
                 kotlinx.coroutines.delay(30)
             }
             val (jointDoc, _) = jointBeatDurationPolish(working, targetSec, snapTargets, shiftedAnchors, round)
             working = jointDoc
 
-            // Strict TransitionStrategy enforcement (default: 100% crisp hard_cut!)
+            // Smart Non-Adjacent Distinct-Slice Dedup (allows distinct 2nd/3rd slices from long videos for 2m-5m films, blocks duplicate selectId & back-to-back videoId!)
             val tensionCurve = music?.tensionCurve ?: emptyList()
             val peakTrans = listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve")
             val calmTrans2 = listOf("cross_dissolve", "blend_dream_blur", "blend_luma")
             var cursor2 = 0f
-            val seenVids = mutableSetOf<String>()
+            val seenSelIds = mutableSetOf<String>()
+            var lastVidId = ""
             val cleanClips = working.clips.filter { c ->
-                if (c.locked) { seenVids.add(c.videoId); true } else seenVids.add(c.videoId)
+                if (c.locked) {
+                    seenSelIds.add(c.selectId)
+                    lastVidId = c.videoId
+                    true
+                } else if (c.selectId !in seenSelIds && c.videoId != lastVidId) {
+                    seenSelIds.add(c.selectId)
+                    lastVidId = c.videoId
+                    true
+                } else false
             }.mapIndexed { i, c ->
                 val curT = if (tensionCurve.isNotEmpty()) {
                     tensionCurve[(musicOffset + cursor2).roundToInt().coerceIn(0, tensionCurve.lastIndex)]
@@ -1527,17 +1641,26 @@ object EditorBrain {
             }
             working = working.copy(clips = cleanClips)
 
-            // ===== STAGE 6: 雙核 95 分大師審片 (美感敘事 40% + 節奏技術 60%) =====
+            // ===== STAGE 6: 雙核 95 分大師審片 (美感題材主體 40% + 節奏技術 60%) =====
             val eval = evaluateMasterScore(working, targetSec, snapTargets, rawUsable, selectScoreMap, current)
             if (eval.total > bestScore) {
                 bestScore = eval.total
                 bestDoc = working
                 bestBreakdown = eval.summary
+                stagnantRounds = 0
+            } else {
+                stagnantRounds++
             }
 
-            val passed = eval.total >= targetPassScore || round == maxRounds
+            // Smart Early Convergence: stop immediately on >= 95 OR after 4 stagnant rounds past round 6!
+            val converged = stagnantRounds >= 4 && round >= 6 && "DURATION_SHORT" !in eval.diagCodes
+            val passed = eval.total >= targetPassScore || converged || round == maxRounds
             if (passed) {
-                val passTag = if (bestScore >= targetPassScore) "🏆 達成 95+ 雙核大師標準" else "已交付 20 輪最優成片（最高 $bestScore 分）"
+                val passTag = when {
+                    bestScore >= targetPassScore -> "🏆 達成 95+ 雙核大師標準"
+                    converged -> "✨ 已收斂至目前素材最優解（$bestScore 分）"
+                    else -> "已交付 $round 輪最優成片（最高 $bestScore 分）"
+                }
                 onStage(
                     ReviewStageUpdate(
                         stage = 6,

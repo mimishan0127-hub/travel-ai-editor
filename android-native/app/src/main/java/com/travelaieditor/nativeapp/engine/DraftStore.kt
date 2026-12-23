@@ -18,6 +18,7 @@ import com.travelaieditor.nativeapp.model.PacingDensity
 import com.travelaieditor.nativeapp.model.RapidBurstZone
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.SubjectType
 import com.travelaieditor.nativeapp.model.SubtitleMode
 import com.travelaieditor.nativeapp.model.TextOverlayLayer
 import com.travelaieditor.nativeapp.model.TimelineClip
@@ -182,6 +183,8 @@ object DraftStore {
                     put("lightingMood", s.lightingMood.name)
                     put("hasPeople", s.hasPeople)
                     put("hasSpeech", s.hasSpeech)
+                    put("subjectType", s.subjectType.name)
+                    put("subjectClarity", s.subjectClarity.toDouble())
                     put("sceneGroupId", s.sceneGroupId)
                     put("colorSig", JSONArray(s.colorSig.map { it.toDouble() }))
                     put("summary", s.summary)
@@ -281,6 +284,8 @@ object DraftStore {
                         put("lightingMood", c.lightingMood.name)
                         put("hasPeople", c.hasPeople)
                         put("hasSpeech", c.hasSpeech)
+                        put("subjectType", c.subjectType.name)
+                        put("subjectClarity", c.subjectClarity.toDouble())
                         put("exposure", c.exposure.toDouble())
                         put("contrast", c.contrast.toDouble())
                         put("warmth", c.warmth.toDouble())
@@ -451,6 +456,8 @@ object DraftStore {
                         lightingMood = runCatching { LightingMood.valueOf(o.optString("lightingMood", "DAYLIGHT")) }.getOrDefault(LightingMood.DAYLIGHT),
                         hasPeople = o.optBoolean("hasPeople", false),
                         hasSpeech = o.optBoolean("hasSpeech", false),
+                        subjectType = runCatching { SubjectType.valueOf(o.optString("subjectType", "AMBIENT_BROLL")) }.getOrDefault(SubjectType.AMBIENT_BROLL),
+                        subjectClarity = o.optDouble("subjectClarity", 0.65).toFloat(),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         colorSig = (o.optJSONArray("colorSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
                         summary = o.optString("summary", ""),

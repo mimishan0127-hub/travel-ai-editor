@@ -209,11 +209,33 @@ object MediaAnalyzer {
                         fastPanPenalty
                     ).coerceIn(0.05f, 0.99f)
 
-                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, or fast A->B pan blur!)
+                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, fast A->B pan blur, or no visual subject!)
+                val noVisualSubject = metrics.emptyGround && metrics.centerPop < 0.28f && !metrics.hasPeople && !videoHasSpeech
                 val isAutoUnusable = metrics.isPocketOrBlown ||
                     (metrics.score < 0.28f && !isArtisticBokeh) ||
                     isFastPanBlur ||
+                    noVisualSubject ||
                     motion > 0.85f
+
+                // On-Device 6-Class Subject Presence Classification (Zero Cloud, 100% Private)
+                val subjectType = when {
+                    isAutoUnusable -> com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
+                    metrics.hasPeople || videoHasSpeech -> com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION
+                    (metrics.lightingMood == LightingMood.INDOOR_WARM || metrics.warmth >= 0.14f) &&
+                        (metrics.shotScale == ShotScale.CLOSE_UP || metrics.shotScale == ShotScale.MEDIUM) ->
+                        com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP
+                    metrics.shotScale == ShotScale.WIDE && metrics.warmth <= 0.08f && !metrics.emptyGround ->
+                        com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY
+                    metrics.centerPop >= 0.42f && !metrics.emptyGround ->
+                        com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK
+                    else -> com.travelaieditor.nativeapp.model.SubjectType.AMBIENT_BROLL
+                }
+                val subjectClarity = if (isAutoUnusable) {
+                    0.15f
+                } else {
+                    (metrics.score * 0.45f + metrics.centerPop * 0.35f + (if (endsWithSettle) 0.15f else 0f) + (if (metrics.hasPeople) 0.10f else 0f))
+                        .coerceIn(0.30f, 0.99f)
+                }
 
                 if (highlightScore >= maxScore) {
                     maxScore = highlightScore
@@ -239,7 +261,7 @@ object MediaAnalyzer {
                 }
                 val peopleTag = if (metrics.hasPeople) " · 人物" else ""
                 val speechTag = if (videoHasSpeech) " · 🗣️人聲" else ""
-                val summary = "${metrics.lightingMood.icon}${metrics.shotScale.label} · ${(highlightScore * 100).toInt()}分 · $peakZoneLabel · $motTag$peopleTag$speechTag$warnTag"
+                val summary = "${subjectType.icon}${subjectType.label} · ${metrics.shotScale.label} · ${(highlightScore * 100).toInt()}分 · $peakZoneLabel · $motTag$peopleTag$speechTag$warnTag"
 
                 rawSlices.add(
                     SelectClip(
@@ -271,6 +293,8 @@ object MediaAnalyzer {
                         lightingMood = metrics.lightingMood,
                         hasPeople = metrics.hasPeople,
                         hasSpeech = videoHasSpeech,
+                        subjectType = subjectType,
+                        subjectClarity = subjectClarity,
                         colorSig = metrics.colorSig,
                         summary = summary,
                         thumbnail = peakThumb,

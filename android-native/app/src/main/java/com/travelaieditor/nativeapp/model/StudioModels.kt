@@ -113,6 +113,7 @@ data class SelectClip(
     val capturedAtMs: Long = 0L,
     val gpsLat: Double? = null,
     val gpsLng: Double? = null,
+    val dayIndex: Int = 1,
     val colorTag: ColorTag,
     val rollType: String, // "A" or "B"
     val qualityScore: Float,

@@ -89,20 +89,23 @@ object MediaAnalyzer {
                 gpsLng = gps.second
             }
 
-            // Sample 1 to 3 candidate slices depending on video duration
+            // Sample 1 to 5 candidate slices depending on video duration (detects multi-angle long takes!)
             val sliceCount = when {
-                durSec >= 18f -> 3
-                durSec >= 8f -> 2
+                durSec >= 35f -> 5
+                durSec >= 22f -> 4
+                durSec >= 14f -> 3
+                durSec >= 7.5f -> 2
                 else -> 1
             }
             val videoId = java.util.UUID.randomUUID().toString()
             val videoHasSpeech = detectSpeechActivity(context, uri)
             var maxScore = 0f
+            val rawSlices = mutableListOf<SelectClip>()
 
             for (i in 0 until sliceCount) {
                 val centerFrac = (i + 0.5f) / sliceCount
                 val centerSec = (durSec * centerFrac).coerceIn(0.4f, max(0.4f, durSec - 0.5f))
-                val sliceLen = min(4.6f, max(2.2f, durSec / sliceCount * 0.74f))
+                val sliceLen = min(4.8f, max(2.2f, durSec / sliceCount * 0.78f))
                 val inSec = max(0f, centerSec - sliceLen * 0.5f)
                 val outSec = min(durSec, inSec + sliceLen)
 
@@ -139,6 +142,10 @@ object MediaAnalyzer {
 
                 val endsWithSettle = tailMotion <= 0.30f && (motion >= 0.22f || metrics.centerPop >= 0.50f)
 
+                // "瑕疵裡的金子" rescue: intentional smooth whip-pan or artistic bokeh is NOT trash!
+                val isIntentionalWhipPan = motion > 0.82f && abs(panX) >= 0.62f && !metrics.isPocketOrBlown
+                val isArtisticBokeh = !metrics.isPocketOrBlown && metrics.score in 0.24f..0.36f && metrics.saturation >= 0.32f && motion <= 0.35f
+
                 // PC-parity Highlight Score: rewards centerPop, settle payoff, people; penalizes empty ground & visual clutter!
                 val groundPenalty = if (metrics.emptyGround) 0.16f else 0f
                 val clutterPenalty = if (metrics.visualClutter) 0.14f else 0f
@@ -146,13 +153,16 @@ object MediaAnalyzer {
                     metrics.score * 0.54f +
                         metrics.centerPop * 0.22f +
                         (if (endsWithSettle) 0.13f else 0f) +
-                        (if (metrics.hasPeople) 0.13f else 0f) -
+                        (if (metrics.hasPeople) 0.13f else 0f) +
+                        (if (isArtisticBokeh) 0.08f else 0f) -
                         groundPenalty -
                         clutterPenalty
                     ).coerceIn(0.05f, 0.99f)
 
-                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, or extreme shake)
-                val isAutoUnusable = metrics.isPocketOrBlown || metrics.score < 0.28f || motion > 0.88f
+                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, or extreme shake — rescuing whip-pan & bokeh)
+                val isAutoUnusable = metrics.isPocketOrBlown ||
+                    (metrics.score < 0.28f && !isArtisticBokeh) ||
+                    (motion > 0.88f && !isIntentionalWhipPan)
 
                 if (highlightScore >= maxScore) {
                     maxScore = highlightScore
@@ -162,6 +172,8 @@ object MediaAnalyzer {
                 val tag = classifyColorTag(metrics, highlightScore, motion, durSec)
                 val roll = if (metrics.hasPeople || (endsWithSettle && metrics.centerPop >= 0.48f) || tag == ColorTag.RED) "A" else "B"
                 val motTag = when {
+                    isIntentionalWhipPan -> "⚡甩鏡"
+                    isArtisticBokeh -> "✨柔焦氛圍"
                     endsWithSettle -> "定格✓"
                     motion >= 0.62f -> "動感"
                     motion <= 0.25f -> "沉穩"
@@ -177,7 +189,7 @@ object MediaAnalyzer {
                 val speechTag = if (videoHasSpeech) " · 🗣️人聲" else ""
                 val summary = "${metrics.lightingMood.icon}${metrics.shotScale.label} · ${(highlightScore * 100).toInt()}分 · $motTag$peopleTag$speechTag$warnTag"
 
-                scoredSlices.add(
+                rawSlices.add(
                     SelectClip(
                         videoId = videoId,
                         uri = uri,
@@ -213,6 +225,25 @@ object MediaAnalyzer {
                 )
             }
 
+            // Inside a long take (>14s), keep slices that represent distinct camera angles (colorSig diff >= 0.24)
+            // or top-scoring settle moments (cap at 3 best distinct slices per video to avoid clutter)
+            if (rawSlices.size <= 2) {
+                scoredSlices.addAll(rawSlices)
+            } else {
+                val distinct = mutableListOf(rawSlices.first())
+                for (i in 1 until rawSlices.size) {
+                    val cur = rawSlices[i]
+                    val prev = distinct.last()
+                    val diff = l1Distance(cur.colorSig, prev.colorSig)
+                    if (diff >= 0.24f) {
+                        distinct.add(cur)
+                    } else if (cur.highlightScore > prev.highlightScore + 0.04f) {
+                        distinct[distinct.lastIndex] = cur
+                    }
+                }
+                scoredSlices.addAll(distinct.sortedByDescending { it.highlightScore }.take(3).sortedBy { it.inSec })
+            }
+
             val video = VideoItem(
                 id = scoredSlices.firstOrNull()?.videoId ?: java.util.UUID.randomUUID().toString(),
                 uri = uri,
@@ -233,9 +264,9 @@ object MediaAnalyzer {
     }
 
     /**
-     * Sorts all SelectClips chronologically (Capture Timestamp -> Filename -> InSec) and groups them
-     * into real Travel Stop / Landmark Chapters using Time Gap (<= 12 min) + GPS Distance (<= 350m)
-     * + Color Histogram similarity!
+     * Sorts all SelectClips chronologically (Capture Timestamp -> Filename -> InSec), assigns Multi-Day
+     * Travel Chapters (dayIndex = 1, 2, 3...), and groups them into real Travel Stop / Landmark Chapters
+     * using Day Boundary + Time Gap (<= 12 min) + GPS Distance (<= 350m) + Color Histogram similarity!
      */
     fun clusterScenes(selects: List<SelectClip>): List<SelectClip> {
         if (selects.isEmpty()) return selects
@@ -246,15 +277,29 @@ object MediaAnalyzer {
                 .thenBy { it.inSec }
         )
 
+        val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val distinctDays = sorted.mapNotNull { s ->
+            if (s.capturedAtMs > 946684800000L) dayFmt.format(java.util.Date(s.capturedAtMs)) else null
+        }.distinct().sorted()
+        val dayMap = distinctDays.withIndex().associate { (i, d) -> d to (i + 1) }
+
+        fun dayOf(s: SelectClip): Int {
+            if (s.capturedAtMs <= 946684800000L) return 1
+            val key = dayFmt.format(java.util.Date(s.capturedAtMs))
+            return dayMap[key] ?: 1
+        }
+
         var currentGroupId = 1
         val result = mutableListOf<SelectClip>()
         for (i in sorted.indices) {
             val cur = sorted[i]
+            val curDay = dayOf(cur)
             if (i == 0) {
-                result.add(cur.copy(sceneGroupId = currentGroupId))
+                result.add(cur.copy(sceneGroupId = currentGroupId, dayIndex = curDay))
                 continue
             }
             val prev = sorted[i - 1]
+            val prevDay = dayOf(prev)
             val sameVideo = cur.videoId == prev.videoId
             val timeGapMs = if (cur.capturedAtMs > 0L && prev.capturedAtMs > 0L) {
                 abs(cur.capturedAtMs - prev.capturedAtMs)
@@ -264,6 +309,7 @@ object MediaAnalyzer {
             } else -1.0
 
             val sameChapter = when {
+                curDay != prevDay -> false // New travel day -> always start a new chapter!
                 sameVideo -> true
                 gpsDistM >= 0.0 && gpsDistM > 350.0 -> false // Moved to a new landmark (>350m away)
                 timeGapMs >= 0L && timeGapMs > 12 * 60 * 1000L -> false // >12 min gap -> new stop/chapter
@@ -274,7 +320,7 @@ object MediaAnalyzer {
             }
 
             if (!sameChapter) currentGroupId++
-            result.add(cur.copy(sceneGroupId = currentGroupId))
+            result.add(cur.copy(sceneGroupId = currentGroupId, dayIndex = curDay))
         }
         return result
     }

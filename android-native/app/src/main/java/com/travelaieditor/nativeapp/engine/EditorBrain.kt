@@ -109,9 +109,10 @@ object EditorBrain {
         val targetSec = current.targetDurationSec.coerceIn(10, 300).toFloat()
         val flexBudget = targetSec * 1.06f // +6% flexible budget so ending payoff is NEVER cut short!
 
-        val lockedClips = current.clips.filter { it.locked }
-        val lockedSelectIds = lockedClips.map { it.selectId }.toSet()
-        val lockedDurSec = lockedClips.sumOf { it.playDurationSec.toDouble() }.toFloat()
+        val lockedByPos = mutableMapOf<Int, TimelineClip>()
+        current.clips.forEachIndexed { idx, c -> if (c.locked) lockedByPos[idx] = c }
+        val lockedSelectIds = lockedByPos.values.map { it.selectId }.toSet()
+        val lockedDurSec = lockedByPos.values.sumOf { it.playDurationSec.toDouble() }.toFloat()
 
         val candidates = deduped.filter { it.id !in lockedSelectIds }
         if (candidates.isEmpty()) return current
@@ -169,8 +170,9 @@ object EditorBrain {
             } ?: group.first()
         }
 
-        // Stage 2: Pick Opening Hook according to HookStyle + Theme openingRoll
+        // Stage 2: Pick Opening Hook (or 3-cut Montage Teaser) according to HookStyle + Theme openingRoll
         val theme = current.theme
+        val teaserClips = mutableListOf<SelectClip>()
         val hookClip: SelectClip
         val bodyChapters: List<List<SelectClip>>
         when (current.hookStyle) {
@@ -189,9 +191,26 @@ object EditorBrain {
                 hookClip = tops.maxByOrNull { prefScore(it) + if (it.colorTag == ColorTag.RED) 0.35f else 0f } ?: tops.first()
                 bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
-            else -> {
-                hookClip = pickFromChapter(chapters.first(), theme.openingRoll, false, musicEnergyAt(0f), null)
-                bodyChapters = chapters.drop(1)
+            HookStyle.MONTAGE_TEASER -> {
+                val tops = chapters.map { pickFromChapter(it, "A", false, 0.85f, null) }
+                    .sortedByDescending { prefScore(it) }
+                val picks = tops.take(min(3, tops.size))
+                hookClip = picks.first()
+                if (picks.size > 1) teaserClips.addAll(picks.drop(1))
+                val teaserVids = picks.map { it.videoId }.toSet()
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId in teaserVids } }.ifEmpty { chapters.drop(1) }
+            }
+            HookStyle.STORY -> {
+                val peopleOrDetail = candidates.filter { it.hasPeople || it.colorTag == ColorTag.YELLOW || it.shotScale == ShotScale.CLOSE_UP }
+                hookClip = (peopleOrDetail.ifEmpty { candidates }).maxByOrNull { prefScore(it) } ?: candidates.first()
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+            }
+            HookStyle.ASMR -> {
+                val calmAmbient = candidates.filter { it.motionScore <= 0.38f }
+                hookClip = (calmAmbient.ifEmpty { candidates }).maxByOrNull {
+                    prefScore(it) + (if (it.hasSpeech) 0.25f else 0f) + (0.4f - it.motionScore)
+                } ?: candidates.first()
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
         }
 
@@ -230,8 +249,7 @@ object EditorBrain {
         }
 
         // Stage 4: Build Timeline with Importance-Weighted Pacing, Beat-Snapping, Action-Completion Anchoring, & Color-Temp Bridging!
-        val picked = mutableListOf<TimelineClip>()
-        picked.addAll(lockedClips)
+        val generated = mutableListOf<TimelineClip>()
         var totalTime = lockedDurSec
         var fastCounter = 0
         val fastBurst = current.emotion.fastBurst
@@ -244,7 +262,8 @@ object EditorBrain {
             actLabel: String,
             anchorToEnd: Boolean,
             transIn: String,
-            reason: String
+            reason: String,
+            audioBoost: Float = 0f
         ): TimelineClip {
             val avail = sel.durationSec
             val inPt: Float
@@ -258,7 +277,7 @@ object EditorBrain {
                 outPt = sel.outSec
                 inPt = max(sel.inSec, outPt - len)
             } else {
-                val len = min(avail, max(1.1f, desiredLen))
+                val len = min(avail, max(0.75f, desiredLen))
                 inPt = sel.inSec
                 outPt = min(sel.sourceDurationSec, inPt + len)
             }
@@ -268,6 +287,7 @@ object EditorBrain {
                 transIn.contains("whip") || transIn.contains("zoom") -> "whip_in_out"
                 else -> "none"
             }
+            val baseGain = if (sel.hasSpeech) 0.95f else if (sel.colorTag == ColorTag.YELLOW) 0.78f else 0.35f
             return TimelineClip(
                 selectId = sel.id,
                 videoId = sel.videoId,
@@ -292,23 +312,43 @@ object EditorBrain {
                 reason = reason,
                 transitionIn = transIn,
                 keepOriginalAudio = true,
-                originalAudioGain = if (sel.hasSpeech) 0.95f else if (sel.colorTag == ColorTag.YELLOW) 0.78f else 0.35f,
+                originalAudioGain = (baseGain + audioBoost).coerceIn(0.15f, 1.0f),
                 thumbnail = sel.thumbnail
             )
         }
 
-        // Slot 0: Opening / Hook
-        val hookLen = snapDurationToBeats(beatLen * 6f, totalTime, shiftedBeats, bpm)
-        val hookTc = buildClip(
-            sel = hookClip,
-            desiredLen = hookLen,
-            actLabel = "第1幕 開場",
-            anchorToEnd = hookClip.endsWithSettle,
-            transIn = "hard_cut",
-            reason = if (current.hookStyle == HookStyle.CHRONOLOGICAL) "自然順敘開場（${theme.label}）" else "黃金開場 Hook（${current.hookStyle.label}）"
-        )
-        picked.add(hookTc)
-        totalTime += hookTc.playDurationSec
+        // Slot 0: Opening / Hook (skipped if user locked Slot 0!)
+        if (!lockedByPos.containsKey(0)) {
+            if (current.hookStyle == HookStyle.MONTAGE_TEASER) {
+                val allTeasers = listOf(hookClip) + teaserClips
+                allTeasers.forEachIndexed { tIdx, tSel ->
+                    val tClip = buildClip(
+                        sel = tSel,
+                        desiredLen = 0.85f,
+                        actLabel = "第1幕 快閃預告",
+                        anchorToEnd = false,
+                        transIn = if (tIdx == 0) "hard_cut" else "blend_whip_left",
+                        reason = "快閃精華預告 #${tIdx + 1}"
+                    )
+                    generated.add(tClip)
+                    totalTime += tClip.playDurationSec
+                }
+            } else {
+                val hookDesired = if (current.hookStyle == HookStyle.ASMR) max(3.6f, beatLen * 7f) else beatLen * 6f
+                val hookLen = snapDurationToBeats(hookDesired, totalTime, shiftedBeats, bpm)
+                val hookTc = buildClip(
+                    sel = hookClip,
+                    desiredLen = hookLen,
+                    actLabel = "第1幕 開場",
+                    anchorToEnd = hookClip.endsWithSettle,
+                    transIn = "hard_cut",
+                    reason = if (current.hookStyle == HookStyle.CHRONOLOGICAL) "自然順敘開場（${theme.label}）" else "黃金開場 Hook（${current.hookStyle.label}）",
+                    audioBoost = if (current.hookStyle == HookStyle.ASMR) 0.55f else 0f
+                )
+                generated.add(hookTc)
+                totalTime += hookTc.playDurationSec
+            }
+        }
 
         var prevSel = hookClip
         var prevEnergy = musicEnergyAt(0f)
@@ -370,7 +410,7 @@ object EditorBrain {
                 else -> {
                     desired = min(remaining, max(beatLen * 4.0f * paceMult, avgNeeded * 0.92f))
                     fastCounter++
-                    reason = "順敘主軸推進（景點章節 #${sel.sceneGroupId} · 自動踩拍）"
+                    reason = "順敘主軸推進（Day ${sel.dayIndex} · 章節 #${sel.sceneGroupId} · 自動踩拍）"
                 }
             }
 
@@ -399,14 +439,34 @@ object EditorBrain {
                 transIn = trans,
                 reason = reason
             )
-            picked.add(tc)
+            generated.add(tc)
             totalTime += tc.playDurationSec
             prevSel = sel
             prevEnergy = curEnergy
         }
 
+        // Re-insert locked clips at their EXACT original timeline positions (PC locked_by_pos parity!)
+        val picked = mutableListOf<TimelineClip>()
+        val totalSlots = generated.size + lockedByPos.size
+        var genIdx = 0
+        for (slot in 0 until totalSlots) {
+            val locked = lockedByPos[slot]
+            if (locked != null) {
+                picked.add(locked)
+            } else if (genIdx < generated.size) {
+                picked.add(generated[genIdx++])
+            }
+        }
+        // Append any locked clips whose original index exceeded totalSlots
+        lockedByPos.entries.sortedBy { it.key }.forEach { (pos, c) ->
+            if (pos >= totalSlots) picked.add(c)
+        }
+        val finalTotalTime = picked.sumOf { it.playDurationSec.toDouble() }.toFloat()
+
         val uniqueChapters = picked.map { it.sceneGroupId }.filter { it > 0 }.distinct().size
-        val note = "完整電腦版 10 大演算法大腦：${theme.label}｜${uniqueChapters} 景點章節全程均勻順敘 + 45秒連拍去重 + 空地雜景過濾 + 運鏡/Eye-Trace連貫 + 動作定格保護 + 自動踩拍（${picked.size} 鏡 / ${"%.1f".format(totalTime)}s）"
+        val uniqueDays = clustered.map { it.dayIndex }.distinct().size
+        val dayStr = if (uniqueDays > 1) "${uniqueDays} 天行程 · " else ""
+        val note = "完整電腦版 10 大演算法大腦：${theme.label}｜$dayStr${uniqueChapters} 景點章節全程均勻順敘 + 45秒連拍去重 + 空地雜景過濾 + 運鏡/Eye-Trace連貫 + 動作定格保護 + 自動踩拍（${picked.size} 鏡 / ${"%.1f".format(finalTotalTime)}s）"
         return current.copy(
             lutId = current.lutId.ifBlank { current.emotion.defaultLutId },
             clips = picked,

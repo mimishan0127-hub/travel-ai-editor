@@ -102,6 +102,10 @@ object DraftStore {
                     put("durationSec", v.durationSec.toDouble())
                     put("width", v.width)
                     put("height", v.height)
+                    put("capturedAtMs", v.capturedAtMs)
+                    if (v.gpsLat != null) put("gpsLat", v.gpsLat)
+                    if (v.gpsLng != null) put("gpsLng", v.gpsLng)
+                    put("dayIndex", v.dayIndex)
                     put("qualityScore", v.qualityScore.toDouble())
                 })
             }
@@ -133,11 +137,17 @@ object DraftStore {
                     put("inSec", s.inSec.toDouble())
                     put("outSec", s.outSec.toDouble())
                     put("capturedAtMs", s.capturedAtMs)
+                    if (s.gpsLat != null) put("gpsLat", s.gpsLat)
+                    if (s.gpsLng != null) put("gpsLng", s.gpsLng)
+                    put("dayIndex", s.dayIndex)
                     put("colorTag", s.colorTag.name)
                     put("rollType", s.rollType)
                     put("qualityScore", s.qualityScore.toDouble())
                     put("highlightScore", s.highlightScore.toDouble())
                     put("motionScore", s.motionScore.toDouble())
+                    put("centerPop", s.centerPop.toDouble())
+                    put("emptyGround", s.emptyGround)
+                    put("visualClutter", s.visualClutter)
                     put("endsWithSettle", s.endsWithSettle)
                     put("panX", s.panX.toDouble())
                     put("focusX", s.focusX.toDouble())
@@ -146,7 +156,9 @@ object DraftStore {
                     put("shotScale", s.shotScale.name)
                     put("lightingMood", s.lightingMood.name)
                     put("hasPeople", s.hasPeople)
+                    put("hasSpeech", s.hasSpeech)
                     put("sceneGroupId", s.sceneGroupId)
+                    put("colorSig", JSONArray(s.colorSig.map { it.toDouble() }))
                     put("summary", s.summary)
                     put("mustInclude", s.mustInclude)
                     put("excluded", s.excluded)
@@ -239,7 +251,9 @@ object DraftStore {
                         put("cropPanY", c.cropPanY.toDouble())
                         put("sceneGroupId", c.sceneGroupId)
                         put("motionScore", c.motionScore.toDouble())
+                        put("endsWithSettle", c.endsWithSettle)
                         put("actLabel", c.actLabel)
+                        put("reason", c.reason)
                         put("transitionIn", c.transitionIn)
                         put("keepOriginalAudio", c.keepOriginalAudio)
                         put("originalAudioGain", c.originalAudioGain.toDouble())
@@ -300,6 +314,10 @@ object DraftStore {
                         durationSec = dur,
                         width = o.optInt("width", 1920),
                         height = o.optInt("height", 1080),
+                        capturedAtMs = o.optLong("capturedAtMs", 0L),
+                        gpsLat = if (o.has("gpsLat")) o.optDouble("gpsLat") else null,
+                        gpsLng = if (o.has("gpsLng")) o.optDouble("gpsLng") else null,
+                        dayIndex = o.optInt("dayIndex", 1),
                         qualityScore = o.optDouble("qualityScore", 0.7).toFloat(),
                         thumbnail = getThumb(uriStr, dur * 0.35f)
                     )
@@ -345,11 +363,17 @@ object DraftStore {
                         inSec = inS,
                         outSec = outS,
                         capturedAtMs = o.optLong("capturedAtMs", 0L),
+                        gpsLat = if (o.has("gpsLat")) o.optDouble("gpsLat") else null,
+                        gpsLng = if (o.has("gpsLng")) o.optDouble("gpsLng") else null,
+                        dayIndex = o.optInt("dayIndex", 1),
                         colorTag = runCatching { ColorTag.valueOf(o.getString("colorTag")) }.getOrDefault(ColorTag.BLUE),
                         rollType = o.optString("rollType", "B"),
                         qualityScore = o.optDouble("qualityScore", 0.7).toFloat(),
                         highlightScore = o.optDouble("highlightScore", o.optDouble("qualityScore", 0.7)).toFloat(),
                         motionScore = o.optDouble("motionScore", 0.45).toFloat(),
+                        centerPop = o.optDouble("centerPop", 0.5).toFloat(),
+                        emptyGround = o.optBoolean("emptyGround", false),
+                        visualClutter = o.optBoolean("visualClutter", false),
                         endsWithSettle = o.optBoolean("endsWithSettle", false),
                         panX = o.optDouble("panX", 0.0).toFloat(),
                         focusX = o.optDouble("focusX", 0.5).toFloat(),
@@ -360,6 +384,7 @@ object DraftStore {
                         hasPeople = o.optBoolean("hasPeople", false),
                         hasSpeech = o.optBoolean("hasSpeech", false),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
+                        colorSig = (o.optJSONArray("colorSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
                         summary = o.optString("summary", ""),
                         thumbnail = getThumb(uriStr, (inS + outS) * 0.5f),
                         mustInclude = o.optBoolean("mustInclude", false),
@@ -435,7 +460,9 @@ object DraftStore {
                         cropPanY = o.optDouble("cropPanY", 0.0).toFloat(),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         motionScore = o.optDouble("motionScore", 0.45).toFloat(),
+                        endsWithSettle = o.optBoolean("endsWithSettle", false),
                         actLabel = o.optString("actLabel", ""),
+                        reason = o.optString("reason", ""),
                         transitionIn = o.optString("transitionIn", "hard_cut"),
                         keepOriginalAudio = o.optBoolean("keepOriginalAudio", true),
                         originalAudioGain = o.optDouble("originalAudioGain", 0.45).toFloat(),

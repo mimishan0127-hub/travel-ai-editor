@@ -554,20 +554,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         notify("已套用字卡範本（可直接在畫面上用手指拖曳位置）")
     }
 
-    fun generateCovers() {
-        val st = _state.value
-        viewModelScope.launch {
-            try {
-                val srcName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    VideoExporter.generateBestCoversToGallery(getApplication(), st.timeline, st.selects)
-                }
-                notify("🖼️ 已自動挑出最佳 9:16 與 3:4 封面並存入相簿（來源：$srcName）")
-            } catch (e: Exception) {
-                notify("封面產生失敗：${e.message}")
-            }
-        }
-    }
-
     fun addBlankOverlayLayer() {
         val cur = _state.value.timeline.overlays
         val roles = listOf("title", "subtitle", "tag", "body")

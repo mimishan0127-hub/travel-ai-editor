@@ -936,8 +936,20 @@ private fun ColorAndTextStudioScreen(
     var snapLineXPct by remember { mutableStateOf<Float?>(null) }
     var snapLineYPct by remember { mutableStateOf<Float?>(null) }
     var snapHudText by remember { mutableStateOf("") }
+    var lastOverlayGestureMs by remember { mutableStateOf(0L) }
     val overlaySizes = remember { mutableStateMapOf<String, IntSize>() }
     var stageSize by remember { mutableStateOf(IntSize(1, 1)) }
+
+    // Auto-clear magnetic guide lines & commit draft save cleanly 450ms after finger gesture ends
+    LaunchedEffect(lastOverlayGestureMs) {
+        if (lastOverlayGestureMs > 0L) {
+            kotlinx.coroutines.delay(450L)
+            snapLineXPct = null
+            snapLineYPct = null
+            snapHudText = ""
+            vm.commitDraftSave()
+        }
+    }
 
     val activeClip = doc.clips.getOrNull(state.selectedClipIdx) ?: doc.clips.firstOrNull()
     val activeLutFilter = remember(
@@ -1134,6 +1146,7 @@ private fun ColorAndTextStudioScreen(
                                             } else {
                                                 listOf(hudX, hudY).filter { it.isNotBlank() }.joinToString(" · ").let { if (it.isNotBlank()) "🧲 $it" else "" }
                                             }
+                                            lastOverlayGestureMs = System.currentTimeMillis()
                                             vm.updateTimelineSilent { cur ->
                                                 cur.copy(overlays = cur.overlays.map { item ->
                                                     if (item.id == ov.id) item.copy(posXPct = finalX, posYPct = finalY, fontSizePct = rawSize) else item

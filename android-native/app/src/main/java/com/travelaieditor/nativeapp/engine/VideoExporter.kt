@@ -152,26 +152,45 @@ object VideoExporter {
             }
             perClipVideoEffects.addAll(videoEffects)
 
-            // Per-clip Exposure / Contrast / Warmth + Global 20-LUT GPU Shader
+            // Per-clip Exposure / Contrast / Warmth + Auto Cross-Clip Color Match + Global 20-LUT GPU Shader
+            val autoExpNudge = if (doc.autoColorMatchEnabled) {
+                when (clip.lightingMood) {
+                    com.travelaieditor.nativeapp.model.LightingMood.NIGHT -> 0.05f
+                    com.travelaieditor.nativeapp.model.LightingMood.INDOOR_WARM -> 0.03f
+                    else -> 0f
+                }
+            } else 0f
+            val autoWarmNudge = if (doc.autoColorMatchEnabled) {
+                when (clip.lightingMood) {
+                    com.travelaieditor.nativeapp.model.LightingMood.INDOOR_WARM -> -0.06f
+                    com.travelaieditor.nativeapp.model.LightingMood.NIGHT -> -0.03f
+                    else -> 0f
+                }
+            } else 0f
+            val effExposure = (clip.exposure + autoExpNudge).coerceIn(-0.45f, 0.45f)
+            val effWarmth = (clip.warmth + autoWarmNudge).coerceIn(-0.45f, 0.45f)
+
             if (doc.lutIntensity > 0.02f ||
-                kotlin.math.abs(clip.exposure) > 0.01f ||
+                kotlin.math.abs(effExposure) > 0.01f ||
                 kotlin.math.abs(clip.contrast) > 0.01f ||
-                kotlin.math.abs(clip.warmth) > 0.01f
+                kotlin.math.abs(effWarmth) > 0.01f
             ) {
                 perClipVideoEffects.add(
                     LutGlEffect(
                         lutIndex = lutPreset.shaderIdx,
                         intensity = doc.lutIntensity,
-                        exposure = clip.exposure,
+                        exposure = effExposure,
                         contrast = clip.contrast,
-                        warmth = clip.warmth
+                        warmth = effWarmth
                     )
                 )
             }
 
-            // Real Ken Burns slow push-in + TRUE Dual-Frame GPU Transition Shader!
-            val transIn = if (idx == 0) doc.introTransition else clip.transitionIn
-            val transOut = if (idx == doc.clips.lastIndex) doc.outroTransition else "hard_cut"
+            // Real Ken Burns slow push-in + TRUE Dual-Frame GPU Transition Shader + Cinema Bookends!
+            val rawTransIn = if (idx == 0) doc.introTransition else clip.transitionIn
+            val rawTransOut = if (idx == doc.clips.lastIndex) doc.outroTransition else "hard_cut"
+            val transIn = if (idx == 0 && doc.cinemaBookendsEnabled && rawTransIn == "hard_cut") "fade_black" else rawTransIn
+            val transOut = if (idx == doc.clips.lastIndex && doc.cinemaBookendsEnabled && rawTransOut == "hard_cut") "fade_black" else rawTransOut
             val prevTailBmp = if (idx > 0 && CinematicMotionTransitionGlEffect.isDualBlendTransition(transIn)) {
                 extractTailFrameForBlend(context, doc.clips[idx - 1], targetAspect)
             } else null
@@ -393,59 +412,6 @@ object VideoExporter {
             resolver.update(uri, values, null, null)
         }
         return uri to fileName
-    }
-
-    /**
-     * Auto Cover Frame Picker: saves crisp 9:16 Reels Cover & 3:4 IG Grid Cover
-     * from the highest-scoring hero clip directly to Android Gallery (Pictures/TravelAIStudio/).
-     */
-    fun generateBestCoversToGallery(
-        context: Context,
-        doc: TimelineDoc,
-        selects: List<com.travelaieditor.nativeapp.model.SelectClip>
-    ): String {
-        val hero = selects.filter { !it.excluded }.maxByOrNull {
-            (if (it.mustInclude) 2f else 0f) + it.qualityScore
-        } ?: throw IllegalStateException("尚無可用素材以產生封面")
-
-        val mmr = android.media.MediaMetadataRetriever()
-        val rawFrame = try {
-            mmr.setDataSource(context, hero.uri)
-            val sampleUs = (((hero.inSec + hero.outSec) * 0.5f) * 1_000_000f).toLong()
-            mmr.getFrameAtTime(sampleUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-        } finally {
-            try { mmr.release() } catch (_: Exception) {}
-        } ?: hero.thumbnail ?: throw IllegalStateException("無法擷取封面影格")
-
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val specs = listOf("9x16" to Pair(1080, 1920), "3x4" to Pair(1080, 1440))
-        for ((tag, dims) in specs) {
-            val (tw, th) = dims
-            val cropped = centerCropBitmap(rawFrame, tw, th)
-            val fname = "TravelCover_${tag}_$stamp.jpg"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fname)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/TravelAIStudio")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                resolver.openOutputStream(uri)?.use { out ->
-                    cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                }
-            }
-            if (cropped != rawFrame) cropped.recycle()
-        }
-        return hero.displayName
     }
 
     private fun centerCropBitmap(src: android.graphics.Bitmap, dstW: Int, dstH: Int): android.graphics.Bitmap {

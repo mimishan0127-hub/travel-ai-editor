@@ -1327,3 +1327,131 @@ fun FullSequencePreviewDialog(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuickOverlayEditBottomSheet(
+    overlay: com.travelaieditor.nativeapp.model.TextOverlayLayer,
+    onUpdate: (com.travelaieditor.nativeapp.model.TextOverlayLayer) -> Unit,
+    onDelete: () -> Unit,
+    onOpenLargeCanvas: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var fontCat by remember { mutableStateOf("手寫文青") }
+    val fontCats = listOf("全部", "手寫文青", "明體宋體", "黑體圓體", "書法風格", "歐美英標")
+    val visibleFonts = remember(fontCat) {
+        if (fontCat == "全部") StudioCatalogs.FONTS else StudioCatalogs.FONTS.filter { it.category == fontCat }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = CardBottom,
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("✨ 快速編輯文字軌圖層", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StudioPill(label = "🎨 畫布拖曳", selected = true, onClick = onOpenLargeCanvas, accentColor = TealAccent)
+                    StudioPill(label = "🗑️ 刪除", selected = false, onClick = onDelete, accentColor = DangerRed)
+                }
+            }
+
+            OutlinedTextField(
+                value = overlay.text,
+                onValueChange = { onUpdate(overlay.copy(text = it)) },
+                label = { Text("字卡文字內容（支援換行）", fontSize = 12.sp) },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text("快速對齊位置（目前 X:${overlay.posXPct.toInt()}% / Y:${overlay.posYPct.toInt()}%）", fontSize = 11.sp, color = MutedText)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    Triple("↖ 左上", 22f, 20f),
+                    Triple("⬆ 頂中", 50f, 18f),
+                    Triple("🎯 正中", 50f, 50f),
+                    Triple("⬇ 下方", 50f, 78f),
+                    Triple("↘ 右下", 78f, 80f)
+                ).forEach { (lbl, px, py) ->
+                    StudioPill(
+                        label = lbl,
+                        selected = kotlin.math.abs(overlay.posXPct - px) < 6f && kotlin.math.abs(overlay.posYPct - py) < 6f,
+                        onClick = { onUpdate(overlay.copy(posXPct = px, posYPct = py)) },
+                        accentColor = BlueAccent
+                    )
+                }
+            }
+
+            Text("字體大小：${overlay.fontSizePct.toInt()}%", fontSize = 11.sp, color = MutedText)
+            Slider(
+                value = overlay.fontSizePct.coerceIn(50f, 220f),
+                onValueChange = { onUpdate(overlay.copy(fontSizePct = it)) },
+                valueRange = 50f..220f,
+                colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+            )
+
+            Text("專屬字體庫（${StudioCatalogs.FONTS.size} 款）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                fontCats.forEach { cat ->
+                    StudioPill(label = cat, selected = fontCat == cat, onClick = { fontCat = cat }, accentColor = TealAccent)
+                }
+            }
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                visibleFonts.forEach { f ->
+                    StudioPill(
+                        label = f.name,
+                        selected = overlay.fontId == f.id,
+                        onClick = { onUpdate(overlay.copy(fontId = f.id)) },
+                        accentColor = BlueAccent
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("文字色", fontSize = 11.sp, color = MutedText)
+                listOf(
+                    0xFFFFFFFF, 0xFFF5D08A, 0xFFFFE4E6, 0xFF2DD4BF, 0xFF60A5FA, 0xFFFFB4A2, 0xFF111827
+                ).forEach { hex ->
+                    val isCol = overlay.colorHex == hex
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color(hex))
+                            .border(if (isCol) 2.5.dp else 1.dp, if (isCol) TealAccent else BorderStrong, CircleShape)
+                            .clickable { onUpdate(overlay.copy(colorHex = hex)) }
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("shadow" to "柔影", "pill_dark" to "黑膠囊", "pill_light" to "白膠囊", "outline" to "黑描邊", "none" to "無底").forEach { (id, lbl) ->
+                    StudioPill(label = lbl, selected = overlay.bgStyle == id, onClick = { onUpdate(overlay.copy(bgStyle = id)) })
+                }
+                StudioPill(
+                    label = if (overlay.bold) "B 粗體" else "細體",
+                    selected = overlay.bold,
+                    onClick = { onUpdate(overlay.copy(bold = !overlay.bold)) },
+                    accentColor = TealAccent
+                )
+            }
+        }
+    }
+}

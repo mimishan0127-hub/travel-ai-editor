@@ -952,15 +952,15 @@ object MediaAnalyzer {
 
                     val maxKick = kickFlux.maxOrNull()?.coerceAtLeast(0.0005f) ?: 1f
                     val maxSnare = snareFlux.maxOrNull()?.coerceAtLeast(0.0005f) ?: 1f
-                    val winHalf = 12 // ~0.6s adaptive local window
-                    val minGapSec = 0.18f // allows fast "咚咚咚" triplets!
+                    val winHalf = 14 // ~0.7s adaptive local window
+                    val minGapSec = 0.28f // crisp musical spacing (prevents 400-hit noise flood!)
                     val preCutOffsetSec = 0.035f // -35ms psychoacoustic visual pre-cut compensation!
 
                     for (i in 2 until nF - 2) {
                         val kVal = kickFlux[i]
                         val sVal = snareFlux[i]
-                        val isKickPeak = kVal > kickFlux[i - 1] && kVal >= kickFlux[i + 1] && kVal > maxKick * 0.18f
-                        val isSnarePeak = sVal > snareFlux[i - 1] && sVal >= snareFlux[i + 1] && sVal > maxSnare * 0.22f
+                        val isKickPeak = kVal > kickFlux[i - 1] && kVal >= kickFlux[i + 1] && kVal > maxKick * 0.30f
+                        val isSnarePeak = sVal > snareFlux[i - 1] && sVal >= snareFlux[i + 1] && sVal > maxSnare * 0.34f
                         if (!isKickPeak && !isSnarePeak) continue
 
                         val wStart = max(0, i - winHalf)
@@ -978,11 +978,11 @@ object MediaAnalyzer {
                         val kRatio = if (isKickPeak && kLocalAvg > 0f) kVal / kLocalAvg else 0f
                         val sRatio = if (isSnarePeak && sLocalAvg > 0f) sVal / sLocalAvg else 0f
 
-                        if (kRatio >= 2.25f || sRatio >= 2.45f) {
+                        if (kRatio >= 2.95f || sRatio >= 3.20f) {
                             val tComp = max(0.05f, bandFrames[i].t - preCutOffsetSec)
                             val band = if (kRatio >= sRatio) "KICK" else "SNARE"
                             val strength = (max(kVal / maxKick, sVal / maxSnare) * 0.65f +
-                                min(1f, max(kRatio, sRatio) / 5f) * 0.35f).coerceIn(0.30f, 1.0f)
+                                min(1f, max(kRatio, sRatio) / 5.5f) * 0.35f).coerceIn(0.35f, 1.0f)
                             if (detectedTransients.isEmpty() || tComp - detectedTransients.last().timeSec >= minGapSec) {
                                 detectedTransients.add(MusicTransient((tComp * 100f).toInt() / 100f, strength, band))
                             } else if (strength > detectedTransients.last().strength) {
@@ -991,24 +991,29 @@ object MediaAnalyzer {
                         }
                     }
 
-                    // Detect Rapid-Burst "咚咚咚" Drum-Fill / Triple-Cut Zones (3-4 strong hits within 0.20s..0.58s each!)
+                    // Detect TRUE Rapid-Burst "咚咚咚" Drum-Fill Zones (3 prominent hits >=0.65 within 0.26s..0.52s, >=10s apart!)
                     var bi = 0
-                    while (bi + 2 < detectedTransients.size) {
-                        val cluster = mutableListOf(detectedTransients[bi])
-                        var bj = bi + 1
-                        while (bj < detectedTransients.size && cluster.size < 4) {
-                            val dt = detectedTransients[bj].timeSec - cluster.last().timeSec
-                            if (dt in 0.20f..0.58f && detectedTransients[bj].strength >= 0.45f) {
-                                cluster.add(detectedTransients[bj])
-                                bj++
-                            } else break
+                    var lastBurstSec = -20f
+                    while (bi + 2 < detectedTransients.size && detectedRapidBursts.size < 6) {
+                        val first = detectedTransients[bi]
+                        if (first.strength >= 0.62f && first.timeSec - lastBurstSec >= 10.0f) {
+                            val cluster = mutableListOf(first)
+                            var bj = bi + 1
+                            while (bj < detectedTransients.size && cluster.size < 4) {
+                                val dt = detectedTransients[bj].timeSec - cluster.last().timeSec
+                                if (dt in 0.25f..0.52f && detectedTransients[bj].strength >= 0.60f) {
+                                    cluster.add(detectedTransients[bj])
+                                    bj++
+                                } else break
+                            }
+                            if (cluster.size >= 3) {
+                                detectedRapidBursts.add(RapidBurstZone(first.timeSec, cluster.map { it.timeSec }))
+                                lastBurstSec = cluster.last().timeSec
+                                bi = bj
+                                continue
+                            }
                         }
-                        if (cluster.size >= 3 && cluster.first().strength >= 0.45f) {
-                            detectedRapidBursts.add(RapidBurstZone(cluster.first().timeSec, cluster.map { it.timeSec }))
-                            bi = bj
-                        } else {
-                            bi++
-                        }
+                        bi++
                     }
 
                     // Estimate accurate BPM from strong transient inter-onset intervals

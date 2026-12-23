@@ -221,7 +221,8 @@ data class MusicPlan(
     val musicGain: Float = 0.7f,
     val fadeInSec: Float = 0.6f,
     val fadeOutSec: Float = 1.6f,
-    val duckingEnabled: Boolean = true
+    val duckingEnabled: Boolean = true,
+    val userAnchors: List<Float> = emptyList() // User-tapped custom beat/cut anchor timestamps (in song seconds)
 )
 
 enum class HookStyle(val id: String, val label: String) {
@@ -233,12 +234,12 @@ enum class HookStyle(val id: String, val label: String) {
     ASMR("asmr", "純粹環境音沉浸")
 }
 
-enum class PacingDensity(val id: String, val label: String, val multiplier: Float) {
-    ULTRA_SLOW("ultra_slow", "極致慢旅（長鏡）", 1.35f),
-    RELAXED("relaxed", "舒緩呼吸感", 1.15f),
-    BALANCED("balanced", "平衡標準", 1.0f),
-    DYNAMIC("dynamic", "動感快剪", 0.78f),
-    MUSIC_DRIVEN("music_driven", "音樂能量驅動", 0.88f)
+enum class PacingDensity(val id: String, val label: String, val multiplier: Float, val beatsPerCut: Int) {
+    ULTRA_SLOW("ultra_slow", "🐢 慢", 1.40f, 8),
+    RELAXED("relaxed", "🌿 中慢", 1.18f, 6),
+    BALANCED("balanced", "⚖️ 中", 1.0f, 4),
+    DYNAMIC("dynamic", "⚡ 中快", 0.76f, 3),
+    MUSIC_DRIVEN("music_driven", "🔥 快", 0.58f, 2)
 }
 
 enum class TransitionStrategy(val id: String, val label: String) {

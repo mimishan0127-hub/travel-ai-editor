@@ -240,6 +240,7 @@ object DraftStore {
                     put("fadeInSec", timeline.musicPlan.fadeInSec.toDouble())
                     put("fadeOutSec", timeline.musicPlan.fadeOutSec.toDouble())
                     put("duckingEnabled", timeline.musicPlan.duckingEnabled)
+                    put("userAnchors", JSONArray(timeline.musicPlan.userAnchors.map { it.toDouble() }))
                 })
 
                 val ovArr = JSONArray()
@@ -463,13 +464,16 @@ object DraftStore {
             val tlObj = root.optJSONObject("timeline") ?: JSONObject()
             val mpObj = tlObj.optJSONObject("musicPlan") ?: JSONObject()
             val chosenMusicId = mpObj.optString("musicId", "")
+            val uaArr = mpObj.optJSONArray("userAnchors") ?: JSONArray()
+            val userAnchors = List(uaArr.length()) { idx -> uaArr.optDouble(idx, 0.0).toFloat() }
             val musicPlan = MusicPlan(
                 musicItem = musicList.firstOrNull { it.id == chosenMusicId },
                 startOffsetSec = mpObj.optDouble("startOffsetSec", 0.0).toFloat(),
                 musicGain = mpObj.optDouble("musicGain", 0.7).toFloat(),
                 fadeInSec = mpObj.optDouble("fadeInSec", 0.6).toFloat(),
                 fadeOutSec = mpObj.optDouble("fadeOutSec", 1.6).toFloat(),
-                duckingEnabled = mpObj.optBoolean("duckingEnabled", true)
+                duckingEnabled = mpObj.optBoolean("duckingEnabled", true),
+                userAnchors = userAnchors
             )
 
             val overlays = mutableListOf<TextOverlayLayer>()

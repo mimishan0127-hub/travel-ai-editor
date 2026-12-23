@@ -109,6 +109,7 @@ import com.travelaieditor.nativeapp.ui.DirectorAndMusicPanel
 import com.travelaieditor.nativeapp.ui.ElevBg
 import com.travelaieditor.nativeapp.ui.FullSequencePreviewDialog
 import com.travelaieditor.nativeapp.ui.MutedText
+import com.travelaieditor.nativeapp.ui.QuickOverlayEditBottomSheet
 import com.travelaieditor.nativeapp.ui.SelectPeekBottomSheet
 import com.travelaieditor.nativeapp.ui.SettingsBoostBottomSheet
 import com.travelaieditor.nativeapp.ui.SkyAccent
@@ -318,6 +319,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                 1 -> DirectorTimelineScreen(
                     state = state,
                     vm = vm,
+                    onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
                     onOpenFullPreview = { fullPreviewOpen = true },
                     onGoGrading = { activeTab = 2 }
                 )
@@ -699,6 +701,7 @@ private fun SelectsSubScreen(
 private fun DirectorTimelineScreen(
     state: StudioUiState,
     vm: StudioViewModel,
+    onPickMusic: () -> Unit,
     onOpenFullPreview: () -> Unit,
     onGoGrading: () -> Unit
 ) {
@@ -707,6 +710,7 @@ private fun DirectorTimelineScreen(
     var trimModalClipIdx by remember { mutableStateOf<Int?>(null) }
     var transPickerTarget by remember { mutableStateOf<String?>(null) }
     var addClipOpen by remember { mutableStateOf(false) }
+    var quickEditOverlayId by remember { mutableStateOf<String?>(null) }
     val activeLutFilter = remember(doc.lutId, doc.lutIntensity) { lutPreviewColorFilter(doc.lutId, doc.lutIntensity) }
 
     Column(
@@ -738,17 +742,17 @@ private fun DirectorTimelineScreen(
             }
         }
 
-        // Dedicated AI Director + Music & Master Mute Panel
-        DirectorAndMusicPanel(state = state, vm = vm)
+        // Step 1 (Music + Beat Anchors) & Step 2 (AI Director + 6-Stage Review)
+        DirectorAndMusicPanel(state = state, vm = vm, onPickMusic = onPickMusic)
 
-        // Spacious Visual Filmstrip Timeline Card
+        // CapCut-Style 3-Track Visual Timeline Card (🎬 Video + 🎵 Audio + ✨ Text)
         StudioCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🎞️ 膠片時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("🎞️ 多軌剪輯時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (doc.directorNote.isNotBlank()) {
                         StudioPill(label = if (showAiNotes) "收起" else "✨ 筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
@@ -883,6 +887,162 @@ private fun DirectorTimelineScreen(
                     }
                 }
             }
+
+            // ===== TRACK 2: 🎵 AUDIO TRACK (CapCut-Style) =====
+            val activeMusic = doc.musicPlan.musicItem
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Color(0xFF0D2026))
+                    .border(1.dp, Color(0xFF1B4D59), RoundedCornerShape(11.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (activeMusic != null) {
+                            val aCnt = doc.musicPlan.userAnchors.size
+                            "🎵 音軌：${activeMusic.displayName.take(14)}" + if (aCnt > 0) " · 📍${aCnt}錨" else ""
+                        } else "🎵 音軌：尚未加入配樂",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TealAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        StudioPill(
+                            label = if (doc.muteAllOriginalAudio) "🔇原音關" else "🔊原音開",
+                            selected = doc.muteAllOriginalAudio,
+                            onClick = { vm.updateTimeline { it.copy(muteAllOriginalAudio = !it.muteAllOriginalAudio) } },
+                            accentColor = DangerRed
+                        )
+                        StudioPill(
+                            label = if (activeMusic == null) "＋ 配樂" else "換歌",
+                            selected = activeMusic == null,
+                            onClick = onPickMusic,
+                            accentColor = TealAccent
+                        )
+                        if (activeMusic != null) {
+                            StudioPill(
+                                label = "✕",
+                                selected = false,
+                                onClick = {
+                                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null, userAnchors = emptyList())) }
+                                },
+                                accentColor = DangerRed
+                            )
+                        }
+                    }
+                }
+                if (activeMusic != null) {
+                    val mStart = doc.musicPlan.startOffsetSec
+                    val mEnd = (mStart + kotlin.math.max(5f, doc.totalPlaySec)).coerceAtMost(activeMusic.durationSec)
+                    Text(
+                        "區段 %d:%02d → %d:%02d · %d BPM · 音量 %d%%".format(
+                            mStart.toInt() / 60, mStart.toInt() % 60,
+                            mEnd.toInt() / 60, mEnd.toInt() % 60,
+                            activeMusic.bpm.toInt(),
+                            (doc.musicPlan.musicGain * 100).toInt()
+                        ),
+                        fontSize = 10.sp,
+                        color = MutedText
+                    )
+                }
+            }
+
+            // ===== TRACK 3: ✨ TEXT OVERLAY TRACK (CapCut-Style) =====
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Color(0xFF1F162A))
+                    .border(1.dp, Color(0xFF4C3370), RoundedCornerShape(11.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "✨ 文字軌（${doc.overlays.size} 層字卡）",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AmberAccent
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        StudioPill(
+                            label = "＋ 新增字卡",
+                            selected = true,
+                            onClick = {
+                                val newLayer = com.travelaieditor.nativeapp.model.TextOverlayLayer(
+                                    text = "旅途美好瞬間",
+                                    posXPct = 50f,
+                                    posYPct = 76f
+                                )
+                                vm.updateTimeline { cur -> cur.copy(overlays = cur.overlays + newLayer) }
+                                vm.selectOverlay(newLayer.id)
+                                quickEditOverlayId = newLayer.id
+                            },
+                            accentColor = AmberAccent
+                        )
+                        StudioPill(
+                            label = "🎨 畫布",
+                            selected = false,
+                            onClick = onGoGrading
+                        )
+                    }
+                }
+                if (doc.overlays.isEmpty()) {
+                    Text("點「＋ 新增字卡」可直接修改文字、大小、字型、顏色與位置！", fontSize = 10.sp, color = MutedText)
+                } else {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        doc.overlays.forEach { ov ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF2B2040))
+                                    .border(1.dp, if (ov.enabled) AmberAccent else BorderCol, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        vm.selectOverlay(ov.id)
+                                        quickEditOverlayId = ov.id
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(ov.colorHex)))
+                                Text(
+                                    ov.text.replace("\n", " ").take(10).ifBlank { "空白字卡" },
+                                    fontSize = 11.sp,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "✕",
+                                    fontSize = 11.sp,
+                                    color = DangerRed,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable {
+                                        vm.updateTimeline { cur -> cur.copy(overlays = cur.overlays.filterNot { it.id == ov.id }) }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -981,6 +1141,27 @@ private fun DirectorTimelineScreen(
                 addClipOpen = false
             },
             onDismiss = { addClipOpen = false }
+        )
+    }
+
+    val editingOv = doc.overlays.firstOrNull { it.id == quickEditOverlayId }
+    if (editingOv != null) {
+        QuickOverlayEditBottomSheet(
+            overlay = editingOv,
+            onUpdate = { updated ->
+                vm.updateTimeline { cur ->
+                    cur.copy(overlays = cur.overlays.map { if (it.id == updated.id) updated else it })
+                }
+            },
+            onDelete = {
+                vm.updateTimeline { cur -> cur.copy(overlays = cur.overlays.filterNot { it.id == editingOv.id }) }
+                quickEditOverlayId = null
+            },
+            onOpenLargeCanvas = {
+                quickEditOverlayId = null
+                onGoGrading()
+            },
+            onDismiss = { quickEditOverlayId = null }
         )
     }
 }

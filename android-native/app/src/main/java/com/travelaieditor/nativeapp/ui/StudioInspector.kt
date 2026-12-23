@@ -53,39 +53,65 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.travelaieditor.nativeapp.model.AspectRatioMode
 import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ContentTheme
-import com.travelaieditor.nativeapp.model.CoreEmotion
 import com.travelaieditor.nativeapp.model.HookStyle
 import com.travelaieditor.nativeapp.model.PacingDensity
 import com.travelaieditor.nativeapp.model.StudioCatalogs
 import com.travelaieditor.nativeapp.model.SubtitleMode
 import com.travelaieditor.nativeapp.model.TransitionStrategy
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DirectorAndMusicPanel(
     state: StudioUiState,
-    vm: StudioViewModel
+    vm: StudioViewModel,
+    onPickMusic: () -> Unit = {}
 ) {
     val doc = state.timeline
-    var subTab by remember { mutableIntStateOf(0) } // 0: AI Director, 1: Music & Original Audio
+    val music = doc.musicPlan.musicItem
+    var showMusicDrawer by remember { mutableStateOf(music != null && doc.clips.isEmpty()) }
     var showAdvancedDirector by remember { mutableStateOf(false) }
 
+    // STEP 1: Music-First Setup & Custom Beat Anchors (ALWAYS before AI Director!)
     StudioCard {
-        StudioSegmentedTabs(
-            tabs = listOf("🤖 AI 導演排程", "🎵 配樂與原音"),
-            selectedIndex = subTab,
-            onSelect = { subTab = it }
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showMusicDrawer = !showMusicDrawer },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "步驟 1 · 🎵 配樂與節奏錨點",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TealAccent
+                )
+                val summaryLine = if (music != null) {
+                    val anchorPart = if (doc.musicPlan.userAnchors.isNotEmpty()) " · 📍 ${doc.musicPlan.userAnchors.size}個錨點" else ""
+                    "${music.displayName.take(18)} · ${music.bpm.toInt()} BPM$anchorPart"
+                } else {
+                    "尚未選配樂（建議先選配樂再生成，剪輯更貼節奏）"
+                }
+                Text(summaryLine, fontSize = 11.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                StudioPill(
+                    label = if (music == null) "＋ 匯入配樂" else "展開/收起",
+                    selected = showMusicDrawer || music == null,
+                    onClick = {
+                        if (music == null && state.musicList.isEmpty()) onPickMusic()
+                        else showMusicDrawer = !showMusicDrawer
+                    },
+                    accentColor = TealAccent
+                )
+            }
+        }
 
-        if (subTab == 0) {
-            AiDirectorSection(
-                state = state,
-                vm = vm,
-                showAdvancedDirector = showAdvancedDirector,
-                onToggleAdvanced = { showAdvancedDirector = !showAdvancedDirector }
-            )
-        } else {
+        if (showMusicDrawer) {
             // Master Original Audio Mute Toggle (1-tap mute all original video sound!)
             Row(
                 modifier = Modifier
@@ -117,8 +143,24 @@ fun DirectorAndMusicPanel(
                     accentColor = DangerRed
                 )
             }
-            MusicFineTunePanel(state = state, vm = vm)
+            MusicFineTunePanel(state = state, vm = vm, onPickMusic = onPickMusic)
         }
+    }
+
+    // STEP 2: AI Director Parameters & 6-Stage Review Pipeline
+    StudioCard {
+        Text(
+            "步驟 2 · 🤖 AI 導演參數與 6 階段審片",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = BlueAccent
+        )
+        AiDirectorSection(
+            state = state,
+            vm = vm,
+            showAdvancedDirector = showAdvancedDirector,
+            onToggleAdvanced = { showAdvancedDirector = !showAdvancedDirector }
+        )
     }
 }
 
@@ -154,7 +196,7 @@ private fun AiDirectorSection(
     onToggleAdvanced: () -> Unit
 ) {
     val doc = state.timeline
-                // Core 4 AI Director Controls
+                // Core AI Director Controls (Cleaned: removed redundant CoreEmotion & Daily Filter!)
                 Text("影片題材公式", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -165,21 +207,6 @@ private fun AiDirectorSection(
                             label = th.label,
                             selected = doc.theme == th,
                             onClick = { vm.updateTimeline { it.copy(theme = th) } }
-                        )
-                    }
-                }
-
-                Text("單一核心情緒（自動聯動色調）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CoreEmotion.entries.forEach { em ->
-                        StudioPill(
-                            label = em.label,
-                            selected = doc.emotion == em,
-                            onClick = { vm.updateTimeline { it.copy(emotion = em, lutId = em.defaultLutId) } },
-                            accentColor = TealAccent
                         )
                     }
                 }
@@ -213,34 +240,22 @@ private fun AiDirectorSection(
                     }
                 }
 
-                // Daily Incremental Editing Selector (PC parity: 全部旅遊素材 / 只剪 Day 1 / Day 2...)
-                val availableDays = remember(state.selects) {
-                    state.selects.map { it.dayIndex }.distinct().sorted()
-                }
-                if (availableDays.size > 1) {
-                    Text("每日增量剪輯（多日旅遊分天出片）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                Text("🎵 音樂節奏密度（依配樂拍子決定鏡數與下刀快慢）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PacingDensity.entries.forEach { pd ->
                         StudioPill(
-                            label = "全部素材",
-                            selected = doc.dayFilter == 0,
-                            onClick = { vm.updateTimeline { it.copy(dayFilter = 0) } },
-                            accentColor = TealAccent
+                            label = "${pd.label}(${pd.beatsPerCut}拍)",
+                            selected = doc.pacingDensity == pd,
+                            onClick = { vm.updateTimeline { it.copy(pacingDensity = pd) } },
+                            accentColor = BlueAccent
                         )
-                        availableDays.forEach { d ->
-                            StudioPill(
-                                label = "只剪 Day $d",
-                                selected = doc.dayFilter == d,
-                                onClick = { vm.updateTimeline { it.copy(dayFilter = d) } },
-                                accentColor = BlueAccent
-                            )
-                        }
                     }
                 }
 
-                Text("🥁 聽歌卡點模式（三頻瞬態鼓點＋連擊判讀）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Text("🥁 聽歌卡點模式（真實鼓點＋連擊判讀）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -268,7 +283,7 @@ private fun AiDirectorSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "⚙️ 進階導演設定（開場敘事 / 節奏密度 / 轉場策略）",
+                        "⚙️ 進階導演設定（開場敘事 / 轉場策略 / 天平微調）",
                         fontSize = 12.sp,
                         color = TealAccent,
                         fontWeight = FontWeight.SemiBold
@@ -286,35 +301,25 @@ private fun AiDirectorSection(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("開場敘事方式", fontSize = 11.sp, color = MutedText)
+                        Text("開場敘事方式（3 種高辨識度結構）", fontSize = 11.sp, color = MutedText)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            HookStyle.entries.forEach { hk ->
+                            listOf(
+                                HookStyle.CHRONOLOGICAL to "自然順敘開場",
+                                HookStyle.VISUAL to "🔥 倒敘王牌開場",
+                                HookStyle.MONTAGE_TEASER to "⚡ 快閃3鏡預告"
+                            ).forEach { (hk, lbl) ->
                                 StudioPill(
-                                    label = hk.label,
+                                    label = lbl,
                                     selected = doc.hookStyle == hk,
                                     onClick = { vm.updateTimeline { it.copy(hookStyle = hk) } }
                                 )
                             }
                         }
 
-                        Text("剪輯節奏密度", fontSize = 11.sp, color = MutedText)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PacingDensity.entries.forEach { pd ->
-                                StudioPill(
-                                    label = pd.label,
-                                    selected = doc.pacingDensity == pd,
-                                    onClick = { vm.updateTimeline { it.copy(pacingDensity = pd) } }
-                                )
-                            }
-                        }
-
-                        Text("音樂轉場策略", fontSize = 11.sp, color = MutedText)
+                        Text("音樂轉場策略（硬切 / 重拍雙鏡 / 全程柔化）", fontSize = 11.sp, color = MutedText)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -588,7 +593,11 @@ private fun LutGallerySection(
 }
 
 @Composable
-private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
+private fun MusicFineTunePanel(
+    state: StudioUiState,
+    vm: StudioViewModel,
+    onPickMusic: () -> Unit = {}
+) {
     val context = LocalContext.current
     val doc = state.timeline
     val plan = doc.musicPlan
@@ -602,16 +611,36 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
     }
 
     if (state.musicList.isEmpty()) {
-        Text(
-            "尚未匯入配樂音檔，請先至「1. 素材匯入」選取喜歡的 MP3 / M4A / WAV 配樂。",
-            fontSize = 12.sp,
-            color = MutedText
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "尚未匯入配樂音檔（支援 MP3 / M4A / WAV）",
+                fontSize = 12.sp,
+                color = MutedText,
+                modifier = Modifier.weight(1f)
+            )
+            StudioPill(
+                label = "＋ 匯入配樂",
+                selected = true,
+                onClick = onPickMusic,
+                accentColor = TealAccent
+            )
+        }
         return
     }
 
     // Song Selector
-    Text("選擇本片配樂", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("選擇本片配樂", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+        StudioPill(label = "＋ 匯入新歌", selected = false, onClick = onPickMusic, accentColor = BlueAccent)
+    }
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -622,7 +651,7 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
             onClick = {
                 auditionPlayer.pause()
                 isAuditioning = false
-                vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null)) }
+                vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null, userAnchors = emptyList())) }
             }
         )
         state.musicList.forEach { m ->
@@ -632,7 +661,7 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
                 onClick = {
                     auditionPlayer.pause()
                     isAuditioning = false
-                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = m, startOffsetSec = 0f)) }
+                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = m, startOffsetSec = 0f, userAnchors = emptyList())) }
                 },
                 accentColor = TealAccent
             )
@@ -641,12 +670,27 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
 
     if (music == null) return
 
-    // Visual Full-Track Span Bar with Highlighted [start -> end] & Drop marker
+    // Visual Full-Track Span Bar with Highlighted [start -> end], Drop marker & Tappable User Beat Anchors!
     val totalDur = max(1f, music.durationSec)
     val startPct = (plan.startOffsetSec / totalDur).coerceIn(0f, 0.96f)
     val clipSpanSec = max(5f, if (doc.totalPlaySec > 0f) doc.totalPlaySec else doc.targetDurationSec.toFloat())
     val spanPct = (clipSpanSec / totalDur).coerceIn(0.05f, 1f - startPct)
     val dropPct = (music.dropSec / totalDur).coerceIn(0.02f, 0.98f)
+
+    fun toggleAnchorAt(sec: Float) {
+        val rounded = (sec * 10f).roundToInt() / 10f
+        if (rounded < 0.5f || rounded > totalDur - 0.5f) return
+        vm.updateTimeline { cur ->
+            val existing = cur.musicPlan.userAnchors
+            val near = existing.firstOrNull { abs(it - rounded) <= 1.2f }
+            val updated = if (near != null) {
+                existing.filterNot { it == near }
+            } else {
+                (existing + rounded).sorted()
+            }
+            cur.copy(musicPlan = cur.musicPlan.copy(userAnchors = updated))
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -672,11 +716,13 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
             StudioBadge(text = "${music.bpm.toInt()} BPM · ${music.transients.size}鼓點$burstNote", color = AmberAccent)
         }
 
-        // Visual Track Bar with REAL Music Energy Waveform + Drum Hits + Rapid-Burst "咚咚咚" Zones!
+        Text("💡 直接點下方波形任意位置（或試聽時按「📍 打錨點」），即可自訂必切節奏點！", fontSize = 10.sp, color = MutedText)
+
+        // Interactive Tappable Waveform with User Anchors (Cyan), Rapid-Burst (Red), Drop (Amber), Strong Drum (Yellow)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF0A0E17))
                 .border(1.dp, BorderCol, RoundedCornerShape(8.dp))
@@ -699,14 +745,16 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
                         0.35f + 0.45f * kotlin.math.abs(kotlin.math.sin(b * 0.45)).toFloat()
                     }
                     val inWindow = frac >= startPct && frac <= (startPct + spanPct)
-                    val isDropBar = kotlin.math.abs(frac - dropPct) < (1.2f / barCount)
+                    val isDropBar = abs(frac - dropPct) < (1.1f / barCount)
+                    val isUserAnchorBar = plan.userAnchors.any { a -> abs(a - barSec) <= max(0.8f, barSpan * 0.65f) }
                     val isRapidBurstBar = music.rapidBursts.any { rb ->
-                        rb.startSec >= barSec - barSpan * 0.5f && rb.startSec <= barSec + barSpan * 1.5f
+                        abs(rb.startSec - barSec) <= barSpan * 0.65f
                     }
                     val hasStrongDrum = music.transients.any { tr ->
-                        tr.strength >= 0.65f && kotlin.math.abs(tr.timeSec - barSec) <= barSpan * 0.55f
+                        tr.strength >= 0.65f && abs(tr.timeSec - barSec) <= barSpan * 0.55f
                     }
                     val barColor = when {
+                        isUserAnchorBar -> Color(0xFF38BDF8)
                         isRapidBurstBar -> DangerRed
                         isDropBar -> AmberAccent
                         inWindow && hasStrongDrum -> Color(0xFFFDE047)
@@ -716,11 +764,38 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight(energy.coerceIn(0.16f, 1f))
+                            .fillMaxHeight(if (isUserAnchorBar) 1f else energy.coerceIn(0.18f, 0.96f))
                             .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
                             .background(barColor)
+                            .clickable {
+                                toggleAnchorAt(barSec)
+                                vm.notify("📍 已切換錨點：${formatSec(barSec)}")
+                            }
                     )
                 }
+            }
+        }
+
+        if (plan.userAnchors.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                plan.userAnchors.forEach { aSec ->
+                    StudioPill(
+                        label = "📍 ${formatSec(aSec)} ✕",
+                        selected = true,
+                        onClick = { toggleAnchorAt(aSec) },
+                        accentColor = Color(0xFF38BDF8)
+                    )
+                }
+                StudioPill(
+                    label = "🗑️ 清除錨點",
+                    selected = false,
+                    onClick = { vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(userAnchors = emptyList())) } },
+                    accentColor = DangerRed
+                )
             }
         }
 
@@ -736,7 +811,7 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
             colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
         )
 
-        // Audition & Quick-jump buttons
+        // Audition, Live Anchor Tagging & Quick-jump buttons
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -757,6 +832,20 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
                     }
                 },
                 accentColor = TealAccent
+            )
+            StudioPill(
+                label = "📍 在此打錨點",
+                selected = isAuditioning,
+                onClick = {
+                    val curSec = if (isAuditioning) {
+                        (auditionPlayer.currentPosition / 1000f).coerceIn(0.5f, totalDur - 0.5f)
+                    } else {
+                        (plan.startOffsetSec + 4f).coerceIn(0.5f, totalDur - 0.5f)
+                    }
+                    toggleAnchorAt(curSec)
+                    vm.notify("📍 已在 ${formatSec(curSec)} 標記必切錨點！")
+                },
+                accentColor = Color(0xFF38BDF8)
             )
             StudioPill(
                 label = "↺ 從頭 0:00",

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -964,8 +966,20 @@ fun FullSequencePreviewDialog(
     val context = LocalContext.current
     var currentIdx by remember { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
+    val transAnim = remember { Animatable(1f) }
+    val activeClip = doc.clips.getOrNull(currentIdx)
+    val activeTransId = if (currentIdx == 0) doc.introTransition else (activeClip?.transitionIn ?: "hard_cut")
 
-    val videoPlayer = remember(doc.clips) {
+    LaunchedEffect(currentIdx) {
+        if (activeTransId != "hard_cut") {
+            transAnim.snapTo(0f)
+            transAnim.animateTo(1f, animationSpec = tween(durationMillis = 480))
+        } else {
+            transAnim.snapTo(1f)
+        }
+    }
+
+    val videoPlayer = remember(doc.clips, doc.muteAllOriginalAudio) {
         ExoPlayer.Builder(context).build().apply {
             val items = doc.clips.map { c ->
                 val sMs = (c.inSec * 1000f).toLong().coerceAtLeast(0L)
@@ -981,14 +995,17 @@ fun FullSequencePreviewDialog(
                     .build()
             }
             setMediaItems(items)
+            volume = if (doc.muteAllOriginalAudio) 0f else 1f
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true
             addListener(object : Player.Listener {
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     val idx = currentMediaItemIndex
                     currentIdx = idx
-                    val spd = doc.clips.getOrNull(idx)?.speed ?: 1.0f
+                    val c = doc.clips.getOrNull(idx)
+                    val spd = c?.speed ?: 1.0f
                     setPlaybackSpeed(spd)
+                    volume = if (doc.muteAllOriginalAudio || c?.keepOriginalAudio == false) 0f else (c?.originalAudioGain ?: 0.5f)
                 }
             })
             prepare()
@@ -1061,6 +1078,11 @@ fun FullSequencePreviewDialog(
                         .background(Color.Black)
                         .border(1.5.dp, BorderStrong, RoundedCornerShape(14.dp))
                 ) {
+                    val tProg = transAnim.value
+                    val isZoomTrans = activeTransId.contains("zoom")
+                    val isWhiteTrans = activeTransId.contains("white") || activeTransId.contains("flash") || activeTransId.contains("leak")
+                    val zBase = activeClip?.cropZoom?.coerceIn(1f, 2f) ?: 1f
+                    val animScale = zBase * if (isZoomTrans) (1.18f - 0.18f * tProg) else 1f
                     AndroidView(
                         factory = { ctx ->
                             PlayerView(ctx).apply {
@@ -1068,8 +1090,21 @@ fun FullSequencePreviewDialog(
                                 useController = false
                             }
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = animScale,
+                                scaleY = animScale,
+                                alpha = if (activeTransId == "hard_cut") 1f else (0.15f + 0.85f * tProg)
+                            )
                     )
+                    if (isWhiteTrans && tProg < 0.95f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.White.copy(alpha = (1f - tProg) * 0.7f))
+                        )
+                    }
 
                     // Live Reels Overlays preview on top of playback
                     Column(

@@ -234,6 +234,7 @@ data class TimelineDoc(
     val exportBitrateQuality: Int = 75, // 30..100
     val exportCleanCopy: Boolean = false,
     val exportDualAspect: Boolean = false,
+    val muteAllOriginalAudio: Boolean = false,
     val overlays: List<TextOverlayLayer> = emptyList(),
     val musicPlan: MusicPlan = MusicPlan(),
     val clips: List<TimelineClip> = emptyList(),

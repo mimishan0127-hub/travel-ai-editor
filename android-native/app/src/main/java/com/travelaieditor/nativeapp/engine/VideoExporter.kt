@@ -213,7 +213,8 @@ object VideoExporter {
                 }
             }
 
-            if (clip.keepOriginalAudio) {
+            val keepAudio = !doc.muteAllOriginalAudio && clip.keepOriginalAudio
+            if (keepAudio) {
                 val voiceBoost = if (clip.hasSpeech) 1.35f else 1.0f
                 val duckFactor = if (hasMusic && doc.musicPlan.duckingEnabled && !clip.hasSpeech) 0.55f else 1.0f
                 val audioFadeIn = if (doc.jCutEnabled) 0.35f else 0.10f
@@ -229,8 +230,8 @@ object VideoExporter {
             }
 
             EditedMediaItem.Builder(mediaItem)
-                .setEffects(Effects(perClipAudio, perClipVideoEffects))
-                .setRemoveAudio(!clip.keepOriginalAudio)
+                .setEffects(Effects(if (keepAudio) perClipAudio else emptyList(), perClipVideoEffects))
+                .setRemoveAudio(!keepAudio)
                 .build()
         }
 

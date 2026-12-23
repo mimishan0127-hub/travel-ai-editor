@@ -42,7 +42,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -100,7 +99,9 @@ import com.travelaieditor.nativeapp.ui.BorderStrong
 import com.travelaieditor.nativeapp.ui.CardBg
 import com.travelaieditor.nativeapp.ui.CardBottom
 import com.travelaieditor.nativeapp.ui.ClipTrimBottomSheet
+import com.travelaieditor.nativeapp.ui.ColorAndTextPanel
 import com.travelaieditor.nativeapp.ui.DangerRed
+import com.travelaieditor.nativeapp.ui.DirectorAndMusicPanel
 import com.travelaieditor.nativeapp.ui.ElevBg
 import com.travelaieditor.nativeapp.ui.FullSequencePreviewDialog
 import com.travelaieditor.nativeapp.ui.MutedText
@@ -110,8 +111,8 @@ import com.travelaieditor.nativeapp.ui.SkyAccent
 import com.travelaieditor.nativeapp.ui.StudioBadge
 import com.travelaieditor.nativeapp.ui.StudioCard
 import com.travelaieditor.nativeapp.ui.StudioGradientButton
-import com.travelaieditor.nativeapp.ui.StudioInspectorPanel
 import com.travelaieditor.nativeapp.ui.StudioPill
+import com.travelaieditor.nativeapp.ui.StudioSegmentedTabs
 import com.travelaieditor.nativeapp.ui.StudioUiState
 import com.travelaieditor.nativeapp.ui.StudioViewModel
 import com.travelaieditor.nativeapp.ui.TealAccent
@@ -147,8 +148,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
     val state by vm.state.collectAsState()
-    var activeTab by remember { mutableIntStateOf(0) } // 0: Import, 1: Selects, 2: Workbench
+    // Clean 4-Tab Pro Cinema Flow: 0=素材精選, 1=導演剪輯, 2=調色字卡, 3=預覽匯出
+    var activeTab by remember { mutableIntStateOf(0) }
+    var mediaSubTab by remember { mutableIntStateOf(0) } // 0: 匯入, 1: 四色精選
     var settingsOpen by remember { mutableStateOf(false) }
+    var fullPreviewOpen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.toast) {
@@ -177,11 +181,9 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(listOf(Color(0xFF101522), BgDeep))
-                    )
+                    .background(Brush.verticalGradient(listOf(Color(0xFF111829), BgDeep)))
                     .border(0.5.dp, BorderCol)
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -199,14 +201,9 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
+                        Text("Travel AI Studio", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
-                            "Travel AI Studio",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp,
-                            color = TextPrimary
-                        )
-                        Text(
-                            state.timeline.projectName.ifBlank { "旅剪大腦 Pro · 獨立單機版" },
+                            state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
                             color = MutedText,
                             maxLines = 1,
@@ -216,20 +213,17 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (state.canUndo) {
+                        StudioPill(label = "↩", selected = false, onClick = { vm.undoTimeline() })
+                    }
+                    if (state.canRedo) {
+                        StudioPill(label = "↪", selected = false, onClick = { vm.redoTimeline() })
+                    }
                     val topCtx = LocalContext.current
                     val lvl = remember(state.aestheticSummary) { AestheticMemory.getGrowthProfile(topCtx).level }
-                    StudioBadge(
-                        text = "Lv.$lvl",
-                        color = AmberAccent,
-                        bgColor = BgElev
-                    )
-                    StudioBadge(
-                        text = if (state.onlineBoostEnabled) "🌐 聯網增強" else "⚡ 離線加速",
-                        color = TealAccent,
-                        bgColor = BgElev
-                    )
+                    StudioBadge(text = "Lv.$lvl", color = AmberAccent, bgColor = BgElev)
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -246,35 +240,42 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         },
         bottomBar = {
             NavigationBar(
-                containerColor = Color(0xFF0E1320),
+                containerColor = Color(0xFF0D121F),
                 tonalElevation = 0.dp
             ) {
                 val navColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = TealAccent,
                     selectedTextColor = TealAccent,
-                    indicatorColor = Color(0xFF1A2A38),
+                    indicatorColor = Color(0xFF1A2B3D),
                     unselectedIconColor = MutedText,
                     unselectedTextColor = MutedText
                 )
                 NavigationBarItem(
                     selected = activeTab == 0,
                     onClick = { activeTab = 0 },
-                    icon = { Text("📁", fontSize = 18.sp) },
-                    label = { Text("1. 素材匯入", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    icon = { Text("📁", fontSize = 17.sp) },
+                    label = { Text("素材精選", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = navColors
                 )
                 NavigationBarItem(
                     selected = activeTab == 1,
                     onClick = { activeTab = 1 },
-                    icon = { Text("🎞️", fontSize = 18.sp) },
-                    label = { Text("2. 精選 (${state.selects.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    icon = { Text("🎬", fontSize = 17.sp) },
+                    label = { Text("導演剪輯", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = navColors
                 )
                 NavigationBarItem(
                     selected = activeTab == 2,
                     onClick = { activeTab = 2 },
-                    icon = { Text("🎬", fontSize = 18.sp) },
-                    label = { Text("3. 剪輯輸出", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    icon = { Text("🎨", fontSize = 17.sp) },
+                    label = { Text("調色字卡", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    colors = navColors
+                )
+                NavigationBarItem(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    icon = { Text("🚀", fontSize = 17.sp) },
+                    label = { Text("預覽匯出", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = navColors
                 )
             }
@@ -282,34 +283,48 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
     ) { pad ->
         Box(modifier = Modifier.fillMaxSize().padding(pad)) {
             when (activeTab) {
-                0 -> ImportScreen(
+                0 -> MediaHubScreen(
                     state = state,
+                    subTab = mediaSubTab,
+                    onChangeSubTab = { mediaSubTab = it },
                     onPickVideos = {
                         videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     },
                     onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
                     onRemoveVideo = vm::removeVideo,
-                    onGoWorkbench = {
+                    onGoDirector = {
                         if (state.timeline.clips.isEmpty() && state.selects.isNotEmpty()) {
                             vm.runAiDirector()
                         }
-                        activeTab = 2
+                        activeTab = 1
                     },
                     onRenameProject = { name -> vm.updateTimeline { it.copy(projectName = name) } },
                     onNewDraft = { vm.createNewDraft("旅遊草稿 #${state.drafts.size + 1}") },
                     onSelectDraft = { id -> vm.loadDraft(id) },
-                    onDeleteDraft = { id -> vm.deleteDraft(id) }
-                )
-                1 -> SelectsScreen(
-                    state = state,
+                    onDeleteDraft = { id -> vm.deleteDraft(id) },
                     onToggleMust = vm::toggleSelectMustInclude,
                     onToggleExclude = vm::toggleSelectExcluded,
                     onAppendToTimeline = { sel ->
                         vm.appendSelectToTimeline(sel)
-                        activeTab = 2
+                        activeTab = 1
                     }
                 )
-                2 -> WorkbenchScreen(state = state, vm = vm)
+                1 -> DirectorTimelineScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenFullPreview = { fullPreviewOpen = true },
+                    onGoGrading = { activeTab = 2 }
+                )
+                2 -> ColorAndTextStudioScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenFullPreview = { fullPreviewOpen = true }
+                )
+                3 -> ExportStudioScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenFullPreview = { fullPreviewOpen = true }
+                )
             }
         }
     }
@@ -329,15 +344,73 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
             onDismiss = { settingsOpen = false }
         )
     }
+
+    if (fullPreviewOpen && state.timeline.clips.isNotEmpty()) {
+        FullSequencePreviewDialog(
+            doc = state.timeline,
+            onDismiss = { fullPreviewOpen = false }
+        )
+    }
+}
+
+// ============================================================================
+// TAB 1: 素材精選 (Clean 2-subtab Hub: 匯入素材 | 四色精選)
+// ============================================================================
+@Composable
+private fun MediaHubScreen(
+    state: StudioUiState,
+    subTab: Int,
+    onChangeSubTab: (Int) -> Unit,
+    onPickVideos: () -> Unit,
+    onPickMusic: () -> Unit,
+    onRemoveVideo: (String) -> Unit,
+    onGoDirector: () -> Unit,
+    onRenameProject: (String) -> Unit,
+    onNewDraft: () -> Unit,
+    onSelectDraft: (String) -> Unit,
+    onDeleteDraft: (String) -> Unit,
+    onToggleMust: (String) -> Unit,
+    onToggleExclude: (String) -> Unit,
+    onAppendToTimeline: (SelectClip) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            StudioSegmentedTabs(
+                tabs = listOf("📥 匯入素材 (${state.videos.size})", "🎞️ 四色精選 (${state.selects.size})"),
+                selectedIndex = subTab,
+                onSelect = onChangeSubTab
+            )
+        }
+        if (subTab == 0) {
+            ImportSubScreen(
+                state = state,
+                onPickVideos = onPickVideos,
+                onPickMusic = onPickMusic,
+                onRemoveVideo = onRemoveVideo,
+                onGoDirector = onGoDirector,
+                onRenameProject = onRenameProject,
+                onNewDraft = onNewDraft,
+                onSelectDraft = onSelectDraft,
+                onDeleteDraft = onDeleteDraft
+            )
+        } else {
+            SelectsSubScreen(
+                state = state,
+                onToggleMust = onToggleMust,
+                onToggleExclude = onToggleExclude,
+                onAppendToTimeline = onAppendToTimeline
+            )
+        }
+    }
 }
 
 @Composable
-private fun ImportScreen(
+private fun ImportSubScreen(
     state: StudioUiState,
     onPickVideos: () -> Unit,
     onPickMusic: () -> Unit,
     onRemoveVideo: (String) -> Unit,
-    onGoWorkbench: () -> Unit,
+    onGoDirector: () -> Unit,
     onRenameProject: (String) -> Unit,
     onNewDraft: () -> Unit,
     onSelectDraft: (String) -> Unit,
@@ -347,10 +420,10 @@ private fun ImportScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(14.dp),
+            .padding(horizontal = 14.dp)
+            .padding(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Multi-Project Auto-Save Draft Box
         StudioCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -360,9 +433,7 @@ private fun ImportScreen(
                 Text("📂 多專案草稿箱（自動存檔）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 StudioPill(label = "＋ 新專案", selected = true, onClick = onNewDraft, accentColor = TealAccent)
             }
-            if (state.drafts.isEmpty()) {
-                Text("目前草稿會自動儲存，下次開啟 APP 直接接續剪輯。", fontSize = 11.sp, color = MutedText)
-            } else {
+            if (state.drafts.isNotEmpty()) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -399,16 +470,8 @@ private fun ImportScreen(
             }
         }
 
-        // Project & Import Card
         StudioCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("建立旅遊專案與匯入素材", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
-                StudioBadge(text = "100% 手機單機", color = TealAccent)
-            }
+            Text("匯入 4K 旅遊影片與配樂", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
             OutlinedTextField(
                 value = state.timeline.projectName,
                 onValueChange = onRenameProject,
@@ -417,80 +480,43 @@ private fun ImportScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                StudioGradientButton(
-                    text = "＋ 選取相簿影片",
-                    onClick = onPickVideos,
-                    modifier = Modifier.weight(1f),
-                    isTeal = false
-                )
-                StudioGradientButton(
-                    text = "🎵 選取配樂音檔",
-                    onClick = onPickMusic,
-                    modifier = Modifier.weight(1f),
-                    isTeal = true
-                )
+                StudioGradientButton(text = "＋ 選取相簿影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
+                StudioGradientButton(text = "🎵 選取配樂音檔", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
             }
             if (state.analyzingMsg.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)),
-                        color = TealAccent,
-                        trackColor = BgElev
-                    )
-                    Text(state.analyzingMsg, fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
-                }
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)), color = TealAccent, trackColor = BgElev)
+                Text(state.analyzingMsg, fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
             }
         }
 
         if (state.musicList.isNotEmpty()) {
             StudioCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("已匯入配樂（${state.musicList.size} 首）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    StudioBadge(text = "已偵測 BPM & 高潮點", color = AmberAccent)
+                    StudioBadge(text = "已偵測 BPM & 高潮", color = AmberAccent)
                 }
                 state.musicList.forEach { m ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(BgElev)
-                            .border(1.dp, BorderCol, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("🎵 ${m.displayName}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("長度 ${m.durationSec.toInt()}s · ${m.bpm.toInt()} BPM · 副歌高潮 ${m.dropSec.toInt()}s", fontSize = 11.sp, color = MutedText)
-                        }
-                    }
+                    Text(
+                        "🎵 ${m.displayName}（${m.durationSec.toInt()}s · ${m.bpm.toInt()} BPM · 高潮 ${m.dropSec.toInt()}s）",
+                        fontSize = 12.sp,
+                        color = MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
 
         if (state.videos.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("已匯入毛片（${state.videos.size} 支 · ${state.selects.size} 段精選）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                StudioGradientButton(
-                    text = "前往剪輯台 →",
-                    onClick = onGoWorkbench,
-                    isTeal = true
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("已匯入毛片（${state.videos.size} 支）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                StudioGradientButton(text = "開始 AI 導演剪輯 →", onClick = onGoDirector, isTeal = true)
             }
-
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.heightIn(max = 480.dp)
+                modifier = Modifier.heightIn(max = 460.dp)
             ) {
                 items(state.videos) { v ->
                     Column(
@@ -499,14 +525,9 @@ private fun ImportScreen(
                             .background(CardBottom)
                             .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth().height(98.dp).background(Color.Black)) {
+                        Box(modifier = Modifier.fillMaxWidth().height(94.dp).background(Color.Black)) {
                             if (v.thumbnail != null) {
-                                Image(
-                                    bitmap = v.thumbnail.asImageBitmap(),
-                                    contentDescription = v.displayName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                Image(bitmap = v.thumbnail.asImageBitmap(), contentDescription = v.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             }
                             Box(
                                 modifier = Modifier
@@ -519,34 +540,12 @@ private fun ImportScreen(
                                 Text("${(v.qualityScore * 100).toInt()}分", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.Bold)
                             }
                         }
-                        Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(v.displayName, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${v.width}×${v.height} · ${"%.1f".format(v.durationSec)}s", fontSize = 11.sp, color = MutedText)
-                            StudioPill(
-                                label = "🗑️ 移除",
-                                selected = false,
-                                onClick = { onRemoveVideo(v.id) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            StudioPill(label = "🗑️ 移除", selected = false, onClick = { onRemoveVideo(v.id) }, modifier = Modifier.fillMaxWidth())
                         }
                     }
-                }
-            }
-        } else {
-            StudioCard {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text("🎬", fontSize = 34.sp)
-                    Text("直接從手機相簿選取 4K 旅遊影片", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(
-                        "免上傳雲端、免連電腦，本機 AI 自動拆解四色精選、套用 20 種電影濾鏡、30 種轉場與 9 款字體，硬體加速直出至手機相簿。",
-                        fontSize = 12.sp,
-                        color = MutedText,
-                        textAlign = TextAlign.Center
-                    )
                 }
             }
         }
@@ -554,7 +553,7 @@ private fun ImportScreen(
 }
 
 @Composable
-private fun SelectsScreen(
+private fun SelectsSubScreen(
     state: StudioUiState,
     onToggleMust: (String) -> Unit,
     onToggleExclude: (String) -> Unit,
@@ -571,50 +570,21 @@ private fun SelectsScreen(
             .filter { !highScoreOnly || it.qualityScore >= 0.70f }
             .let { list -> if (sortByScore) list.sortedByDescending { it.qualityScore } else list }
     }
-
     val peekSelect = state.selects.firstOrNull { it.id == peekSelectId }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(12.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("四色精選帶（${filtered.size} / ${state.selects.size} 段）", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("點擊卡片可預覽", fontSize = 11.sp, color = TealAccent)
-        }
-
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            StudioPill(label = "全部", selected = colorFilter == null, onClick = { colorFilter = null })
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StudioPill(label = "全部 (${state.selects.size})", selected = colorFilter == null, onClick = { colorFilter = null })
             ColorTag.entries.forEach { tag ->
-                StudioPill(
-                    label = tag.label,
-                    selected = colorFilter == tag,
-                    onClick = { colorFilter = tag },
-                    accentColor = Color(tag.hex)
-                )
+                StudioPill(label = tag.label, selected = colorFilter == tag, onClick = { colorFilter = tag }, accentColor = Color(tag.hex))
             }
         }
-
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StudioPill(
-                label = "⭐ 只看高分 (≥70分)",
-                selected = highScoreOnly,
-                onClick = { highScoreOnly = !highScoreOnly },
-                accentColor = AmberAccent
-            )
-            StudioPill(
-                label = if (sortByScore) "排序：高分優先" else "排序：預設順序",
-                selected = sortByScore,
-                onClick = { sortByScore = !sortByScore },
-                accentColor = TealAccent
-            )
+            StudioPill(label = "⭐ 只看高分 (≥70分)", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
+            StudioPill(label = if (sortByScore) "排序：高分優先" else "排序：預設順序", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
         }
 
         if (filtered.isEmpty()) {
@@ -633,44 +603,12 @@ private fun SelectsScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (s.excluded) Color(0xFF0E1119) else CardBottom)
-                            .border(
-                                width = if (s.mustInclude) 1.6.dp else 1.dp,
-                                color = if (s.mustInclude) AmberAccent else BorderCol,
-                                shape = RoundedCornerShape(14.dp)
-                            )
+                            .border(if (s.mustInclude) 1.6.dp else 1.dp, if (s.mustInclude) AmberAccent else BorderCol, RoundedCornerShape(14.dp))
                             .clickable { peekSelectId = s.id }
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth().height(102.dp).background(Color.Black)) {
+                        Box(modifier = Modifier.fillMaxWidth().height(98.dp).background(Color.Black)) {
                             if (s.thumbnail != null) {
-                                Image(
-                                    bitmap = s.thumbnail.asImageBitmap(),
-                                    contentDescription = s.displayName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(Color(0xCC090B10))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                ) {
-                                    Text("${s.rollType}-Roll", fontSize = 9.sp, color = TealAccent, fontWeight = FontWeight.Bold)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(Color(0xCC090B10))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                ) {
-                                    Text("${(s.qualityScore * 100).toInt()}分", fontSize = 9.sp, color = AmberAccent, fontWeight = FontWeight.Bold)
-                                }
+                                Image(bitmap = s.thumbnail.asImageBitmap(), contentDescription = s.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             }
                             Box(
                                 modifier = Modifier
@@ -683,27 +621,15 @@ private fun SelectsScreen(
                                 Text("▶ 預覽", fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }
-                        Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(Color(s.colorTag.hex)))
                                 Text("${"%.1f".format(s.inSec)}s–${"%.1f".format(s.outSec)}s", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                             Text(s.summary, fontSize = 11.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StudioPill(
-                                    label = if (s.mustInclude) "★必用" else "☆必用",
-                                    selected = s.mustInclude,
-                                    onClick = { onToggleMust(s.id) },
-                                    accentColor = AmberAccent,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StudioPill(
-                                    label = if (s.excluded) "恢復" else "排除",
-                                    selected = s.excluded,
-                                    onClick = { onToggleExclude(s.id) },
-                                    accentColor = DangerRed,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                StudioPill(label = if (s.mustInclude) "★必用" else "☆必用", selected = s.mustInclude, onClick = { onToggleMust(s.id) }, accentColor = AmberAccent, modifier = Modifier.weight(1f))
+                                StudioPill(label = if (s.excluded) "恢復" else "排除", selected = s.excluded, onClick = { onToggleExclude(s.id) }, accentColor = DangerRed, modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -723,564 +649,56 @@ private fun SelectsScreen(
     }
 }
 
+// ============================================================================
+// TAB 2: 導演剪輯 (Spacious Story + Music + Filmstrip Timeline + Transitions)
+// ============================================================================
 @Composable
-private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+private fun DirectorTimelineScreen(
+    state: StudioUiState,
+    vm: StudioViewModel,
+    onOpenFullPreview: () -> Unit,
+    onGoGrading: () -> Unit
+) {
     val doc = state.timeline
-    var export4K by remember { mutableStateOf(false) }
-    var showExportQuality by remember { mutableStateOf(false) }
-    var showSafeZone by remember { mutableStateOf(true) }
-    var compareMode by remember { mutableIntStateOf(0) } // 0: LUT, 1: 50/50 Split, 2: Original
     var showAiNotes by remember { mutableStateOf(false) }
-    var fullPreviewOpen by remember { mutableStateOf(false) }
-    var snapLineXPct by remember { mutableStateOf<Float?>(null) } // 6f (left), 50f (center), 94f (right)
-    var snapLineYPct by remember { mutableStateOf<Float?>(null) } // 8f (top), 50f (center), 78f/92f (bottom)
-    var snapHudText by remember { mutableStateOf("") }
-    val overlaySizes = remember { mutableStateMapOf<String, IntSize>() }
     var trimModalClipIdx by remember { mutableStateOf<Int?>(null) }
-    var transPickerTarget by remember { mutableStateOf<String?>(null) } // "intro", "outro", or clip index
+    var transPickerTarget by remember { mutableStateOf<String?>(null) }
     var addClipOpen by remember { mutableStateOf(false) }
-    var stageSize by remember { mutableStateOf(IntSize(1, 1)) }
-
-    val activeClip = doc.clips.getOrNull(state.selectedClipIdx) ?: doc.clips.firstOrNull()
-    val activeLutFilter = remember(
-        doc.lutId,
-        doc.lutIntensity,
-        activeClip?.exposure,
-        activeClip?.contrast,
-        activeClip?.warmth
-    ) {
-        lutPreviewColorFilter(
-            lutId = doc.lutId,
-            intensity = doc.lutIntensity,
-            exposure = activeClip?.exposure ?: 0f,
-            contrast = activeClip?.contrast ?: 0f,
-            warmth = activeClip?.warmth ?: 0f
-        )
-    }
+    val activeLutFilter = remember(doc.lutId, doc.lutIntensity) { lutPreviewColorFilter(doc.lutId, doc.lutIntensity) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp),
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. LIVE STUDIO MONITOR & UNIFIED EXPORT BAR
-        StudioCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        "🎬 構圖與色彩監視器",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = TextPrimary
-                    )
-                    Text(
-                        "${doc.clips.size} 顆鏡頭 · 總長 ${"%.1f".format(doc.totalPlaySec)}s · ${StudioCatalogs.lutById(doc.lutId).name}",
-                        fontSize = 11.sp,
-                        color = MutedText
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (state.canUndo) {
-                        StudioPill(label = "↩", selected = false, onClick = { vm.undoTimeline() })
-                    }
-                    if (state.canRedo) {
-                        StudioPill(label = "↪", selected = false, onClick = { vm.redoTimeline() })
-                    }
-                    if (doc.clips.isNotEmpty()) {
-                        StudioPill(
-                            label = "▶ 全片",
-                            selected = true,
-                            onClick = { fullPreviewOpen = true },
-                            accentColor = TealAccent
-                        )
-                    }
-                    val compareLabel = when (compareMode) {
-                        0 -> "🎨"
-                        1 -> "◧"
-                        else -> "👁️"
-                    }
-                    StudioPill(
-                        label = compareLabel,
-                        selected = compareMode != 2,
-                        onClick = { compareMode = (compareMode + 1) % 3 },
-                        accentColor = BlueAccent
-                    )
-                    StudioPill(
-                        label = "📐",
-                        selected = showSafeZone,
-                        onClick = { showSafeZone = !showSafeZone },
-                        accentColor = BlueAccent
-                    )
-                }
-            }
-
-            // Live Aspect-Ratio Stage with 50/50 LUT Split + Finger-Draggable Reels Overlays
-            val isVert = doc.aspectRatio == AspectRatioMode.PORTRAIT_9_16
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF06080D))
-                    .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
-                    .padding(10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .then(
-                            if (isVert) Modifier.height(320.dp).aspectRatio(9f / 16f)
-                            else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                        )
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Color.Black)
-                        .border(1.dp, BorderStrong, RoundedCornerShape(11.dp))
-                        .onSizeChanged { stageSize = it }
-                ) {
-                    if (activeClip?.thumbnail != null) {
-                        val bmp = activeClip.thumbnail.asImageBitmap()
-                        val z = activeClip.cropZoom.coerceIn(1f, 2f)
-                        val zoomMod = Modifier.graphicsLayer(
-                            scaleX = z,
-                            scaleY = z,
-                            translationX = activeClip.cropPanX * stageSize.width * z,
-                            translationY = activeClip.cropPanY * stageSize.height * z
-                        )
-                        when (compareMode) {
-                            0 -> {
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = activeClip.displayName,
-                                    contentScale = ContentScale.Crop,
-                                    colorFilter = activeLutFilter,
-                                    modifier = Modifier.fillMaxSize().then(zoomMod)
-                                )
-                            }
-                            1 -> {
-                                // Left half: Original, Right half: LUT Graded
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = "LUT",
-                                    contentScale = ContentScale.Crop,
-                                    colorFilter = activeLutFilter,
-                                    modifier = Modifier.fillMaxSize().then(zoomMod)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(0.5f)
-                                        .align(Alignment.CenterStart)
-                                        .clipToBounds()
-                                ) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = "Original",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .fillMaxWidth(2f)
-                                    )
-                                }
-                                // Split divider line
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.Center)
-                                        .width(2.dp)
-                                        .fillMaxHeight()
-                                        .background(TealAccent)
-                                )
-                                Text(
-                                    "原片",
-                                    fontSize = 9.sp,
-                                    color = Color.White,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(6.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xAA000000))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                                Text(
-                                    "濾鏡",
-                                    fontSize = 9.sp,
-                                    color = TealAccent,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(6.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xAA000000))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                            }
-                            else -> {
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = activeClip.displayName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                    } else {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                "點下方「✨ 啟動 AI 專業剪輯大腦」\n自動精選排程並即時預覽濾鏡",
-                                color = MutedText,
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    // IG Reels Safe-Zone Guides
-                    if (showSafeZone && isVert) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(68.dp)
-                                .background(Color(0x18F87171))
-                                .border(1.dp, Color(0x55F87171))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .width(34.dp)
-                                .height(130.dp)
-                                .background(Color(0x14F87171))
-                                .border(0.5.dp, Color(0x44F87171))
-                        )
-                    }
-
-                    // Opening Title preview
-                    if (doc.subtitleMode != SubtitleMode.OFF && doc.openingTitle.isNotBlank()) {
-                        Text(
-                            text = doc.openingTitle,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = (14f * doc.subtitleScale).sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 24.dp, start = 10.dp, end = 10.dp)
-                        )
-                    }
-
-                    // Single-clip Subtitle preview
-                    if (doc.subtitleMode == SubtitleMode.FULL && !activeClip?.subtitleText.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 26.dp, start = 10.dp, end = 10.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xAA000000))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = activeClip?.subtitleText ?: "",
-                                color = Color.White,
-                                fontSize = (11f * doc.subtitleScale).sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    // Precision 6-Edge & Center Magnetic Snap Guide Lines
-                    snapLineXPct?.let { xPct ->
-                        val lineX = (stageSize.width * (xPct / 100f)).roundToInt()
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(lineX, 0) }
-                                .width(1.5.dp)
-                                .fillMaxHeight()
-                                .background(if (xPct == 50f) TealAccent else SkyAccent)
-                        )
-                    }
-                    snapLineYPct?.let { yPct ->
-                        val lineY = (stageSize.height * (yPct / 100f)).roundToInt()
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(0, lineY) }
-                                .fillMaxWidth()
-                                .height(1.5.dp)
-                                .background(if (yPct == 50f) TealAccent else SkyAccent)
-                        )
-                    }
-                    if (snapHudText.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0xCC061318))
-                                .border(1.dp, TealAccent, RoundedCornerShape(99.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(snapHudText, fontSize = 9.sp, color = TealAccent, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    // 60fps Silky-Smooth Draggable Reels Overlays with True Edge & Center Magnetic Snapping!
-                    val bottomEdgeTarget = if (showSafeZone && isVert) 78f else 92f
-                    doc.overlays.filter { it.enabled && it.text.isNotBlank() }.forEach { ov ->
-                        val boxSz = overlaySizes[ov.id] ?: IntSize(120, 36)
-                        val pxX = (stageSize.width * (ov.posXPct / 100f)).roundToInt()
-                        val pxY = (stageSize.height * (ov.posYPct / 100f)).roundToInt()
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(pxX - boxSz.width / 2, pxY - boxSz.height / 2) }
-                                .onSizeChanged { overlaySizes[ov.id] = it }
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    when (ov.bgStyle) {
-                                        "pill_dark" -> Color(0x99000000)
-                                        "pill_light" -> Color(0xCCFFFFFF)
-                                        else -> Color.Transparent
-                                    }
-                                )
-                                .border(
-                                    1.dp,
-                                    if (state.selectedOverlayId == ov.id) TealAccent else Color.Transparent,
-                                    RoundedCornerShape(6.dp)
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                .pointerInput(ov.id, stageSize, bottomEdgeTarget) {
-                                    var rawX = ov.posXPct
-                                    var rawY = ov.posYPct
-                                    var rawSize = ov.fontSizePct
-                                    detectTransformGestures { _, pan, zoom, _ ->
-                                        vm.selectOverlay(ov.id)
-                                        if (stageSize.width > 0 && stageSize.height > 0) {
-                                            val curSz = overlaySizes[ov.id] ?: IntSize(120, 36)
-                                            val halfWPct = (curSz.width / 2f / stageSize.width) * 100f
-                                            val halfHPct = (curSz.height / 2f / stageSize.height) * 100f
-
-                                            if (kotlin.math.abs(zoom - 1f) > 0.004f) {
-                                                rawSize = (rawSize * zoom).coerceIn(50f, 220f)
-                                            }
-
-                                            rawX = (rawX + (pan.x / stageSize.width) * 100f)
-                                                .coerceIn(halfWPct + 2f, 98f - halfWPct)
-                                            rawY = (rawY + (pan.y / stageSize.height) * 100f)
-                                                .coerceIn(halfHPct + 2f, 98f - halfHPct)
-
-                                            val snapTh = 2.4f
-                                            val leftEdge = rawX - halfWPct
-                                            val rightEdge = rawX + halfWPct
-                                            val topEdge = rawY - halfHPct
-                                            val bottomEdge = rawY + halfHPct
-
-                                            var finalX = rawX
-                                            var newSnapX: Float? = null
-                                            var hudX = ""
-                                            when {
-                                                kotlin.math.abs(rawX - 50f) <= snapTh -> {
-                                                    finalX = 50f; newSnapX = 50f; hudX = "水平置中"
-                                                }
-                                                kotlin.math.abs(leftEdge - 6f) <= snapTh -> {
-                                                    finalX = 6f + halfWPct; newSnapX = 6f; hudX = "左緣貼齊"
-                                                }
-                                                kotlin.math.abs(rightEdge - 94f) <= snapTh -> {
-                                                    finalX = 94f - halfWPct; newSnapX = 94f; hudX = "右緣貼齊"
-                                                }
-                                            }
-
-                                            var finalY = rawY
-                                            var newSnapY: Float? = null
-                                            var hudY = ""
-                                            when {
-                                                kotlin.math.abs(rawY - 50f) <= snapTh -> {
-                                                    finalY = 50f; newSnapY = 50f; hudY = "垂直置中"
-                                                }
-                                                kotlin.math.abs(topEdge - 8f) <= snapTh -> {
-                                                    finalY = 8f + halfHPct; newSnapY = 8f; hudY = "頂緣貼齊"
-                                                }
-                                                kotlin.math.abs(bottomEdge - bottomEdgeTarget) <= snapTh -> {
-                                                    finalY = bottomEdgeTarget - halfHPct; newSnapY = bottomEdgeTarget; hudY = "底緣貼齊"
-                                                }
-                                            }
-
-                                            if ((newSnapX != null && newSnapX != snapLineXPct) ||
-                                                (newSnapY != null && newSnapY != snapLineYPct)
-                                            ) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                            snapLineXPct = newSnapX
-                                            snapLineYPct = newSnapY
-                                            snapHudText = if (kotlin.math.abs(zoom - 1f) > 0.01f) {
-                                                "✌️ 縮放 ${rawSize.toInt()}%"
-                                            } else {
-                                                listOf(hudX, hudY).filter { it.isNotBlank() }.joinToString(" · ")
-                                                    .let { if (it.isNotBlank()) "🧲 $it" else "" }
-                                            }
-
-                                            vm.updateTimelineSilent { cur ->
-                                                cur.copy(overlays = cur.overlays.map { item ->
-                                                    if (item.id == ov.id) item.copy(
-                                                        posXPct = finalX,
-                                                        posYPct = finalY,
-                                                        fontSizePct = rawSize
-                                                    ) else item
-                                                })
-                                            }
-                                        }
-                                    }
-                                }
-                        ) {
-                            Text(
-                                text = ov.text,
-                                color = Color(ov.colorHex),
-                                fontSize = (13f * (ov.fontSizePct / 100f)).coerceIn(9f, 22f).sp,
-                                fontWeight = if (ov.bold) FontWeight.Bold else FontWeight.Normal,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    // LUT HUD pill
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(Color(0xBB090B10))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            "${StudioCatalogs.lutById(doc.lutId).name} ${(doc.lutIntensity * 100).toInt()}%",
-                            fontSize = 10.sp,
-                            color = TealAccent,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            // Unified Export Bar: Resolution + Quality/Bitrate Drawer + Export CTA
-            val estMbps = VideoExporter.estimateBitrateMbps(export4K, doc.exportBitrateQuality, doc.exportFps)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StudioPill(
-                    label = if (export4K) "4K" else "1080p",
-                    selected = export4K,
-                    onClick = { export4K = !export4K },
-                    accentColor = BlueAccent
-                )
-                StudioPill(
-                    label = "⚙️ ${doc.exportFps}p·${estMbps}M",
-                    selected = showExportQuality,
-                    onClick = { showExportQuality = !showExportQuality },
-                    accentColor = BlueAccent
-                )
-                StudioGradientButton(
-                    text = if (state.isExporting) "⏳ 硬體算圖中..." else "🎬 獨立匯出成片",
-                    onClick = { vm.startHardwareExport(export4K) },
-                    enabled = doc.clips.isNotEmpty() && !state.isExporting,
-                    modifier = Modifier.weight(1f),
-                    isTeal = true
+        // Quick Action Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("🎬 導演排程與時間軸", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+                Text(
+                    "${doc.clips.size} 顆鏡頭 · 總長 ${"%.1f".format(doc.totalPlaySec)}s · ${if (doc.muteAllOriginalAudio) "🔇 純配樂" else "🔊 含原音"}",
+                    fontSize = 11.sp,
+                    color = MutedText
                 )
             }
-
-            if (showExportQuality) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(BgElev)
-                        .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("輸出幀率 & 位元率品質", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
-                        Text("約 $estMbps Mbps（品質 ${doc.exportBitrateQuality}/100）", fontSize = 11.sp, color = MutedText)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StudioPill(
-                            label = "30 fps（電影感）",
-                            selected = doc.exportFps == 30,
-                            onClick = { vm.updateTimeline { it.copy(exportFps = 30) } },
-                            modifier = Modifier.weight(1f)
-                        )
-                        StudioPill(
-                            label = "60 fps（絲滑流暢）",
-                            selected = doc.exportFps == 60,
-                            onClick = { vm.updateTimeline { it.copy(exportFps = 60) } },
-                            accentColor = BlueAccent,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Slider(
-                        value = doc.exportBitrateQuality.toFloat(),
-                        onValueChange = { v -> vm.updateTimeline { it.copy(exportBitrateQuality = v.toInt()) } },
-                        valueRange = 30f..100f,
-                        colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
-                    )
-                    StudioPill(
-                        label = if (doc.exportCleanCopy) "✓ 匯出時同時另存「無字純淨版」" else "匯出時同時另存「無字純淨版」",
-                        selected = doc.exportCleanCopy,
-                        onClick = { vm.updateTimeline { it.copy(exportCleanCopy = !it.exportCleanCopy) } },
-                        accentColor = TealAccent,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    StudioPill(
-                        label = if (doc.exportDualAspect) "✓ 一鍵同時匯出「9:16 直式 + 16:9 橫式」雙比例" else "一鍵同時匯出「9:16 直式 + 16:9 橫式」雙比例",
-                        selected = doc.exportDualAspect,
-                        onClick = { vm.updateTimeline { it.copy(exportDualAspect = !it.exportDualAspect) } },
-                        accentColor = BlueAccent,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            if (state.isExporting || state.exportStatus.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(state.exportStatus, fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
-                    if (state.isExporting) {
-                        LinearProgressIndicator(
-                            progress = { state.exportProgress },
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)),
-                            color = TealAccent,
-                            trackColor = BgElev
-                        )
-                    }
-                    if (state.exportedUri != null) {
-                        StudioGradientButton(
-                            text = "▶ 立即播放成片 / 分享 Reels",
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(state.exportedUri, "video/mp4")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                try { context.startActivity(intent) } catch (_: Exception) {}
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            isTeal = false
-                        )
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (doc.clips.isNotEmpty()) {
+                    StudioPill(label = "▶ 預覽", selected = true, onClick = onOpenFullPreview, accentColor = TealAccent)
+                    StudioPill(label = "🎨 調色字卡 →", selected = false, onClick = onGoGrading)
                 }
             }
         }
 
-        // 2. FULL-FEATURED 3-TAB STUDIO INSPECTOR
-        StudioInspectorPanel(state = state, vm = vm)
+        // Dedicated AI Director + Music & Master Mute Panel
+        DirectorAndMusicPanel(state = state, vm = vm)
 
-        // 3. INTERACTIVE VISUAL FILMSTRIP TIMELINE
+        // Spacious Visual Filmstrip Timeline Card
         StudioCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1290,19 +708,9 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                 Text("🎞️ 視覺化膠片時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (doc.directorNote.isNotBlank()) {
-                        StudioPill(
-                            label = if (showAiNotes) "收起筆記" else "✨ AI 筆記",
-                            selected = showAiNotes,
-                            onClick = { showAiNotes = !showAiNotes },
-                            accentColor = TealAccent
-                        )
+                        StudioPill(label = if (showAiNotes) "收起筆記" else "✨ AI 筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
                     }
-                    StudioPill(
-                        label = "＋ 補鏡頭",
-                        selected = true,
-                        onClick = { addClipOpen = true },
-                        accentColor = BlueAccent
-                    )
+                    StudioPill(label = "＋ 補鏡頭", selected = true, onClick = { addClipOpen = true }, accentColor = BlueAccent)
                 }
             }
 
@@ -1318,17 +726,16 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                     Text(doc.directorNote, fontSize = 11.sp, color = TealAccent)
                 }
             } else {
-                Text("點擊任一鏡頭即可開窗預覽與微調長短；點擊轉場膠囊可自訂 30 種轉場。", fontSize = 11.sp, color = MutedText)
+                Text("點任一鏡頭可微調長短／放大裁切／單鏡調色；點轉場膠囊可選 50 種轉場。", fontSize = 11.sp, color = MutedText)
             }
 
             if (doc.clips.isEmpty()) {
-                Text("時間軸尚無鏡頭，請點「✨ 啟動 AI 專業剪輯大腦」或「＋ 補鏡頭」。", fontSize = 12.sp, color = MutedText)
+                Text("尚無時間軸鏡頭，請點上方「✨ 啟動 AI 專業剪輯大腦」自動排程。", fontSize = 12.sp, color = MutedText)
             } else {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Intro Transition Chip
                     item {
                         TransitionChip(
                             label = "片頭\n${StudioCatalogs.transitionById(doc.introTransition).name.take(4)}",
@@ -1338,10 +745,7 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                     }
 
                     itemsIndexed(doc.clips) { idx, clip ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (idx > 0) {
                                 TransitionChip(
                                     label = StudioCatalogs.transitionById(clip.transitionIn).name.take(4),
@@ -1352,20 +756,16 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                             val isSelected = idx == state.selectedClipIdx
                             Column(
                                 modifier = Modifier
-                                    .width(126.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .width(132.dp)
+                                    .clip(RoundedCornerShape(13.dp))
                                     .background(if (isSelected) Color(0xFF152936) else BgElev)
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) TealAccent else BorderCol,
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
+                                    .border(if (isSelected) 2.dp else 1.dp, if (isSelected) TealAccent else BorderCol, RoundedCornerShape(13.dp))
                                     .clickable {
                                         vm.selectClip(idx)
                                         trimModalClipIdx = idx
                                     }
                             ) {
-                                Box(modifier = Modifier.fillMaxWidth().height(76.dp).background(Color.Black)) {
+                                Box(modifier = Modifier.fillMaxWidth().height(80.dp).background(Color.Black)) {
                                     if (clip.thumbnail != null) {
                                         Image(
                                             bitmap = clip.thumbnail.asImageBitmap(),
@@ -1383,12 +783,7 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                                             .background(Color(0xCC090B10))
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
-                                        Text(
-                                            "#${idx + 1}${if (clip.locked) " 🔒" else ""}",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color.White
-                                        )
+                                        Text("#${idx + 1}${if (clip.locked) " 🔒" else ""}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                     }
                                     Box(
                                         modifier = Modifier
@@ -1402,17 +797,11 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                                     }
                                 }
                                 Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Box(Modifier.size(7.dp).clip(CircleShape).background(Color(clip.colorTag.hex)))
                                         Text("${clip.lightingMood.icon}${clip.shotScale.label}", fontSize = 10.sp, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                                        if (clip.speedRamp != "none") {
-                                            Text("⚡", fontSize = 10.sp)
-                                        } else if (clip.speed != 1.0f) {
-                                            Text("${clip.speed}x", fontSize = 10.sp, color = AmberAccent, fontWeight = FontWeight.Bold)
-                                        }
+                                        if (clip.speedRamp != "none") Text("⚡", fontSize = 10.sp)
+                                        else if (clip.speed != 1.0f) Text("${clip.speed}x", fontSize = 10.sp, color = AmberAccent, fontWeight = FontWeight.Bold)
                                     }
                                     Text(
                                         if (clip.actLabel.isNotBlank()) clip.actLabel else clip.displayName,
@@ -1426,7 +815,6 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                         }
                     }
 
-                    // Outro Transition Chip
                     item {
                         TransitionChip(
                             label = "片尾\n${StudioCatalogs.transitionById(doc.outroTransition).name.take(4)}",
@@ -1439,7 +827,6 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
         }
     }
 
-    // MODALS
     val editingIdx = trimModalClipIdx
     if (editingIdx != null && editingIdx in doc.clips.indices) {
         val editingClip = doc.clips[editingIdx]
@@ -1531,12 +918,407 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
             onDismiss = { addClipOpen = false }
         )
     }
+}
 
-    if (fullPreviewOpen && doc.clips.isNotEmpty()) {
-        FullSequencePreviewDialog(
-            doc = doc,
-            onDismiss = { fullPreviewOpen = false }
+// ============================================================================
+// TAB 3: 調色字卡 (DEDICATED Large Live Monitor + 20 LUTs + 33 Fonts Overlays!)
+// ============================================================================
+@Composable
+private fun ColorAndTextStudioScreen(
+    state: StudioUiState,
+    vm: StudioViewModel,
+    onOpenFullPreview: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val doc = state.timeline
+    var showSafeZone by remember { mutableStateOf(true) }
+    var compareMode by remember { mutableIntStateOf(0) } // 0: LUT, 1: 50/50 Split, 2: Original
+    var snapLineXPct by remember { mutableStateOf<Float?>(null) }
+    var snapLineYPct by remember { mutableStateOf<Float?>(null) }
+    var snapHudText by remember { mutableStateOf("") }
+    val overlaySizes = remember { mutableStateMapOf<String, IntSize>() }
+    var stageSize by remember { mutableStateOf(IntSize(1, 1)) }
+
+    val activeClip = doc.clips.getOrNull(state.selectedClipIdx) ?: doc.clips.firstOrNull()
+    val activeLutFilter = remember(
+        doc.lutId, doc.lutIntensity, activeClip?.exposure, activeClip?.contrast, activeClip?.warmth
+    ) {
+        lutPreviewColorFilter(
+            lutId = doc.lutId,
+            intensity = doc.lutIntensity,
+            exposure = activeClip?.exposure ?: 0f,
+            contrast = activeClip?.contrast ?: 0f,
+            warmth = activeClip?.warmth ?: 0f
         )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // LARGE DEDICATED MONITOR FOR COLOR GRADING & DRAGGABLE/PINCHABLE OVERLAYS
+        StudioCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("🎨 色彩與字卡構圖台", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                    Text("單指拖曳六向磁吸 · 雙指捏合縮放字卡", fontSize = 10.sp, color = MutedText)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    val compareLabel = when (compareMode) {
+                        0 -> "🎨 濾鏡"
+                        1 -> "◧ 對比"
+                        else -> "👁️ 原片"
+                    }
+                    StudioPill(label = compareLabel, selected = compareMode != 2, onClick = { compareMode = (compareMode + 1) % 3 }, accentColor = TealAccent)
+                    StudioPill(label = "📐", selected = showSafeZone, onClick = { showSafeZone = !showSafeZone }, accentColor = BlueAccent)
+                    if (doc.clips.isNotEmpty()) {
+                        StudioPill(label = "▶", selected = true, onClick = onOpenFullPreview, accentColor = BlueAccent)
+                    }
+                }
+            }
+
+            val isVert = doc.aspectRatio == AspectRatioMode.PORTRAIT_9_16
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF06080D))
+                    .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
+                    .padding(10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .then(
+                            if (isVert) Modifier.height(340.dp).aspectRatio(9f / 16f)
+                            else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black)
+                        .border(1.dp, BorderStrong, RoundedCornerShape(12.dp))
+                        .onSizeChanged { stageSize = it }
+                ) {
+                    if (activeClip?.thumbnail != null) {
+                        val bmp = activeClip.thumbnail.asImageBitmap()
+                        val z = activeClip.cropZoom.coerceIn(1f, 2f)
+                        val zoomMod = Modifier.graphicsLayer(
+                            scaleX = z,
+                            scaleY = z,
+                            translationX = activeClip.cropPanX * stageSize.width * z,
+                            translationY = activeClip.cropPanY * stageSize.height * z
+                        )
+                        when (compareMode) {
+                            0 -> Image(bitmap = bmp, contentDescription = activeClip.displayName, contentScale = ContentScale.Crop, colorFilter = activeLutFilter, modifier = Modifier.fillMaxSize().then(zoomMod))
+                            1 -> {
+                                Image(bitmap = bmp, contentDescription = "LUT", contentScale = ContentScale.Crop, colorFilter = activeLutFilter, modifier = Modifier.fillMaxSize().then(zoomMod))
+                                Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(0.5f).align(Alignment.CenterStart).clipToBounds()) {
+                                    Image(bitmap = bmp, contentDescription = "Orig", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxHeight().fillMaxWidth(2f))
+                                }
+                                Box(modifier = Modifier.align(Alignment.Center).width(2.dp).fillMaxHeight().background(TealAccent))
+                                Text("原片", fontSize = 9.sp, color = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xAA000000)).padding(horizontal = 5.dp, vertical = 2.dp))
+                                Text("濾鏡", fontSize = 9.sp, color = TealAccent, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xAA000000)).padding(horizontal = 5.dp, vertical = 2.dp))
+                            }
+                            else -> Image(bitmap = bmp, contentDescription = activeClip.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().then(zoomMod))
+                        }
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("請先至「🎬 導演剪輯」啟動 AI 排程", color = MutedText, fontSize = 12.sp, textAlign = TextAlign.Center)
+                        }
+                    }
+
+                    if (showSafeZone && isVert) {
+                        Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(72.dp).background(Color(0x18F87171)).border(1.dp, Color(0x55F87171)))
+                        Box(modifier = Modifier.align(Alignment.CenterEnd).width(34.dp).height(130.dp).background(Color(0x14F87171)).border(0.5.dp, Color(0x44F87171)))
+                    }
+
+                    if (doc.subtitleMode != SubtitleMode.OFF && doc.openingTitle.isNotBlank()) {
+                        Text(
+                            text = doc.openingTitle,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = (14f * doc.subtitleScale).sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp, start = 10.dp, end = 10.dp)
+                        )
+                    }
+
+                    snapLineXPct?.let { xPct ->
+                        val lineX = (stageSize.width * (xPct / 100f)).roundToInt()
+                        Box(modifier = Modifier.offset { IntOffset(lineX, 0) }.width(1.5.dp).fillMaxHeight().background(if (xPct == 50f) TealAccent else SkyAccent))
+                    }
+                    snapLineYPct?.let { yPct ->
+                        val lineY = (stageSize.height * (yPct / 100f)).roundToInt()
+                        Box(modifier = Modifier.offset { IntOffset(0, lineY) }.fillMaxWidth().height(1.5.dp).background(if (yPct == 50f) TealAccent else SkyAccent))
+                    }
+                    if (snapHudText.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(Color(0xCC061318))
+                                .border(1.dp, TealAccent, RoundedCornerShape(99.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(snapHudText, fontSize = 9.sp, color = TealAccent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    val bottomEdgeTarget = if (showSafeZone && isVert) 78f else 92f
+                    doc.overlays.filter { it.enabled && it.text.isNotBlank() }.forEach { ov ->
+                        val boxSz = overlaySizes[ov.id] ?: IntSize(120, 36)
+                        val pxX = (stageSize.width * (ov.posXPct / 100f)).roundToInt()
+                        val pxY = (stageSize.height * (ov.posYPct / 100f)).roundToInt()
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(pxX - boxSz.width / 2, pxY - boxSz.height / 2) }
+                                .onSizeChanged { overlaySizes[ov.id] = it }
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    when (ov.bgStyle) {
+                                        "pill_dark" -> Color(0x99000000)
+                                        "pill_light" -> Color(0xCCFFFFFF)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .border(1.dp, if (state.selectedOverlayId == ov.id) TealAccent else Color.Transparent, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .pointerInput(ov.id, stageSize, bottomEdgeTarget) {
+                                    var rawX = ov.posXPct
+                                    var rawY = ov.posYPct
+                                    var rawSize = ov.fontSizePct
+                                    detectTransformGestures { _, pan, zoom, _ ->
+                                        vm.selectOverlay(ov.id)
+                                        if (stageSize.width > 0 && stageSize.height > 0) {
+                                            val curSz = overlaySizes[ov.id] ?: IntSize(120, 36)
+                                            val halfWPct = (curSz.width / 2f / stageSize.width) * 100f
+                                            val halfHPct = (curSz.height / 2f / stageSize.height) * 100f
+
+                                            if (kotlin.math.abs(zoom - 1f) > 0.004f) {
+                                                rawSize = (rawSize * zoom).coerceIn(50f, 220f)
+                                            }
+                                            rawX = (rawX + (pan.x / stageSize.width) * 100f).coerceIn(halfWPct + 2f, 98f - halfWPct)
+                                            rawY = (rawY + (pan.y / stageSize.height) * 100f).coerceIn(halfHPct + 2f, 98f - halfHPct)
+
+                                            val snapTh = 2.4f
+                                            var finalX = rawX
+                                            var newSnapX: Float? = null
+                                            var hudX = ""
+                                            when {
+                                                kotlin.math.abs(rawX - 50f) <= snapTh -> { finalX = 50f; newSnapX = 50f; hudX = "水平置中" }
+                                                kotlin.math.abs((rawX - halfWPct) - 6f) <= snapTh -> { finalX = 6f + halfWPct; newSnapX = 6f; hudX = "左緣貼齊" }
+                                                kotlin.math.abs((rawX + halfWPct) - 94f) <= snapTh -> { finalX = 94f - halfWPct; newSnapX = 94f; hudX = "右緣貼齊" }
+                                            }
+                                            var finalY = rawY
+                                            var newSnapY: Float? = null
+                                            var hudY = ""
+                                            when {
+                                                kotlin.math.abs(rawY - 50f) <= snapTh -> { finalY = 50f; newSnapY = 50f; hudY = "垂直置中" }
+                                                kotlin.math.abs((rawY - halfHPct) - 8f) <= snapTh -> { finalY = 8f + halfHPct; newSnapY = 8f; hudY = "頂緣貼齊" }
+                                                kotlin.math.abs((rawY + halfHPct) - bottomEdgeTarget) <= snapTh -> { finalY = bottomEdgeTarget - halfHPct; newSnapY = bottomEdgeTarget; hudY = "底緣貼齊" }
+                                            }
+                                            if ((newSnapX != null && newSnapX != snapLineXPct) || (newSnapY != null && newSnapY != snapLineYPct)) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            snapLineXPct = newSnapX
+                                            snapLineYPct = newSnapY
+                                            snapHudText = if (kotlin.math.abs(zoom - 1f) > 0.01f) {
+                                                "✌️ 縮放 ${rawSize.toInt()}%"
+                                            } else {
+                                                listOf(hudX, hudY).filter { it.isNotBlank() }.joinToString(" · ").let { if (it.isNotBlank()) "🧲 $it" else "" }
+                                            }
+                                            vm.updateTimelineSilent { cur ->
+                                                cur.copy(overlays = cur.overlays.map { item ->
+                                                    if (item.id == ov.id) item.copy(posXPct = finalX, posYPct = finalY, fontSizePct = rawSize) else item
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
+                        ) {
+                            Text(
+                                text = ov.text,
+                                color = Color(ov.colorHex),
+                                fontSize = (13f * (ov.fontSizePct / 100f)).coerceIn(9f, 24f).sp,
+                                fontWeight = if (ov.bold) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0xBB090B10))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text("${StudioCatalogs.lutById(doc.lutId).name} ${(doc.lutIntensity * 100).toInt()}%", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Compact Clip Switcher inside Color/Text Tab so you can check LUT on any shot!
+            if (doc.clips.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StudioPill(label = "◀ 上一鏡", selected = false, onClick = { vm.selectClip((state.selectedClipIdx - 1).coerceAtLeast(0)) })
+                    Text("預覽鏡頭 #${state.selectedClipIdx + 1} / ${doc.clips.size}", fontSize = 11.sp, color = MutedText)
+                    StudioPill(label = "下一鏡 ▶", selected = false, onClick = { vm.selectClip((state.selectedClipIdx + 1).coerceAtMost(doc.clips.lastIndex)) })
+                }
+            }
+        }
+
+        // Dedicated 20 LUTs + 33-Font Overlays + Subtitles Controls
+        ColorAndTextPanel(state = state, vm = vm)
+    }
+}
+
+// ============================================================================
+// TAB 4: 預覽匯出 (Calm, Focused Final Review + Bitrate/FPS/Clean/Dual Export)
+// ============================================================================
+@Composable
+private fun ExportStudioScreen(
+    state: StudioUiState,
+    vm: StudioViewModel,
+    onOpenFullPreview: () -> Unit
+) {
+    val context = LocalContext.current
+    val doc = state.timeline
+    var export4K by remember { mutableStateOf(false) }
+    val estMbps = VideoExporter.estimateBitrateMbps(export4K, doc.exportBitrateQuality, doc.exportFps)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Cinema Full Preview Card
+        StudioCard {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("🎬 成片總覽與全片預覽", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                StudioBadge(text = "${doc.clips.size} 鏡 · ${"%.1f".format(doc.totalPlaySec)}s", color = TealAccent)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(BgElev)
+                    .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text("• 畫面比例：${doc.aspectRatio.label}", fontSize = 12.sp, color = TextPrimary)
+                Text("• 電影濾鏡：${StudioCatalogs.lutById(doc.lutId).name}（強度 ${(doc.lutIntensity * 100).toInt()}%）", fontSize = 12.sp, color = TextPrimary)
+                Text("• 聲音設定：${if (doc.muteAllOriginalAudio) "🔇 全片關閉原片聲音（純配樂）" else "🔊 保留原片音軌"} · ${doc.musicPlan.musicItem?.displayName ?: "無背景配樂"}", fontSize = 12.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("• 字卡圖層：${doc.overlays.count { it.enabled }} 層常駐字卡", fontSize = 12.sp, color = TextPrimary)
+            }
+            StudioGradientButton(
+                text = "▶ 開啟全片影院預覽（含配樂與過渡節奏）",
+                onClick = onOpenFullPreview,
+                enabled = doc.clips.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+                isTeal = false
+            )
+            Text(
+                "💡 即時預覽採極速播放模式（會模擬轉場節奏與字卡位置）；最終 20 種 GPU 精準調色與雙鏡像素融合會在下方硬體匯出時完整算入成片。",
+                fontSize = 11.sp,
+                color = MutedText
+            )
+        }
+
+        // Dedicated Hardware Export Settings Card
+        StudioCard {
+            Text("🚀 手機硬體加速匯出設定", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+
+            Text("輸出解析度", fontSize = 12.sp, color = MutedText)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudioPill(label = "1080p Full HD", selected = !export4K, onClick = { export4K = false }, accentColor = BlueAccent, modifier = Modifier.weight(1f))
+                StudioPill(label = "4K Ultra HD", selected = export4K, onClick = { export4K = true }, accentColor = TealAccent, modifier = Modifier.weight(1f))
+            }
+
+            Text("輸出幀率", fontSize = 12.sp, color = MutedText)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudioPill(label = "30 fps（電影感）", selected = doc.exportFps == 30, onClick = { vm.updateTimeline { it.copy(exportFps = 30) } }, modifier = Modifier.weight(1f))
+                StudioPill(label = "60 fps（絲滑流暢）", selected = doc.exportFps == 60, onClick = { vm.updateTimeline { it.copy(exportFps = 60) } }, accentColor = BlueAccent, modifier = Modifier.weight(1f))
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("位元率品質微調", fontSize = 12.sp, color = MutedText)
+                Text("約 $estMbps Mbps（${doc.exportBitrateQuality}/100）", fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.Bold)
+            }
+            Slider(
+                value = doc.exportBitrateQuality.toFloat(),
+                onValueChange = { v -> vm.updateTimeline { it.copy(exportBitrateQuality = v.toInt()) } },
+                valueRange = 30f..100f,
+                colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+            )
+
+            StudioPill(
+                label = if (doc.exportCleanCopy) "✓ 匯出時同時另存「無字純淨版」" else "匯出時同時另存「無字純淨版」",
+                selected = doc.exportCleanCopy,
+                onClick = { vm.updateTimeline { it.copy(exportCleanCopy = !it.exportCleanCopy) } },
+                accentColor = TealAccent,
+                modifier = Modifier.fillMaxWidth()
+            )
+            StudioPill(
+                label = if (doc.exportDualAspect) "✓ 一鍵同時匯出「9:16 直式 + 16:9 橫式」雙比例" else "一鍵同時匯出「9:16 直式 + 16:9 橫式」雙比例",
+                selected = doc.exportDualAspect,
+                onClick = { vm.updateTimeline { it.copy(exportDualAspect = !it.exportDualAspect) } },
+                accentColor = BlueAccent,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(4.dp))
+            StudioGradientButton(
+                text = if (state.isExporting) "⏳ 手機硬體算圖中..." else "🎬 開始獨立匯出成片至相簿",
+                onClick = { vm.startHardwareExport(export4K) },
+                enabled = doc.clips.isNotEmpty() && !state.isExporting,
+                modifier = Modifier.fillMaxWidth(),
+                isTeal = true
+            )
+
+            if (state.isExporting || state.exportStatus.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(state.exportStatus, fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                    if (state.isExporting) {
+                        LinearProgressIndicator(
+                            progress = { state.exportProgress },
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)),
+                            color = TealAccent,
+                            trackColor = BgElev
+                        )
+                    }
+                    if (state.exportedUri != null) {
+                        StudioGradientButton(
+                            text = "▶ 立即播放成片 / 分享 IG Reels",
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(state.exportedUri, "video/mp4")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                try { context.startActivity(intent) } catch (_: Exception) {}
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            isTeal = false
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

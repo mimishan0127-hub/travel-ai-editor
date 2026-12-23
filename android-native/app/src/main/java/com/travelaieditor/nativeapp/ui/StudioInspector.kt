@@ -62,26 +62,97 @@ import kotlin.math.max
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StudioInspectorPanel(
+fun DirectorAndMusicPanel(
     state: StudioUiState,
     vm: StudioViewModel
 ) {
     val doc = state.timeline
-    val activeClip = doc.clips.getOrNull(state.selectedClipIdx) ?: doc.clips.firstOrNull()
-    var inspectorTab by remember { mutableIntStateOf(0) } // 0: AI Director, 1: 20 LUTs, 2: Music & Text
+    var subTab by remember { mutableIntStateOf(0) } // 0: AI Director, 1: Music & Original Audio
     var showAdvancedDirector by remember { mutableStateOf(false) }
-    var lutCategory by remember { mutableStateOf("全部") }
-    var audioSubTab by remember { mutableIntStateOf(0) } // 0: Music, 1: Overlays, 2: Subtitles
 
     StudioCard {
         StudioSegmentedTabs(
-            tabs = listOf("🤖 AI 導演", "🎨 20 種濾鏡", "🎵 音樂與字幕"),
-            selectedIndex = inspectorTab,
-            onSelect = { inspectorTab = it }
+            tabs = listOf("🤖 AI 導演排程", "🎵 配樂與原音"),
+            selectedIndex = subTab,
+            onSelect = { subTab = it }
         )
 
-        when (inspectorTab) {
-            0 -> {
+        if (subTab == 0) {
+            AiDirectorSection(
+                state = state,
+                vm = vm,
+                showAdvancedDirector = showAdvancedDirector,
+                onToggleAdvanced = { showAdvancedDirector = !showAdvancedDirector }
+            )
+        } else {
+            // Master Original Audio Mute Toggle (1-tap mute all original video sound!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(BgElev)
+                    .border(
+                        1.dp,
+                        if (doc.muteAllOriginalAudio) DangerRed else BorderCol,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (doc.muteAllOriginalAudio) "🔇 已全片關閉原片聲音（純配樂）" else "🔊 目前保留原片環境音／人聲",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (doc.muteAllOriginalAudio) Color(0xFFFCA5A5) else TextPrimary
+                    )
+                    Text("一鍵靜音所有影片原聲，只保留背景配樂", fontSize = 10.sp, color = MutedText)
+                }
+                StudioPill(
+                    label = if (doc.muteAllOriginalAudio) "已靜音" else "關閉原音",
+                    selected = doc.muteAllOriginalAudio,
+                    onClick = { vm.updateTimeline { it.copy(muteAllOriginalAudio = !it.muteAllOriginalAudio) } },
+                    accentColor = DangerRed
+                )
+            }
+            MusicFineTunePanel(state = state, vm = vm)
+        }
+    }
+}
+
+@Composable
+fun ColorAndTextPanel(
+    state: StudioUiState,
+    vm: StudioViewModel
+) {
+    val doc = state.timeline
+    var subTab by remember { mutableIntStateOf(0) } // 0: 20 LUTs, 1: Overlays, 2: Subtitles
+
+    StudioCard {
+        StudioSegmentedTabs(
+            tabs = listOf("🎨 20 種濾鏡", "✨ 字卡 (${doc.overlays.size})", "💬 字幕標題"),
+            selectedIndex = subTab,
+            onSelect = { subTab = it }
+        )
+
+        when (subTab) {
+            0 -> LutGallerySection(state = state, vm = vm)
+            1 -> ReelsOverlaysPanel(state = state, vm = vm)
+            2 -> SubtitlesTitlePanel(state = state, vm = vm)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiDirectorSection(
+    state: StudioUiState,
+    vm: StudioViewModel,
+    showAdvancedDirector: Boolean,
+    onToggleAdvanced: () -> Unit
+) {
+    val doc = state.timeline
                 // Core 4 AI Director Controls
                 Text("影片題材公式", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
@@ -148,7 +219,7 @@ fun StudioInspectorPanel(
                         .clip(RoundedCornerShape(10.dp))
                         .background(BgElev)
                         .border(1.dp, BorderCol, RoundedCornerShape(10.dp))
-                        .clickable { showAdvancedDirector = !showAdvancedDirector }
+                        .clickable { onToggleAdvanced() }
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -258,9 +329,16 @@ fun StudioInspectorPanel(
                     modifier = Modifier.fillMaxWidth(),
                     isTeal = true
                 )
-            }
+}
 
-            1 -> {
+@Composable
+private fun LutGallerySection(
+    state: StudioUiState,
+    vm: StudioViewModel
+) {
+    val doc = state.timeline
+    val activeClip = doc.clips.getOrNull(state.selectedClipIdx) ?: doc.clips.firstOrNull()
+    var lutCategory by remember { mutableStateOf("全部") }
                 // 20 LUTs Studio Panel with real-time thumbnail preview
                 val categories = listOf("全部", "日系空氣", "底片復古", "電影質感", "美食探店")
                 Row(
@@ -373,23 +451,6 @@ fun StudioInspectorPanel(
                         }
                     }
                 }
-            }
-
-            2 -> {
-                StudioSegmentedTabs(
-                    tabs = listOf("🎵 配樂微調", "✨ 常駐字卡 (${doc.overlays.size})", "💬 字幕標題"),
-                    selectedIndex = audioSubTab,
-                    onSelect = { audioSubTab = it }
-                )
-
-                when (audioSubTab) {
-                    0 -> MusicFineTunePanel(state = state, vm = vm)
-                    1 -> ReelsOverlaysPanel(state = state, vm = vm)
-                    2 -> SubtitlesTitlePanel(state = state, vm = vm)
-                }
-            }
-        }
-    }
 }
 
 @Composable

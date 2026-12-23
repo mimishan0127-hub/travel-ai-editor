@@ -174,6 +174,7 @@ object DraftStore {
                 put("exportBitrateQuality", timeline.exportBitrateQuality)
                 put("exportCleanCopy", timeline.exportCleanCopy)
                 put("exportDualAspect", timeline.exportDualAspect)
+                put("muteAllOriginalAudio", timeline.muteAllOriginalAudio)
                 put("directorNote", timeline.directorNote)
 
                 put("musicPlan", JSONObject().apply {
@@ -456,6 +457,7 @@ object DraftStore {
                 exportBitrateQuality = tlObj.optInt("exportBitrateQuality", 75),
                 exportCleanCopy = tlObj.optBoolean("exportCleanCopy", false),
                 exportDualAspect = tlObj.optBoolean("exportDualAspect", false),
+                muteAllOriginalAudio = tlObj.optBoolean("muteAllOriginalAudio", false),
                 overlays = overlays,
                 musicPlan = musicPlan,
                 clips = clips,

@@ -148,14 +148,18 @@ object MediaAnalyzer {
                 scaledTail?.recycle()
 
                 val endsWithSettle = tailMotion <= 0.30f && (motion >= 0.22f || metrics.centerPop >= 0.50f)
+                // Payoff-At-Back detection: true when the shot settles at the end OR tail is steadier than front buildup!
+                val payoffAtBack = endsWithSettle || (tailMotion <= motion * 0.85f)
 
-                // "瑕疵裡的金子" rescue: intentional smooth whip-pan or artistic bokeh is NOT trash!
-                val isIntentionalWhipPan = motion > 0.82f && abs(panX) >= 0.62f && !metrics.isPocketOrBlown
+                // Fast Pan A->B Blur Detection: camera moved too quickly from A to B without settling!
+                val isFastPanBlur = (motion >= 0.56f && abs(panX) >= 0.45f && !endsWithSettle) ||
+                    (motion >= 0.72f && !endsWithSettle)
                 val isArtisticBokeh = !metrics.isPocketOrBlown && metrics.score in 0.24f..0.36f && metrics.saturation >= 0.32f && motion <= 0.35f
 
-                // PC-parity Highlight Score: rewards centerPop, settle payoff, people; penalizes empty ground & visual clutter!
+                // PC-parity Highlight Score: rewards centerPop, settle payoff, people; penalizes empty ground, clutter & fast pan!
                 val groundPenalty = if (metrics.emptyGround) 0.16f else 0f
                 val clutterPenalty = if (metrics.visualClutter) 0.14f else 0f
+                val fastPanPenalty = if (isFastPanBlur) 0.28f else 0f
                 val highlightScore = (
                     metrics.score * 0.54f +
                         metrics.centerPop * 0.22f +
@@ -163,13 +167,15 @@ object MediaAnalyzer {
                         (if (metrics.hasPeople) 0.13f else 0f) +
                         (if (isArtisticBokeh) 0.08f else 0f) -
                         groundPenalty -
-                        clutterPenalty
+                        clutterPenalty -
+                        fastPanPenalty
                     ).coerceIn(0.05f, 0.99f)
 
-                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, or extreme shake — rescuing whip-pan & bokeh)
+                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, or fast A->B pan blur!)
                 val isAutoUnusable = metrics.isPocketOrBlown ||
                     (metrics.score < 0.28f && !isArtisticBokeh) ||
-                    (motion > 0.88f && !isIntentionalWhipPan)
+                    isFastPanBlur ||
+                    motion > 0.85f
 
                 if (highlightScore >= maxScore) {
                     maxScore = highlightScore
@@ -179,7 +185,7 @@ object MediaAnalyzer {
                 val tag = classifyColorTag(metrics, highlightScore, motion, durSec)
                 val roll = if (metrics.hasPeople || (endsWithSettle && metrics.centerPop >= 0.48f) || tag == ColorTag.RED) "A" else "B"
                 val motTag = when {
-                    isIntentionalWhipPan -> "⚡甩鏡"
+                    isFastPanBlur -> "⚠️過快偏移"
                     isArtisticBokeh -> "✨柔焦氛圍"
                     endsWithSettle -> "定格✓"
                     motion >= 0.62f -> "動感"
@@ -187,6 +193,7 @@ object MediaAnalyzer {
                     else -> "流暢"
                 }
                 val warnTag = when {
+                    isFastPanBlur -> " · 排除"
                     isAutoUnusable -> " · ⚠️廢片"
                     metrics.emptyGround -> " · 空地"
                     metrics.visualClutter -> " · 雜景"
@@ -215,7 +222,9 @@ object MediaAnalyzer {
                         centerPop = metrics.centerPop,
                         emptyGround = metrics.emptyGround,
                         visualClutter = metrics.visualClutter,
+                        fastPanBlur = isFastPanBlur,
                         endsWithSettle = endsWithSettle,
+                        payoffAtBack = payoffAtBack,
                         panX = panX,
                         focusX = metrics.focusX,
                         focusY = metrics.focusY,

@@ -198,15 +198,42 @@ object EditorBrain {
         val estNeeded = max(4, (targetSec / effectiveAvgClipSec).roundToInt())
 
         val (visualDeduped, _) = globalVisualDedup(burstDeduped, estNeeded)
-        // If user requests a long film (2min-5min) that needs MORE clips than strict 45s-deduped pool,
-        // smoothly unlock best remaining backup takes from dayScoped so 2m/3m/4m/5m scale genuinely!
+        // Ironclad Video-Level Dedup for long 2m-5m films:
+        // Pass A: ONLY unlock clips from DISTINCT videoIds not yet in visualDeduped!
+        // Pass B: Only if ALL unique videos are exhausted, allow a 2nd slice from a long take (>=6s apart & visually distinct).
         val deduped = if (visualDeduped.size < estNeeded && dayScoped.size > visualDeduped.size) {
-            val existingIds = visualDeduped.map { it.id }.toSet()
-            val backupPool = dayScoped
-                .filter { it.id !in existingIds }
+            val usedSelIds = visualDeduped.map { it.id }.toMutableSet()
+            val usedVidIds = visualDeduped.map { it.videoId }.toMutableSet()
+            val added = mutableListOf<SelectClip>()
+
+            // Pass A: strictly new video files first
+            val distinctVidPool = dayScoped
+                .filter { it.id !in usedSelIds && it.videoId !in usedVidIds && !it.fastPanBlur }
                 .sortedByDescending { it.highlightScore + (if (it.endsWithSettle) 0.1f else 0f) }
-                .take(estNeeded - visualDeduped.size)
-            (visualDeduped + backupPool).sortedWith(chronoComparator())
+            for (cand in distinctVidPool) {
+                if (visualDeduped.size + added.size >= estNeeded) break
+                if (cand.videoId !in usedVidIds) {
+                    added.add(cand)
+                    usedSelIds.add(cand.id)
+                    usedVidIds.add(cand.videoId)
+                }
+            }
+            // Pass B: only if still short after using EVERY unique video file in the project
+            if (visualDeduped.size + added.size < estNeeded) {
+                val combinedSoFar = visualDeduped + added
+                val secondarySlices = dayScoped
+                    .filter { cand ->
+                        cand.id !in usedSelIds && !cand.fastPanBlur &&
+                            combinedSoFar.filter { it.videoId == cand.videoId }.all { existing ->
+                                abs(existing.inSec - cand.inSec) >= 6.0f &&
+                                    colorL1Distance(existing.colorSig, cand.colorSig) >= 0.25f
+                            }
+                    }
+                    .sortedByDescending { it.highlightScore }
+                    .take(estNeeded - (visualDeduped.size + added.size))
+                added.addAll(secondarySlices)
+            }
+            (visualDeduped + added).sortedWith(chronoComparator())
         } else visualDeduped
 
         var totalIntercepted = (dayScoped.size - deduped.size).coerceAtLeast(0) + selects.count { it.excluded && !it.mustInclude }
@@ -471,26 +498,29 @@ object EditorBrain {
                 bodyPicks = sampledIdx.sorted().map { bodyPicks[it] }.toMutableList()
             }
         } else if (bodyPicks.size < targetBodyCount && candidates.size > bodyPicks.size + 1) {
-            // Supplement with complementary Far+Near shots respecting Landmark Fairness Quota (<=35% per stop when >=3 stops)
+            // Supplement with complementary Far+Near shots respecting Landmark Fairness Quota AND distinct videoId!
             val usedIds = (listOf(hookClip) + bodyPicks).map { it.id }.toMutableSet()
+            val usedVids = (listOf(hookClip) + bodyPicks).map { it.videoId }.toMutableSet()
             val chapterCounts = bodyPicks.groupingBy { it.sceneGroupId }.eachCount().toMutableMap()
             val maxPerStop = if (chapterIds.size >= 3) max(2, (targetBodyCount * 0.38f).roundToInt()) else targetBodyCount
             val extras = mutableListOf<SelectClip>()
-            val remainingCands = candidates.filter { it.id !in usedIds }
-                .sortedByDescending { prefScore(it) }
+            val remainingCands = candidates.filter { it.id !in usedIds && !it.fastPanBlur }
+                .sortedByDescending { (if (it.videoId !in usedVids) 1.5f else 0f) + prefScore(it) }
             for (cand in remainingCands) {
                 if (bodyPicks.size + extras.size >= targetBodyCount) break
                 val cnt = chapterCounts[cand.sceneGroupId] ?: 0
-                if (cnt < maxPerStop || cand.mustInclude) {
+                if ((cnt < maxPerStop || cand.mustInclude) && (cand.videoId !in usedVids || cand.mustInclude)) {
                     extras.add(cand)
+                    usedVids.add(cand.videoId)
                     chapterCounts[cand.sceneGroupId] = cnt + 1
                 }
             }
-            // Layer 3 Fallback: if quota was too tight for long 3m-5m videos, fill remaining anyway
             if (bodyPicks.size + extras.size < targetBodyCount) {
                 val stillNeed = targetBodyCount - (bodyPicks.size + extras.size)
                 val extraIds = extras.map { it.id }.toSet()
-                extras.addAll(remainingCands.filter { it.id !in extraIds }.take(stillNeed))
+                extras.addAll(
+                    remainingCands.filter { it.id !in extraIds && it.videoId !in usedVids }.take(stillNeed)
+                )
             }
             bodyPicks.addAll(extras)
             bodyPicks.sortWith(chronoComparator())
@@ -524,26 +554,35 @@ object EditorBrain {
             transIn: String,
             reason: String,
             audioBoost: Float = 0f,
-            minLenFloor: Float = 0.75f
+            minLenFloor: Float = 0.85f
         ): TimelineClip {
-            val avail = sel.durationSec
+            val safeHead = if (sel.sourceDurationSec >= 5.0f) 0.55f else 0.10f
+            val safeTail = if (sel.sourceDurationSec >= 5.0f) (sel.sourceDurationSec - 0.55f) else sel.sourceDurationSec
+            val clampedDesired = desiredLen.coerceIn(minLenFloor, 6.8f)
+            val keepBackPayoff = sel.payoffAtBack || anchorToEnd || sel.endsWithSettle
+
             val inPt: Float
             val outPt: Float
-            if (anchorToEnd && desiredLen > avail && sel.sourceDurationSec > sel.inSec + 1.5f) {
-                outPt = min(sel.sourceDurationSec - 0.15f, max(sel.outSec, sel.inSec + desiredLen))
-                inPt = max(0.15f, outPt - min(desiredLen, 7.2f))
-            } else if (anchorToEnd && sel.endsWithSettle) {
-                val len = min(avail, max(minLenFloor, desiredLen))
-                outPt = sel.outSec
-                inPt = max(sel.inSec, outPt - len)
+            if (keepBackPayoff) {
+                // Payoff-Anchored Dynamic Trim/Extend:
+                // - If shortening to match fast music: KEEP sel.outSec (back payoff!) and TRIM FRONT BUILDUP!
+                // - If extending to match slow music: extend forward/backward into source video cleanly!
+                val targetOut = if (clampedDesired > sel.durationSec && safeTail > sel.outSec + 0.3f) {
+                    min(safeTail, sel.outSec + (clampedDesired - sel.durationSec) * 0.45f)
+                } else {
+                    sel.outSec.coerceIn(safeHead + minLenFloor, safeTail.coerceAtLeast(safeHead + minLenFloor))
+                }
+                outPt = targetOut
+                inPt = max(safeHead, outPt - clampedDesired)
             } else {
-                val len = min(avail, max(minLenFloor, desiredLen))
-                inPt = sel.inSec
-                outPt = min(sel.sourceDurationSec, inPt + len)
+                // Front-anchored shot (payoff right at start): keep inSec and adjust tail!
+                inPt = sel.inSec.coerceIn(safeHead, max(safeHead, safeTail - minLenFloor))
+                outPt = min(safeTail, inPt + clampedDesired)
             }
+            val finalOut = max(inPt + minLenFloor, outPt).coerceAtMost(sel.sourceDurationSec)
             val autoRamp = when {
                 !current.speedRampEnabled -> "none"
-                sel.colorTag == ColorTag.RED && (outPt - inPt) >= 2.2f -> "hero_slowmo"
+                sel.colorTag == ColorTag.RED && (finalOut - inPt) >= 2.2f -> "hero_slowmo"
                 transIn.contains("whip") || transIn.contains("zoom") -> "whip_in_out"
                 else -> "none"
             }
@@ -555,7 +594,7 @@ object EditorBrain {
                 displayName = sel.displayName,
                 sourceDurationSec = sel.sourceDurationSec,
                 inSec = (inPt * 10f).roundToInt() / 10f,
-                outSec = (outPt * 10f).roundToInt() / 10f,
+                outSec = (finalOut * 10f).roundToInt() / 10f,
                 capturedAtMs = sel.capturedAtMs,
                 speed = 1.0f,
                 speedRamp = autoRamp,
@@ -568,6 +607,7 @@ object EditorBrain {
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
                 endsWithSettle = sel.endsWithSettle,
+                payoffAtBack = sel.payoffAtBack,
                 actLabel = actLabel,
                 reason = reason,
                 transitionIn = transIn,
@@ -634,6 +674,12 @@ object EditorBrain {
             val progress = (totalTime / max(1f, targetSec)).coerceIn(0f, 1f)
             val isIntro = progress < 0.20f
             val isOutro = progress > 0.82f || clipsLeft <= 2
+
+            // Never allow back-to-back identical videoId!
+            if (sel.videoId == prevSel.videoId && !sel.mustInclude) {
+                totalIntercepted++
+                return@forEachIndexed
+            }
 
             // ===== COHERENT "咚咚咚" RAPID-BURST 3-CUT TRIGGER (Anti-Stutter: >=0.85s per cut + 12s cooldown!) =====
             val activeBurstHits = if (
@@ -744,9 +790,16 @@ object EditorBrain {
                 }
                 isHero -> {
                     val tensionTag = if (curTension >= 0.72f) "激昂高潮" else if (curTension <= 0.35f) "溫柔抒情" else "主軸高光"
-                    desired = min(remaining, max(avgNeeded * 1.18f, beatLen * 7.2f * paceMult))
+                    // Dynamic Rhythm Contrast: vary Hero lengths with music tempo/tension (never flat 5.2s walls!)
+                    val dynamicHeroBeats = when {
+                        curTempo >= 0.65f -> 4.2f
+                        curTension >= 0.72f -> 5.6f
+                        curTension <= 0.35f -> 6.8f
+                        else -> if (idx % 2 == 0) 5.2f else 3.8f
+                    }
+                    desired = min(remaining, max(1.8f, beatLen * dynamicHeroBeats * paceMult).coerceAtMost(5.6f))
                     fastCounter = 0
-                    reason = "$tensionTag 核心鏡（精彩 ${(hScore * 100).toInt()}分）"
+                    reason = "$tensionTag 核心鏡（精彩 ${(hScore * 100).toInt()}分 · 動態依樂縮放）"
                 }
                 needBreath -> {
                     desired = min(remaining, max(avgNeeded, beatLen * 5.8f * paceMult))
@@ -864,13 +917,23 @@ object EditorBrain {
             var newClip = clip
             if (abs(nearest - idealEnd) <= 0.62f) {
                 val newPlayDur = nearest - cursor
-                // Strict >=1.05s floor so Beat-Snap NEVER creates 0.5s preview-freezing micro-clips!
+                // Strict >=1.05s floor + Payoff-At-Back preservation (trim front buildup if shortening!)
                 if (newPlayDur >= 1.05f) {
-                    val newOut = min(clip.sourceDurationSec - 0.05f, clip.inSec + newPlayDur * spd)
-                    val roundedOut = (newOut * 100f).toInt() / 100f
-                    if (roundedOut >= clip.inSec + 1.0f && abs(roundedOut - clip.outSec) >= 0.05f) {
-                        newClip = clip.copy(outSec = roundedOut)
-                        snapped++
+                    val newRawSpan = newPlayDur * spd
+                    if (clip.payoffAtBack && newRawSpan < clip.rawDurationSec) {
+                        val newIn = max(0.15f, clip.outSec - newRawSpan)
+                        val roundedIn = (newIn * 100f).toInt() / 100f
+                        if (clip.outSec - roundedIn >= 1.0f && abs(roundedIn - clip.inSec) >= 0.05f) {
+                            newClip = clip.copy(inSec = roundedIn)
+                            snapped++
+                        }
+                    } else {
+                        val newOut = min(clip.sourceDurationSec - 0.05f, clip.inSec + newRawSpan)
+                        val roundedOut = (newOut * 100f).toInt() / 100f
+                        if (roundedOut >= clip.inSec + 1.0f && abs(roundedOut - clip.outSec) >= 0.05f) {
+                            newClip = clip.copy(outSec = roundedOut)
+                            snapped++
+                        }
                     }
                 }
             }
@@ -962,11 +1025,15 @@ object EditorBrain {
                 if (dur < 0.85f && c.sourceDurationSec > inPt + 0.95f) {
                     outPt = min(c.sourceDurationSec - 0.1f, inPt + 0.95f * c.speed)
                 } else if (c.reason.contains("過場") && dur > 1.55f && i != working.clips.lastIndex) {
-                    // Boldly compress unimportant filler to ~1.30s and donate reclaimed seconds!
-                    val targetOut = max(inPt + 1.15f * c.speed, inPt + 1.35f * c.speed)
-                    if (targetOut < outPt) {
-                        reclaimedSec += (outPt - targetOut) / c.speed.coerceAtLeast(0.5f)
-                        outPt = targetOut
+                    // Boldly compress unimportant filler to ~1.30s — TRIM FRONT BUILDUP if payoffAtBack!
+                    val targetSpan = 1.35f * c.speed
+                    if (outPt - inPt > targetSpan) {
+                        reclaimedSec += ((outPt - inPt) - targetSpan) / c.speed.coerceAtLeast(0.5f)
+                        if (c.payoffAtBack) {
+                            inPt = max(inPt, outPt - targetSpan)
+                        } else {
+                            outPt = min(outPt, inPt + targetSpan)
+                        }
                     }
                 }
                 c.copy(
@@ -997,11 +1064,14 @@ object EditorBrain {
             val curTotal = working.totalPlaySec
             if (curTotal < targetSec * 0.90f) {
                 val usedSelIds = working.clips.map { it.selectId }.toSet()
+                val usedVidIds = working.clips.map { it.videoId }.toMutableSet()
                 val shortfall = targetSec - curTotal
                 val neededExtra = max(1, (shortfall / 2.8f).roundToInt()).coerceAtMost(4)
+                // Strictly pick from UNUSED video files (never duplicate an already-shown video!)
                 val extras = rawUsable
-                    .filter { it.id !in usedSelIds && it.durationSec >= 1.2f && !it.emptyGround && !it.visualClutter }
+                    .filter { it.id !in usedSelIds && it.videoId !in usedVidIds && !it.fastPanBlur && it.durationSec >= 1.2f && !it.emptyGround && !it.visualClutter }
                     .sortedByDescending { it.highlightScore + (if (it.endsWithSettle) 0.12f else 0f) }
+                    .distinctBy { it.videoId }
                     .take(neededExtra)
                 if (extras.isNotEmpty()) {
                     val mut = working.clips.toMutableList()
@@ -1042,10 +1112,20 @@ object EditorBrain {
             // ===== STAGE 5: 精修片段 (Lighting Flow Bridge & Final Polish) =====
             onStage(ReviewStageUpdate(5, round, "5. 精修片段", "精修光影過渡橋接、景別流暢度與電影收尾餘韻..."))
             kotlinx.coroutines.delay(120)
-            val stage5Clips = working.clips.mapIndexed { i, c ->
+            // Hard Stage 5 Dedup Pass: remove any accidental duplicate videoId!
+            val seenVids5 = mutableSetOf<String>()
+            val dedupedStage5 = working.clips.filter { c ->
+                if (c.locked) {
+                    seenVids5.add(c.videoId)
+                    true
+                } else {
+                    seenVids5.add(c.videoId)
+                }
+            }
+            val stage5Clips = dedupedStage5.mapIndexed { i, c ->
                 if (c.locked || i == 0) c
                 else {
-                    val prev = working.clips[i - 1]
+                    val prev = dedupedStage5[i - 1]
                     val abruptLight = prev.lightingMood != c.lightingMood &&
                         (c.lightingMood == LightingMood.NIGHT || prev.lightingMood == LightingMood.NIGHT)
                     if (abruptLight && c.transitionIn == "hard_cut" && current.transitionStrategy != TransitionStrategy.HARD_CUT_FOCUS) {

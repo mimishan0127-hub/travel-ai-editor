@@ -591,6 +591,7 @@ private fun SelectsSubScreen(
     onAppendToTimeline: (SelectClip) -> Unit
 ) {
     var colorFilter by remember { mutableStateOf<ColorTag?>(null) }
+    var aiQuickFilter by remember { mutableStateOf("all") } // all | protag | food | scenery | sign | audio
     var dayFilter by remember { mutableIntStateOf(0) }
     var highScoreOnly by remember { mutableStateOf(false) }
     var hideExcluded by remember { mutableStateOf(false) }
@@ -600,9 +601,24 @@ private fun SelectsSubScreen(
     val availableDays = remember(state.selects) {
         state.selects.map { it.dayIndex }.distinct().sorted()
     }
-    val filtered = remember(state.selects, colorFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
+    val filtered = remember(state.selects, colorFilter, aiQuickFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
         state.selects
             .filter { colorFilter == null || it.colorTag == colorFilter }
+            .filter { s ->
+                when (aiQuickFilter) {
+                    "protag" -> s.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
+                        s.personRole == com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING ||
+                        s.subjectType == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION
+                    "food" -> s.subjectType == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP ||
+                        s.subjectType == com.travelaieditor.nativeapp.model.SubjectType.SHOP_CAFE
+                    "scenery" -> s.subjectType == com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK ||
+                        s.subjectType == com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY ||
+                        s.subjectType == com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER
+                    "sign" -> s.detectedSignText.isNotBlank()
+                    "audio" -> s.audioSceneTag == "laughter" || s.hasSpeech || s.audioSceneTag == "nature"
+                    else -> true
+                }
+            }
             .filter { dayFilter == 0 || it.dayIndex == dayFilter }
             .filter { !highScoreOnly || it.highlightScore >= 0.70f }
             .filter { !hideExcluded || !it.excluded }
@@ -618,6 +634,23 @@ private fun SelectsSubScreen(
             StudioPill(label = "全部 (${state.selects.size})", selected = colorFilter == null, onClick = { colorFilter = null })
             ColorTag.entries.forEach { tag ->
                 StudioPill(label = tag.label, selected = colorFilter == tag, onClick = { colorFilter = tag }, accentColor = Color(tag.hex))
+            }
+        }
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                "all" to "🧠全部主體",
+                "protag" to "⭐只看主角",
+                "food" to "🍜美食探店",
+                "scenery" to "🏯風景建築",
+                "sign" to "🪧含招牌字",
+                "audio" to "😄歡笑人聲"
+            ).forEach { (id, lbl) ->
+                StudioPill(
+                    label = lbl,
+                    selected = aiQuickFilter == id,
+                    onClick = { aiQuickFilter = id },
+                    accentColor = if (id == "protag") AmberAccent else TealAccent
+                )
             }
         }
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

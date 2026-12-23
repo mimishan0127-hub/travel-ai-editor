@@ -493,6 +493,35 @@ private fun LutGallerySection(
                     }
                 }
 
+                // AI-Vision Recommended LUT Banner (1-tap apply without forcing override!)
+                if (doc.clips.isNotEmpty()) {
+                    val (recLutId, recReason) = remember(doc.clips, doc.theme) {
+                        com.travelaieditor.nativeapp.engine.LocalStoryEngine.recommendBestLut(doc)
+                    }
+                    val recPreset = StudioCatalogs.lutById(recLutId)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF10222E))
+                            .border(1.dp, TealAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("✨ AI 依本片畫面推薦：${recPreset.name}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                            Text(recReason, fontSize = 10.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        StudioPill(
+                            label = if (doc.lutId == recLutId) "✓ 已套用" else "一鍵套用",
+                            selected = doc.lutId == recLutId,
+                            onClick = { vm.updateTimeline { it.copy(lutId = recLutId) } },
+                            accentColor = TealAccent
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -712,11 +741,17 @@ private fun MusicFineTunePanel(
                 color = TealAccent,
                 fontWeight = FontWeight.Bold
             )
-            val burstNote = if (music.rapidBursts.isNotEmpty()) " · ${music.rapidBursts.size}連擊" else ""
-            StudioBadge(text = "${music.bpm.toInt()} BPM · ${music.transients.size}鼓點$burstNote", color = AmberAccent)
+            val cueParts = buildList {
+                add("${music.bpm.toInt()} BPM")
+                if (music.strongDownbeats.isNotEmpty()) add("${music.strongDownbeats.size}重拍")
+                if (music.pauseStutterPoints.isNotEmpty()) add("${music.pauseStutterPoints.size}卡頓")
+                if (music.dynamicShiftPoints.isNotEmpty()) add("${music.dynamicShiftPoints.size}大小聲")
+                if (music.rapidBursts.isNotEmpty()) add("${music.rapidBursts.size}連擊")
+            }.joinToString(" · ")
+            StudioBadge(text = cueParts, color = AmberAccent)
         }
 
-        Text("💡 直接點下方波形任意位置（或試聽時按「📍 打錨點」），即可自訂必切節奏點！", fontSize = 10.sp, color = MutedText)
+        Text("💡 點波形打錨點｜🔵錨點 🟣卡頓空拍 🟢大小聲 🟡重拍 🔴連擊", fontSize = 10.sp, color = MutedText)
 
         // Interactive Tappable Waveform with User Anchors (Cyan), Rapid-Burst (Red), Drop (Amber), Strong Drum (Yellow)
         Box(
@@ -750,12 +785,20 @@ private fun MusicFineTunePanel(
                     val isRapidBurstBar = music.rapidBursts.any { rb ->
                         abs(rb.startSec - barSec) <= barSpan * 0.65f
                     }
+                    val isStutterBar = music.pauseStutterPoints.any { st ->
+                        abs(st - barSec) <= max(0.75f, barSpan * 0.65f)
+                    }
+                    val isDynamicShiftBar = music.dynamicShiftPoints.any { ds ->
+                        abs(ds - barSec) <= max(0.75f, barSpan * 0.65f)
+                    }
                     val hasStrongDrum = music.transients.any { tr ->
                         tr.strength >= 0.65f && abs(tr.timeSec - barSec) <= barSpan * 0.55f
                     }
                     val barColor = when {
                         isUserAnchorBar -> Color(0xFF38BDF8)
                         isRapidBurstBar -> DangerRed
+                        isStutterBar -> Color(0xFFC084FC)
+                        isDynamicShiftBar -> Color(0xFF4ADE80)
                         isDropBar -> AmberAccent
                         inWindow && hasStrongDrum -> Color(0xFFFDE047)
                         inWindow -> TealAccent

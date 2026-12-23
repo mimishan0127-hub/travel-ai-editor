@@ -554,8 +554,13 @@ object EditorBrain {
             HookStyle.CHRONOLOGICAL -> {
                 val ch0 = chapters.first()
                 hookClip = if (current.threeSecShieldEnabled) {
-                    val strong = ch0.filter { !it.emptyGround && !it.visualClutter }
-                    (strong.ifEmpty { ch0 }).maxByOrNull { prefScore(it) + it.centerPop * 0.25f } ?: ch0.first()
+                    val strong = ch0.filter { !it.emptyGround && !it.visualClutter && inferSubject(it) != SubjectType.NO_SUBJECT_DEFECT }
+                    // Prefer OCR establishing sign or Protagonist smile to open chapter 1!
+                    (strong.ifEmpty { ch0 }).maxByOrNull {
+                        prefScore(it) + it.centerPop * 0.25f +
+                            (if (it.detectedSignText.isNotBlank()) 0.28f else 0f) +
+                            (if (it.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST) 0.22f else 0f)
+                    } ?: ch0.first()
                 } else {
                     pickFromChapter(ch0, theme.openingRoll, false, musicEnergyAt(0f), null)
                 }
@@ -568,17 +573,40 @@ object EditorBrain {
                 bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
             HookStyle.VISUAL -> {
-                // True Flash-Forward Climax Hook: pull the #1 highlight from the SECOND HALF of the trip to open, then return to chronological start!
+                // True Flash-Forward Climax Hook: lock onto 2nd-half PROTAGONIST + Action Pose / Laughter / Top Aesthetic!
                 val lateChapters = if (chapters.size >= 3) chapters.drop(chapters.size / 2) else chapters
                 val tops = lateChapters.map { pickFromChapter(it, "A", true, 0.85f, null) }
-                hookClip = tops.maxByOrNull { prefScore(it) + if (it.colorTag == ColorTag.RED) 0.40f else 0f } ?: tops.first()
+                hookClip = tops.maxByOrNull {
+                    prefScore(it) +
+                        (if (it.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST) 0.35f else 0f) +
+                        (if (it.hasActionPose || it.audioSceneTag == "laughter") 0.25f else 0f) +
+                        it.aestheticScore * 0.25f
+                } ?: tops.first()
                 bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
             HookStyle.MONTAGE_TEASER -> {
-                // True 3-Shot Cross-Trip Teaser: pick 3 peak clips from distinct chapters (early/mid/late) for a punchy 3-cut opening!
+                // True 3-Shot Cross-Trip Netflix-Style Teaser: force 3 DISTINCT SubjectTypes (e.g. Scenery -> Food -> Protagonist!)
                 val tops = chapters.mapIndexed { idx, ch -> idx to pickFromChapter(ch, "A", false, 0.85f, null) }
-                    .sortedByDescending { prefScore(it.second) }
-                val picks = tops.take(min(3, tops.size)).sortedBy { it.first }.map { it.second }
+                    .sortedByDescending { prefScore(it.second) + it.second.aestheticScore * 0.2f }
+                val distinctSubjPicks = mutableListOf<Pair<Int, SelectClip>>()
+                val usedSubjs = mutableSetOf<SubjectType>()
+                for (pair in tops) {
+                    if (distinctSubjPicks.size >= 3) break
+                    val st = inferSubject(pair.second)
+                    if (st !in usedSubjs && st != SubjectType.NO_SUBJECT_DEFECT) {
+                        distinctSubjPicks.add(pair)
+                        usedSubjs.add(st)
+                    }
+                }
+                if (distinctSubjPicks.size < min(3, tops.size)) {
+                    for (pair in tops) {
+                        if (distinctSubjPicks.size >= min(3, tops.size)) break
+                        if (distinctSubjPicks.none { it.second.videoId == pair.second.videoId }) {
+                            distinctSubjPicks.add(pair)
+                        }
+                    }
+                }
+                val picks = distinctSubjPicks.sortedBy { it.first }.map { it.second }
                 hookClip = picks.first()
                 if (picks.size > 1) teaserClips.addAll(picks.drop(1))
                 val teaserVids = picks.map { it.videoId }.toSet()
@@ -629,11 +657,21 @@ object EditorBrain {
         val strongPeopleMode = peopleBias >= 0.72f
         val strongSceneryMode = peopleBias <= 0.28f
         if (strongPeopleMode || strongSceneryMode) {
-            val biasPool = candidates.filter { it.videoId != hookClip.videoId && !it.fastPanBlur }
+            val biasPool = candidates.filter { it.videoId != hookClip.videoId && !it.fastPanBlur && inferSubject(it) != SubjectType.NO_SUBJECT_DEFECT }
             val preferred = if (strongPeopleMode) {
-                biasPool.filter { it.hasPeople || it.colorTag == ColorTag.YELLOW || it.hasSpeech }
+                // Strict Protagonist/Companion filter: NEVER pulls distant Passerby tourists when user wants 100% People!
+                biasPool.filter {
+                    it.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
+                        it.personRole == com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING ||
+                        (it.hasPeople && it.personRole != com.travelaieditor.nativeapp.model.PersonRole.PASSERBY)
+                }
             } else {
-                biasPool.filter { !it.hasPeople && (it.shotScale == ShotScale.WIDE || it.colorTag == ColorTag.BLUE) }
+                // Strict Scenery/Architecture filter
+                biasPool.filter {
+                    val st = inferSubject(it)
+                    st == SubjectType.ARCHITECTURE_LANDMARK || st == SubjectType.NATURE_SCENERY || st == SubjectType.NATURE_WATER ||
+                        (!it.hasPeople && it.shotScale == ShotScale.WIDE)
+                }
             }.distinctBy { it.videoId }.sortedByDescending { prefScore(it) }
 
             if (preferred.isNotEmpty()) {
@@ -756,8 +794,8 @@ object EditorBrain {
             )
             val autoRamp = when {
                 !current.speedRampEnabled -> "none"
-                sel.colorTag == ColorTag.RED && (finalOut - inPt) >= 2.2f -> "hero_slowmo"
-                transIn.contains("whip") || transIn.contains("zoom") -> "whip_in_out"
+                (sel.hasActionPose || sel.audioSceneTag == "laughter" || sel.colorTag == ColorTag.RED) && (finalOut - inPt) >= 2.0f -> "hero_slowmo"
+                inferSubject(sel) == SubjectType.TRANSPORT_RIDE || transIn.contains("whip") || transIn.contains("zoom") -> "whip_in_out"
                 else -> "none"
             }
             // Smart Per-Clip Environmental Audio Mixing + Broadcast -14 LUFS Loudness Normalization!
@@ -1038,12 +1076,16 @@ object EditorBrain {
             val lightChanged = sel.lightingMood != prevSel.lightingMood
             val tempJump = abs(sel.colorTemp - prevSel.colorTemp)
             val energyJump = curEnergy - prevEnergy
+            val nearStutter = (music?.pauseStutterPoints ?: emptyList()).any { abs((it - musicOffset) - totalTime) <= 0.65f }
             val trans = when (current.transitionStrategy) {
                 TransitionStrategy.HARD_CUT_FOCUS -> "hard_cut"
                 TransitionStrategy.CINEMATIC_DISSOLVE -> calmTrans[(idx + varSeed) % calmTrans.size]
                 TransitionStrategy.ENERGY_PEAKS -> when {
                     isFinal -> "cross_dissolve"
-                    energyJump >= 0.12f || (hitDrum && idx % 2 == 0) -> peakTrans[(idx + varSeed) % peakTrans.size]
+                    nearStutter -> "hard_cut" // Crisp impact cut on sudden musical pause/stutter!
+                    energyJump >= 0.14f -> if (idx % 2 == 0) "blend_zoom_in" else "blend_whip_left" // Quiet -> Loud explosion!
+                    energyJump <= -0.14f -> "blend_dream_blur" // Loud -> Quiet gentle exhale!
+                    hitDrum && idx % 2 == 0 -> peakTrans[(idx + varSeed) % peakTrans.size]
                     lightChanged && (sel.lightingMood == LightingMood.NIGHT || sel.lightingMood == LightingMood.INDOOR_WARM) -> "blend_light_leak"
                     tempJump >= 0.14f -> "dip_warm"
                     chapterChanged -> calmTrans[(idx + varSeed) % calmTrans.size]

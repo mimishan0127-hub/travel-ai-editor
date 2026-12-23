@@ -1164,11 +1164,11 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                 }
             }
 
-            // Unified Export Bar: Resolution + Quality/Bitrate Drawer + Export CTA + Auto Cover Picker
+            // Unified Export Bar: Resolution + Quality/Bitrate Drawer + Export CTA
             val estMbps = VideoExporter.estimateBitrateMbps(export4K, doc.exportBitrateQuality, doc.exportFps)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StudioPill(
@@ -1184,16 +1184,11 @@ private fun WorkbenchScreen(state: StudioUiState, vm: StudioViewModel) {
                     accentColor = BlueAccent
                 )
                 StudioGradientButton(
-                    text = if (state.isExporting) "⏳ 算圖中..." else "🎬 獨立匯出",
+                    text = if (state.isExporting) "⏳ 硬體算圖中..." else "🎬 獨立匯出成片",
                     onClick = { vm.startHardwareExport(export4K) },
                     enabled = doc.clips.isNotEmpty() && !state.isExporting,
                     modifier = Modifier.weight(1f),
                     isTeal = true
-                )
-                StudioPill(
-                    label = "🖼️ 封面",
-                    selected = false,
-                    onClick = { vm.generateCovers() }
                 )
             }
 

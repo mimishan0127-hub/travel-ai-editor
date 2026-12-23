@@ -998,21 +998,6 @@ export default function App() {
                     </button>
                   </div>
                   <button
-                    className="secondary"
-                    disabled={!timeline}
-                    onClick={async () => {
-                      try {
-                        const res = await apiFetch(`/api/projects/${activeProjectId}/cover/generate`, { method: 'POST' });
-                        setCoverStamp(Date.now());
-                        notify(`已自動挑選最佳封面（來源：${res.source_clip}）`);
-                      } catch (e: any) {
-                        notify(e.message);
-                      }
-                    }}
-                  >
-                    🖼️ 挑封面
-                  </button>
-                  <button
                     className={`pill ${exportDualAspect ? 'active' : ''}`}
                     style={{ fontSize: 12 }}
                     onClick={() => setExportDualAspect((v) => !v)}

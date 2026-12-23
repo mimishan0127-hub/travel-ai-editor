@@ -52,9 +52,10 @@ object VideoExporter {
 
     fun estimateBitrateMbps(is4K: Boolean, quality: Int, fps: Int): Int {
         val q = ((quality.coerceIn(30, 100) - 30) / 70f)
-        val base = if (is4K) (18f + q * 47f) else (6f + q * 18f)
-        val fpsMul = if (fps >= 60) 1.35f else 1.0f
-        return (base * fpsMul).toInt().coerceAtLeast(5)
+        val base = if (is4K) (16f + q * 28f) else (6f + q * 14f)
+        val fpsMul = if (fps >= 60) 1.20f else 1.0f
+        val cap = if (is4K) 48 else 24
+        return (base * fpsMul).toInt().coerceIn(5, cap)
     }
 
     fun exportToGallery(
@@ -62,6 +63,7 @@ object VideoExporter {
         doc: TimelineDoc,
         is4K: Boolean,
         cleanNoText: Boolean = false,
+        safeMode: Boolean = false,
         onProgress: (Float, String) -> Unit,
         onSuccess: (Uri, String) -> Unit,
         onError: (String) -> Unit
@@ -125,16 +127,28 @@ object VideoExporter {
                 .build()
 
             val perClipVideoEffects = mutableListOf<Effect>()
-            val effectiveRamp = if (clip.speedRamp != "none") clip.speedRamp
+            val perClipAudio = mutableListOf<AudioProcessor>()
+
+            // Synchronized Video + Audio Speed / Speed Ramp (prevents MediaMuxer timestamp divergence!)
+            val effectiveRamp = if (safeMode) "none"
+                else if (clip.speedRamp != "none") clip.speedRamp
                 else if (doc.speedRampEnabled && (clip.transitionIn.contains("whip") || clip.transitionIn.contains("zoom"))) "whip_in_out"
                 else "none"
 
-            if (effectiveRamp != "none" && clip.rawDurationSec >= 1.6f) {
-                perClipVideoEffects.add(
-                    SpeedChangeEffect(buildSpeedRampProvider(effectiveRamp, clip.rawDurationSec, clip.speed))
+            if (!safeMode && effectiveRamp != "none" && clip.rawDurationSec >= 1.8f) {
+                val pair = Effects.createExperimentalSpeedChangingEffect(
+                    buildSpeedRampProvider(effectiveRamp, clip.rawDurationSec, clip.speed)
                 )
-            } else if (kotlin.math.abs(clip.speed - 1.0f) > 0.02f) {
-                perClipVideoEffects.add(SpeedChangeEffect(clip.speed))
+                perClipAudio.add(pair.first)
+                perClipVideoEffects.add(pair.second)
+            } else if (!safeMode && kotlin.math.abs(clip.speed - 1.0f) > 0.02f) {
+                val constProvider = object : SpeedProvider {
+                    override fun getSpeed(timeUs: Long): Float = clip.speed.coerceIn(0.5f, 2.0f)
+                    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                }
+                val pair = Effects.createExperimentalSpeedChangingEffect(constProvider)
+                perClipAudio.add(pair.first)
+                perClipVideoEffects.add(pair.second)
             }
             perClipVideoEffects.addAll(videoEffects)
 
@@ -199,16 +213,11 @@ object VideoExporter {
                 }
             }
 
-            val perClipAudio = mutableListOf<AudioProcessor>()
-            if (kotlin.math.abs(clip.speed - 1.0f) > 0.02f) {
-                perClipAudio.add(SonicAudioProcessor().apply { setSpeed(clip.speed) })
-            }
             if (clip.keepOriginalAudio) {
                 val voiceBoost = if (clip.hasSpeech) 1.35f else 1.0f
                 val duckFactor = if (hasMusic && doc.musicPlan.duckingEnabled && !clip.hasSpeech) 0.55f else 1.0f
-                // J-Cut / L-Cut smooth asymmetric cinema audio bridge when enabled
-                val audioFadeIn = if (doc.jCutEnabled) 0.38f else 0.10f
-                val audioFadeOut = if (doc.jCutEnabled) 0.48f else 0.10f
+                val audioFadeIn = if (doc.jCutEnabled) 0.35f else 0.10f
+                val audioFadeOut = if (doc.jCutEnabled) 0.42f else 0.10f
                 perClipAudio.add(
                     EnvelopeAudioProcessor(
                         gain = (clip.originalAudioGain * duckFactor * voiceBoost).coerceIn(0.05f, 1.35f),
@@ -259,7 +268,10 @@ object VideoExporter {
             }
         }
 
-        val composition = Composition.Builder(sequences).build()
+        val composition = Composition.Builder(sequences)
+            .setTransmuxAudio(false)
+            .setTransmuxVideo(false)
+            .build()
         val tempFile = File(context.cacheDir, "travel_ai_export_${System.currentTimeMillis()}.mp4")
         if (tempFile.exists()) tempFile.delete()
 
@@ -267,7 +279,7 @@ object VideoExporter {
         val progressHolder = ProgressHolder()
         var finished = false
 
-        val targetMbps = estimateBitrateMbps(is4K, doc.exportBitrateQuality, doc.exportFps)
+        val targetMbps = if (safeMode) (if (is4K) 24 else 12) else estimateBitrateMbps(is4K, doc.exportBitrateQuality, doc.exportFps)
         val encoderFactory = DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(
                 VideoEncoderSettings.Builder()
@@ -306,7 +318,27 @@ object VideoExporter {
                 ) {
                     finished = true
                     tempFile.delete()
-                    onError("硬體算圖失敗：${exportException.message ?: exportException.errorCodeName}")
+                    // Automatic 1-shot Safe Compatibility Retry if Muxer/Encoder fails!
+                    if (!safeMode) {
+                        onProgress(0.05f, "正在切換高相容硬體模式自動重試...")
+                        mainHandler.post {
+                            exportToGallery(
+                                context = context,
+                                doc = doc,
+                                is4K = is4K,
+                                cleanNoText = cleanNoText,
+                                safeMode = true,
+                                onProgress = onProgress,
+                                onSuccess = onSuccess,
+                                onError = onError
+                            )
+                        }
+                        return
+                    }
+                    val detail = listOfNotNull(exportException.message, exportException.cause?.message)
+                        .distinct()
+                        .joinToString(" / ")
+                    onError("硬體算圖失敗：$detail")
                 }
             })
             .build()

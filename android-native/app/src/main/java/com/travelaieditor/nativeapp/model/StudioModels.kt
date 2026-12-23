@@ -63,6 +63,9 @@ data class VideoItem(
     val durationSec: Float,
     val width: Int,
     val height: Int,
+    val capturedAtMs: Long = 0L,
+    val gpsLat: Double? = null,
+    val gpsLng: Double? = null,
     val dayIndex: Int = 1,
     val qualityScore: Float = 0.7f,
     val thumbnail: Bitmap? = null
@@ -100,6 +103,9 @@ data class SelectClip(
     val sourceDurationSec: Float,
     val inSec: Float,
     val outSec: Float,
+    val capturedAtMs: Long = 0L,
+    val gpsLat: Double? = null,
+    val gpsLng: Double? = null,
     val colorTag: ColorTag,
     val rollType: String, // "A" or "B"
     val qualityScore: Float,
@@ -127,6 +133,7 @@ data class TimelineClip(
     val sourceDurationSec: Float,
     val inSec: Float,
     val outSec: Float,
+    val capturedAtMs: Long = 0L,
     val speed: Float = 1.0f,
     val speedRamp: String = "none", // none | whip_in_out | hero_slowmo
     val colorTag: ColorTag = ColorTag.BLUE,

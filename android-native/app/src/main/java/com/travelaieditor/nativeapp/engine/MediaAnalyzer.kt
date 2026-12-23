@@ -8,6 +8,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.travelaieditor.nativeapp.model.ColorTag
 import com.travelaieditor.nativeapp.model.LightingMood
@@ -18,9 +19,15 @@ import com.travelaieditor.nativeapp.model.VideoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -48,6 +55,9 @@ object MediaAnalyzer {
         var width = 1920
         var height = 1080
         var bestThumb: Bitmap? = null
+        var capturedAtMs = 0L
+        var gpsLat: Double? = null
+        var gpsLng: Double? = null
         val scoredSlices = mutableListOf<SelectClip>()
 
         try {
@@ -62,6 +72,21 @@ object MediaAnalyzer {
             } else {
                 width = rawW
                 height = rawH
+            }
+
+            // 1. Extract real capture timestamp (MP4 Date -> Filename YYYYMMDD_HHMMSS -> MediaStore DATE_TAKEN/MODIFIED)
+            val metaDate = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+            capturedAtMs = parseMetadataDate(metaDate)
+                ?: parseTimestampFromFilename(name)
+                ?: queryMediaStoreTimestamp(context, uri)
+                ?: 0L
+
+            // 2. Extract embedded GPS Location (+35.4981+138.7685/)
+            val locStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+            val gps = parseIso6709Location(locStr)
+            if (gps != null) {
+                gpsLat = gps.first
+                gpsLng = gps.second
             }
 
             // Sample 1 to 3 candidate slices depending on video duration
@@ -124,6 +149,9 @@ object MediaAnalyzer {
                         sourceDurationSec = durSec,
                         inSec = (inSec * 10f).toInt() / 10f,
                         outSec = (outSec * 10f).toInt() / 10f,
+                        capturedAtMs = capturedAtMs,
+                        gpsLat = gpsLat,
+                        gpsLng = gpsLng,
                         colorTag = tag,
                         rollType = roll,
                         qualityScore = metrics.score,
@@ -146,6 +174,9 @@ object MediaAnalyzer {
                 durationSec = durSec,
                 width = width,
                 height = height,
+                capturedAtMs = capturedAtMs,
+                gpsLat = gpsLat,
+                gpsLng = gpsLng,
                 qualityScore = maxScore.coerceIn(0.4f, 0.99f),
                 thumbnail = bestThumb
             )
@@ -156,37 +187,116 @@ object MediaAnalyzer {
     }
 
     /**
-     * Groups SelectClips from the same landmark / lighting / scene using L1 color signature distance,
-     * enabling same-scene deduplication and 1-tap "換同景點備用鏡" swap!
+     * Sorts all SelectClips chronologically (Capture Timestamp -> Filename -> InSec) and groups them
+     * into real Travel Stop / Landmark Chapters using Time Gap (<= 12 min) + GPS Distance (<= 350m)
+     * + Color Histogram similarity!
      */
     fun clusterScenes(selects: List<SelectClip>): List<SelectClip> {
         if (selects.isEmpty()) return selects
-        val centroids = mutableListOf<List<Float>>()
-        val groupIds = IntArray(selects.size)
+        val sorted = selects.sortedWith(
+            compareBy<SelectClip> { if (it.capturedAtMs > 0L) 0 else 1 }
+                .thenBy { it.capturedAtMs }
+                .thenBy { it.displayName.lowercase(Locale.US) }
+                .thenBy { it.inSec }
+        )
 
-        for (i in selects.indices) {
-            val sig = selects[i].colorSig
-            if (sig.isEmpty()) {
-                groupIds[i] = i + 1
+        var currentGroupId = 1
+        val result = mutableListOf<SelectClip>()
+        for (i in sorted.indices) {
+            val cur = sorted[i]
+            if (i == 0) {
+                result.add(cur.copy(sceneGroupId = currentGroupId))
                 continue
             }
-            var bestGroup = -1
-            var bestDist = Float.MAX_VALUE
-            for (g in centroids.indices) {
-                val dist = l1Distance(sig, centroids[g])
-                if (dist < bestDist) {
-                    bestDist = dist
-                    bestGroup = g
+            val prev = sorted[i - 1]
+            val sameVideo = cur.videoId == prev.videoId
+            val timeGapMs = if (cur.capturedAtMs > 0L && prev.capturedAtMs > 0L) {
+                abs(cur.capturedAtMs - prev.capturedAtMs)
+            } else -1L
+            val gpsDistM = if (cur.gpsLat != null && cur.gpsLng != null && prev.gpsLat != null && prev.gpsLng != null) {
+                haversineMeters(prev.gpsLat, prev.gpsLng, cur.gpsLat, cur.gpsLng)
+            } else -1.0
+
+            val sameChapter = when {
+                sameVideo -> true
+                gpsDistM >= 0.0 && gpsDistM > 350.0 -> false // Moved to a new landmark (>350m away)
+                timeGapMs >= 0L && timeGapMs > 12 * 60 * 1000L -> false // >12 min gap -> new stop/chapter
+                gpsDistM in 0.0..350.0 && (timeGapMs < 0L || timeGapMs <= 20 * 60 * 1000L) -> true
+                timeGapMs in 0L..(5 * 60 * 1000L) -> true
+                cur.colorSig.isNotEmpty() && prev.colorSig.isNotEmpty() -> l1Distance(cur.colorSig, prev.colorSig) <= 0.30f
+                else -> false
+            }
+
+            if (!sameChapter) currentGroupId++
+            result.add(cur.copy(sceneGroupId = currentGroupId))
+        }
+        return result
+    }
+
+    private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371000.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2) * sin(dLon / 2)
+        return 2 * r * atan2(sqrt(a), sqrt(max(0.0, 1.0 - a)))
+    }
+
+    private fun parseIso6709Location(raw: String?): Pair<Double, Double>? {
+        if (raw.isNullOrBlank()) return null
+        val m = Regex("([+-]\\d+\\.\\d+)([+-]\\d+\\.\\d+)").find(raw) ?: return null
+        val lat = m.groupValues[1].toDoubleOrNull() ?: return null
+        val lng = m.groupValues[2].toDoubleOrNull() ?: return null
+        if (lat == 0.0 && lng == 0.0) return null
+        return lat to lng
+    }
+
+    private fun parseMetadataDate(raw: String?): Long? {
+        if (raw.isNullOrBlank()) return null
+        val clean = raw.trim()
+        val formats = listOf(
+            "yyyyMMdd'T'HHmmss.SSS'Z'",
+            "yyyyMMdd'T'HHmmss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd HH:mm:ss"
+        )
+        for (fmt in formats) {
+            try {
+                val sdf = SimpleDateFormat(fmt, Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                val dt = sdf.parse(clean)
+                if (dt != null && dt.time > 946684800000L) return dt.time
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun parseTimestampFromFilename(name: String): Long? {
+        // Matches DJI_20260201102744, dji_mimo_20250122_095410, VID_20250122_143012, PXL_20250122_081234, etc.
+        val m = Regex("(20\\d{2})(\\d{2})(\\d{2})[_-]?(\\d{2})(\\d{2})(\\d{2})").find(name) ?: return null
+        val stamp = "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}${m.groupValues[4]}${m.groupValues[5]}${m.groupValues[6]}"
+        return try {
+            val sdf = SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
+            sdf.parse(stamp)?.time
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryMediaStoreTimestamp(context: Context, uri: Uri): Long? {
+        return try {
+            val cols = arrayOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED)
+            context.contentResolver.query(uri, cols, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val taken = if (!c.isNull(0)) c.getLong(0) else 0L
+                    if (taken > 946684800000L) return taken
+                    val mod = if (!c.isNull(1)) c.getLong(1) * 1000L else 0L
+                    if (mod > 946684800000L) return mod
                 }
             }
-            if (bestGroup >= 0 && bestDist <= 0.34f) {
-                groupIds[i] = bestGroup + 1
-            } else {
-                centroids.add(sig)
-                groupIds[i] = centroids.size
-            }
+            null
+        } catch (_: Exception) {
+            null
         }
-        return selects.mapIndexed { idx, s -> s.copy(sceneGroupId = groupIds[idx]) }
     }
 
     private fun l1Distance(a: List<Float>, b: List<Float>): Float {

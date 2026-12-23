@@ -132,6 +132,7 @@ object DraftStore {
                     put("sourceDurationSec", s.sourceDurationSec.toDouble())
                     put("inSec", s.inSec.toDouble())
                     put("outSec", s.outSec.toDouble())
+                    put("capturedAtMs", s.capturedAtMs)
                     put("colorTag", s.colorTag.name)
                     put("rollType", s.rollType)
                     put("qualityScore", s.qualityScore.toDouble())
@@ -215,6 +216,7 @@ object DraftStore {
                         put("sourceDurationSec", c.sourceDurationSec.toDouble())
                         put("inSec", c.inSec.toDouble())
                         put("outSec", c.outSec.toDouble())
+                        put("capturedAtMs", c.capturedAtMs)
                         put("speed", c.speed.toDouble())
                         put("speedRamp", c.speedRamp)
                         put("colorTag", c.colorTag.name)
@@ -336,6 +338,7 @@ object DraftStore {
                         sourceDurationSec = o.optDouble("sourceDurationSec", 5.0).toFloat(),
                         inSec = inS,
                         outSec = outS,
+                        capturedAtMs = o.optLong("capturedAtMs", 0L),
                         colorTag = runCatching { ColorTag.valueOf(o.getString("colorTag")) }.getOrDefault(ColorTag.BLUE),
                         rollType = o.optString("rollType", "B"),
                         qualityScore = o.optDouble("qualityScore", 0.7).toFloat(),
@@ -403,6 +406,7 @@ object DraftStore {
                         sourceDurationSec = o.optDouble("sourceDurationSec", 5.0).toFloat(),
                         inSec = inS,
                         outSec = outS,
+                        capturedAtMs = o.optLong("capturedAtMs", 0L),
                         speed = o.optDouble("speed", 1.0).toFloat(),
                         speedRamp = o.optString("speedRamp", "none"),
                         colorTag = runCatching { ColorTag.valueOf(o.optString("colorTag", "BLUE")) }.getOrDefault(ColorTag.BLUE),

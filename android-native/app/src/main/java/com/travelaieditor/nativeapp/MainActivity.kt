@@ -705,10 +705,10 @@ private fun DirectorTimelineScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🎞️ 視覺化膠片時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("🎞️ 膠片時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (doc.directorNote.isNotBlank()) {
-                        StudioPill(label = if (showAiNotes) "收起筆記" else "✨ AI 筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
+                        StudioPill(label = if (showAiNotes) "收起" else "✨ 筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
                     }
                     StudioPill(label = "＋ 補鏡頭", selected = true, onClick = { addClipOpen = true }, accentColor = BlueAccent)
                 }

@@ -239,6 +239,7 @@ data class TimelineDoc(
     val emotion: CoreEmotion = CoreEmotion.WARM_HEALING,
     val aspectRatio: AspectRatioMode = AspectRatioMode.PORTRAIT_9_16,
     val targetDurationSec: Int = 45,
+    val dayFilter: Int = 0, // 0 = 全部旅遊素材, 1..N = 只剪指定第 N 天
     val hookStyle: HookStyle = HookStyle.CHRONOLOGICAL,
     val pacingDensity: PacingDensity = PacingDensity.BALANCED,
     val transitionStrategy: TransitionStrategy = TransitionStrategy.ENERGY_PEAKS,

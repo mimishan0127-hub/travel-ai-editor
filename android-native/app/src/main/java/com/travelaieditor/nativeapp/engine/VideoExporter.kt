@@ -17,6 +17,7 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.SpeedChangeEffect
@@ -78,6 +79,10 @@ object VideoExporter {
         val lutPreset = StudioCatalogs.lutById(doc.lutId)
 
         val videoEffects = mutableListOf<Effect>()
+        // 0. Enforce 30fps Cinema Frame Rate when requested (prevents 60fps source bloat when 30fps selected)
+        if (!safeMode && doc.exportFps == 30) {
+            videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(30f))
+        }
         // 1. Center-fill crop to exact 9:16 or 16:9 target resolution
         videoEffects.add(
             Presentation.createForWidthAndHeight(

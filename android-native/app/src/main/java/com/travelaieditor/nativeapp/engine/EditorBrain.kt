@@ -102,9 +102,12 @@ object EditorBrain {
         val rawUsable = selects.filter { !it.excluded || it.mustInclude }
         if (rawUsable.isEmpty()) return current
 
-        // Stage 1: Chronological Time + GPS Chapter Clustering + 45s Burst Deduplication
-        val clustered = MediaAnalyzer.clusterScenes(rawUsable)
-        val deduped = dedupSceneBursts(clustered)
+        // Stage 1: Chronological Time + GPS + Multi-Day Chapter Clustering + Daily Filter + 45s Burst Deduplication
+        val allClustered = MediaAnalyzer.clusterScenes(rawUsable)
+        val dayScoped = if (current.dayFilter > 0) {
+            allClustered.filter { it.dayIndex == current.dayFilter }.ifEmpty { allClustered }
+        } else allClustered
+        val deduped = dedupSceneBursts(dayScoped)
 
         val targetSec = current.targetDurationSec.coerceIn(10, 300).toFloat()
         val flexBudget = targetSec * 1.06f // +6% flexible budget so ending payoff is NEVER cut short!
@@ -464,8 +467,8 @@ object EditorBrain {
         val finalTotalTime = picked.sumOf { it.playDurationSec.toDouble() }.toFloat()
 
         val uniqueChapters = picked.map { it.sceneGroupId }.filter { it > 0 }.distinct().size
-        val uniqueDays = clustered.map { it.dayIndex }.distinct().size
-        val dayStr = if (uniqueDays > 1) "${uniqueDays} 天行程 · " else ""
+        val uniqueDays = dayScoped.map { it.dayIndex }.distinct().size
+        val dayStr = if (current.dayFilter > 0) "只剪 Day ${current.dayFilter} · " else if (uniqueDays > 1) "${uniqueDays} 天行程 · " else ""
         val note = "完整電腦版 10 大演算法大腦：${theme.label}｜$dayStr${uniqueChapters} 景點章節全程均勻順敘 + 45秒連拍去重 + 空地雜景過濾 + 運鏡/Eye-Trace連貫 + 動作定格保護 + 自動踩拍（${picked.size} 鏡 / ${"%.1f".format(finalTotalTime)}s）"
         return current.copy(
             lutId = current.lutId.ifBlank { current.emotion.defaultLutId },

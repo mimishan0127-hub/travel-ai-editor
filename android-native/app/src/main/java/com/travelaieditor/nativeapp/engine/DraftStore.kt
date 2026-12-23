@@ -172,6 +172,7 @@ object DraftStore {
                 put("emotion", timeline.emotion.name)
                 put("aspectRatio", timeline.aspectRatio.name)
                 put("targetDurationSec", timeline.targetDurationSec)
+                put("dayFilter", timeline.dayFilter)
                 put("hookStyle", timeline.hookStyle.name)
                 put("pacingDensity", timeline.pacingDensity.name)
                 put("transitionStrategy", timeline.transitionStrategy.name)
@@ -479,6 +480,7 @@ object DraftStore {
                 emotion = runCatching { CoreEmotion.valueOf(tlObj.optString("emotion", "WARM_HEALING")) }.getOrDefault(CoreEmotion.WARM_HEALING),
                 aspectRatio = runCatching { AspectRatioMode.valueOf(tlObj.optString("aspectRatio", "PORTRAIT_9_16")) }.getOrDefault(AspectRatioMode.PORTRAIT_9_16),
                 targetDurationSec = tlObj.optInt("targetDurationSec", 45),
+                dayFilter = tlObj.optInt("dayFilter", 0),
                 hookStyle = runCatching { HookStyle.valueOf(tlObj.optString("hookStyle", "CHRONOLOGICAL")) }.getOrDefault(HookStyle.CHRONOLOGICAL),
                 pacingDensity = runCatching { PacingDensity.valueOf(tlObj.optString("pacingDensity", "BALANCED")) }.getOrDefault(PacingDensity.BALANCED),
                 transitionStrategy = runCatching { TransitionStrategy.valueOf(tlObj.optString("transitionStrategy", "ENERGY_PEAKS")) }.getOrDefault(TransitionStrategy.ENERGY_PEAKS),

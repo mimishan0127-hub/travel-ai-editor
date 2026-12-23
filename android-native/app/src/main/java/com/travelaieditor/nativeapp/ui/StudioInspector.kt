@@ -202,13 +202,40 @@ private fun AiDirectorSection(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(15, 30, 45, 60, 90, 120, 180).forEach { sec ->
+                    listOf(15, 30, 45, 60, 90, 120, 180, 240, 300).forEach { sec ->
                         val lbl = if (sec >= 60 && sec % 60 == 0) "${sec / 60}分" else "${sec}s"
                         StudioPill(
                             label = lbl,
                             selected = doc.targetDurationSec == sec,
                             onClick = { vm.updateTimeline { it.copy(targetDurationSec = sec) } }
                         )
+                    }
+                }
+
+                // Daily Incremental Editing Selector (PC parity: 全部旅遊素材 / 只剪 Day 1 / Day 2...)
+                val availableDays = remember(state.selects) {
+                    state.selects.map { it.dayIndex }.distinct().sorted()
+                }
+                if (availableDays.size > 1) {
+                    Text("每日增量剪輯（多日旅遊分天出片）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StudioPill(
+                            label = "全部素材",
+                            selected = doc.dayFilter == 0,
+                            onClick = { vm.updateTimeline { it.copy(dayFilter = 0) } },
+                            accentColor = TealAccent
+                        )
+                        availableDays.forEach { d ->
+                            StudioPill(
+                                label = "只剪 Day $d",
+                                selected = doc.dayFilter == d,
+                                onClick = { vm.updateTimeline { it.copy(dayFilter = d) } },
+                                accentColor = BlueAccent
+                            )
+                        }
                     }
                 }
 
@@ -866,13 +893,13 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
 
         Text("字體大小：${selectedOv.fontSizePct.toInt()}%", fontSize = 11.sp, color = MutedText)
         Slider(
-            value = selectedOv.fontSizePct,
+            value = selectedOv.fontSizePct.coerceIn(50f, 220f),
             onValueChange = { sz ->
                 vm.updateTimeline { cur ->
                     cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(fontSizePct = sz) else it })
                 }
             },
-            valueRange = 60f..170f,
+            valueRange = 50f..220f,
             colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
         )
     }

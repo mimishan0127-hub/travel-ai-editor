@@ -51,11 +51,11 @@ object MediaAnalyzer {
     suspend fun analyzeVideo(context: Context, uri: Uri): Pair<VideoItem, List<SelectClip>> = withContext(Dispatchers.IO) {
         val name = queryDisplayName(context, uri, "clip_${System.currentTimeMillis() % 10000}.mp4")
         val mmr = MediaMetadataRetriever()
-        var durSec = 5f
-        var width = 1920
-        var height = 1080
+        val durSec: Float
+        val width: Int
+        val height: Int
         var bestThumb: Bitmap? = null
-        var capturedAtMs = 0L
+        val capturedAtMs: Long
         var gpsLat: Double? = null
         var gpsLng: Double? = null
         val scoredSlices = mutableListOf<SelectClip>()
@@ -732,7 +732,7 @@ object MediaAnalyzer {
     suspend fun analyzeMusic(context: Context, uri: Uri): MusicItem = withContext(Dispatchers.IO) {
         val name = queryDisplayName(context, uri, "music.mp3")
         val mmr = MediaMetadataRetriever()
-        var durSec = 120f
+        val durSec: Float
         try {
             mmr.setDataSource(context, uri)
             durSec = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 120000L) / 1000f

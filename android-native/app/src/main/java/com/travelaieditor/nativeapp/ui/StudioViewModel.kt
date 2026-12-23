@@ -146,17 +146,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             TextOverlayLayer(role = "subtitle", text = res.subtitleLine, fontId = "montserrat", fontSizePct = 88f, colorHex = 0xFFF5D08A, posXPct = 50f, posYPct = 23f, bold = false),
             TextOverlayLayer(role = "tag", text = res.locationTag, fontId = "jf_openhuninn", fontSizePct = 90f, colorHex = 0xFFFFFFFF, bgStyle = "pill_dark", posXPct = 50f, posYPct = 29f, bold = false)
         )
-        _state.update { cur ->
-            cur.copy(
-                generatedIgCaption = res.igCaption,
-                selectedOverlayId = aiOverlays.first().id,
-                timeline = cur.timeline.copy(
-                    openingTitle = res.openingTitle,
-                    overlays = aiOverlays
-                )
-            )
+        updateTimeline { cur ->
+            cur.copy(openingTitle = res.openingTitle, overlays = aiOverlays)
         }
-        autoSaveDraft()
+        _state.update { cur ->
+            cur.copy(generatedIgCaption = res.igCaption, selectedOverlayId = aiOverlays.first().id)
+        }
         notify("✨ 本機靈感引擎已完成片頭、三行字卡與 IG 文案！（再點一次可換一組）")
     }
 
@@ -245,6 +240,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 timeline = st.timeline.copy(clips = st.timeline.clips.filterNot { it.videoId == videoId })
             )
         }
+        autoSaveDraft()
+        notify("🗑️ 已移除影片素材")
+    }
+
+    fun removeMusic(musicId: String) {
+        _state.update { st ->
+            val nextList = st.musicList.filterNot { it.id == musicId }
+            val nextPlan = if (st.timeline.musicPlan.musicItem?.id == musicId) {
+                st.timeline.musicPlan.copy(musicItem = nextList.firstOrNull(), startOffsetSec = 0f)
+            } else st.timeline.musicPlan
+            st.copy(
+                musicList = nextList,
+                timeline = st.timeline.copy(musicPlan = nextPlan)
+            )
+        }
+        autoSaveDraft()
+        notify("🗑️ 已移除配樂音檔")
+    }
+
+    fun reanalyzeAllVideos() {
+        val currentVideos = _state.value.videos
+        if (currentVideos.isEmpty()) {
+            notify("尚無影片素材可重新分析")
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val newVideos = mutableListOf<VideoItem>()
+            val newSelects = mutableListOf<SelectClip>()
+            currentVideos.forEachIndexed { idx, v ->
+                _state.update { it.copy(analyzingMsg = "正在用最新大腦重跑分析第 ${idx + 1}/${currentVideos.size} 支：${v.displayName}") }
+                try {
+                    val (updatedV, slices) = MediaAnalyzer.analyzeVideo(ctx, v.uri)
+                    newVideos.add(updatedV)
+                    newSelects.addAll(slices)
+                } catch (_: Exception) {
+                    newVideos.add(v)
+                }
+            }
+            val clustered = MediaAnalyzer.clusterScenes(newSelects)
+            _state.update { st ->
+                st.copy(
+                    videos = newVideos,
+                    selects = clustered,
+                    analyzingMsg = ""
+                )
+            }
+            autoSaveDraft()
+            notify("✨ 重新深度分析完成！共更新 ${clustered.size} 段四色精選與多日/時間章節")
+        }
     }
 
     fun toggleSelectMustInclude(selectId: String) {
@@ -261,6 +306,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 aestheticSummary = AestheticMemory.getSummary(ctx)
             )
         }
+        autoSaveDraft()
     }
 
     fun toggleSelectExcluded(selectId: String) {
@@ -277,6 +323,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 aestheticSummary = AestheticMemory.getSummary(ctx)
             )
         }
+        autoSaveDraft()
     }
 
     fun updateTimeline(transform: (TimelineDoc) -> TimelineDoc) {
@@ -405,12 +452,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             thumbnail = alt.thumbnail,
             locked = true
         )
-        _state.update { s ->
-            s.copy(
-                timeline = s.timeline.copy(
-                    clips = s.timeline.clips.mapIndexed { i, c -> if (i == clipIdx) swapped else c }
-                )
-            )
+        updateTimeline { doc ->
+            doc.copy(clips = doc.clips.mapIndexed { i, c -> if (i == clipIdx) swapped else c })
         }
         notify("🔄 已切換同景點備用鏡：${alt.displayName}")
     }
@@ -479,15 +522,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     TextOverlayLayer(role = "subtitle", text = res.subtitleLine, fontId = "montserrat", fontSizePct = 88f, colorHex = 0xFFF5D08A, posXPct = 50f, posYPct = 23f, bold = false),
                     TextOverlayLayer(role = "tag", text = res.locationTag, fontId = "jf_openhuninn", fontSizePct = 90f, colorHex = 0xFFFFFFFF, bgStyle = "pill_dark", posXPct = 50f, posYPct = 29f, bold = false)
                 )
+                updateTimeline { cur ->
+                    cur.copy(openingTitle = res.openingTitle, overlays = aiOverlays)
+                }
                 _state.update { cur ->
                     cur.copy(
                         isCloudThinking = false,
                         generatedIgCaption = res.igCaption,
-                        selectedOverlayId = aiOverlays.first().id,
-                        timeline = cur.timeline.copy(
-                            openingTitle = res.openingTitle,
-                            overlays = aiOverlays
-                        )
+                        selectedOverlayId = aiOverlays.first().id
                     )
                 }
                 notify("✨ Gemini 雲端導演已看圖寫好片頭、三行字卡與 IG 文案！")
@@ -500,7 +542,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun snapToMusicBeats() {
         val (updated, count) = EditorBrain.snapTimelineToBeats(_state.value.timeline)
-        _state.update { it.copy(timeline = updated) }
+        updateTimeline { updated }
         val bpm = updated.musicPlan.musicItem?.bpm?.toInt() ?: 115
         notify("🧲 已將 $count 顆鏡頭切點對齊配樂重拍（$bpm BPM）")
     }
@@ -514,18 +556,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             sourceDurationSec = sel.sourceDurationSec,
             inSec = sel.inSec,
             outSec = sel.outSec,
+            capturedAtMs = sel.capturedAtMs,
             colorTag = sel.colorTag,
             rollType = sel.rollType,
+            shotScale = sel.shotScale,
+            lightingMood = sel.lightingMood,
+            hasPeople = sel.hasPeople,
+            hasSpeech = sel.hasSpeech,
+            sceneGroupId = sel.sceneGroupId,
+            motionScore = sel.motionScore,
+            endsWithSettle = sel.endsWithSettle,
             locked = true,
             thumbnail = sel.thumbnail
         )
-        _state.update { st ->
-            val nextClips = st.timeline.clips + newClip
-            st.copy(
-                timeline = st.timeline.copy(clips = nextClips),
-                selectedClipIdx = nextClips.lastIndex
-            )
-        }
+        updateTimeline { doc -> doc.copy(clips = doc.clips + newClip) }
+        _state.update { st -> st.copy(selectedClipIdx = (st.timeline.clips.size - 1).coerceAtLeast(0)) }
         notify("已補入鏡頭 #${_state.value.timeline.clips.size}")
     }
 
@@ -545,12 +590,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 TextOverlayLayer(role = "body", text = "$name\n把喜歡的日子，慢慢拍成電影", fontId = "jason_handwriting", fontSizePct = 105f, colorHex = 0xFFFFFFFF, posXPct = 50f, posYPct = 22f, bold = false)
             )
         }
-        _state.update { st ->
-            st.copy(
-                timeline = st.timeline.copy(overlays = created),
-                selectedOverlayId = created.first().id
-            )
-        }
+        updateTimeline { doc -> doc.copy(overlays = created) }
+        _state.update { st -> st.copy(selectedOverlayId = created.first().id) }
         notify("已套用字卡範本（可直接在畫面上用手指拖曳位置）")
     }
 
@@ -571,12 +612,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             posYPct = (18f + cur.size * 8f).coerceAtMost(78f),
             bold = nextRole == "title"
         )
-        _state.update { st ->
-            st.copy(
-                timeline = st.timeline.copy(overlays = cur + newOv),
-                selectedOverlayId = newOv.id
-            )
-        }
+        updateTimeline { doc -> doc.copy(overlays = doc.overlays + newOv) }
+        _state.update { st -> st.copy(selectedOverlayId = newOv.id) }
     }
 
     @OptIn(UnstableApi::class)

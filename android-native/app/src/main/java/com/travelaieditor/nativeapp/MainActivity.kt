@@ -74,6 +74,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.travelaieditor.nativeapp.engine.AestheticMemory
+import com.travelaieditor.nativeapp.engine.TextOverlayRenderer
 import com.travelaieditor.nativeapp.engine.VideoExporter
 import com.travelaieditor.nativeapp.model.AspectRatioMode
 import com.travelaieditor.nativeapp.model.ColorTag
@@ -292,6 +294,8 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     },
                     onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
                     onRemoveVideo = vm::removeVideo,
+                    onRemoveMusic = vm::removeMusic,
+                    onReanalyzeVideos = vm::reanalyzeAllVideos,
                     onGoDirector = {
                         if (state.timeline.clips.isEmpty() && state.selects.isNotEmpty()) {
                             vm.runAiDirector()
@@ -364,6 +368,8 @@ private fun MediaHubScreen(
     onPickVideos: () -> Unit,
     onPickMusic: () -> Unit,
     onRemoveVideo: (String) -> Unit,
+    onRemoveMusic: (String) -> Unit,
+    onReanalyzeVideos: () -> Unit,
     onGoDirector: () -> Unit,
     onRenameProject: (String) -> Unit,
     onNewDraft: () -> Unit,
@@ -387,6 +393,8 @@ private fun MediaHubScreen(
                 onPickVideos = onPickVideos,
                 onPickMusic = onPickMusic,
                 onRemoveVideo = onRemoveVideo,
+                onRemoveMusic = onRemoveMusic,
+                onReanalyzeVideos = onReanalyzeVideos,
                 onGoDirector = onGoDirector,
                 onRenameProject = onRenameProject,
                 onNewDraft = onNewDraft,
@@ -410,6 +418,8 @@ private fun ImportSubScreen(
     onPickVideos: () -> Unit,
     onPickMusic: () -> Unit,
     onRemoveVideo: (String) -> Unit,
+    onRemoveMusic: (String) -> Unit,
+    onReanalyzeVideos: () -> Unit,
     onGoDirector: () -> Unit,
     onRenameProject: (String) -> Unit,
     onNewDraft: () -> Unit,
@@ -496,21 +506,38 @@ private fun ImportSubScreen(
                     StudioBadge(text = "已偵測 BPM & 高潮", color = AmberAccent)
                 }
                 state.musicList.forEach { m ->
-                    Text(
-                        "🎵 ${m.displayName}（${m.durationSec.toInt()}s · ${m.bpm.toInt()} BPM · 高潮 ${m.dropSec.toInt()}s）",
-                        fontSize = 12.sp,
-                        color = MutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "🎵 ${m.displayName}（${m.durationSec.toInt()}s · ${m.bpm.toInt()} BPM · 高潮 ${m.dropSec.toInt()}s）",
+                            fontSize = 12.sp,
+                            color = MutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "🗑️",
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .clickable { onRemoveMusic(m.id) }
+                        )
+                    }
                 }
             }
         }
 
         if (state.videos.isNotEmpty()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("已匯入毛片（${state.videos.size} 支）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                StudioGradientButton(text = "開始 AI 導演剪輯 →", onClick = onGoDirector, isTeal = true)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("已匯入毛片（${state.videos.size} 支）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    StudioPill(label = "🔄 重跑分析", selected = false, onClick = onReanalyzeVideos, accentColor = TealAccent)
+                }
+                StudioGradientButton(text = "AI 導演剪輯 →", onClick = onGoDirector, isTeal = true)
             }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
@@ -560,14 +587,21 @@ private fun SelectsSubScreen(
     onAppendToTimeline: (SelectClip) -> Unit
 ) {
     var colorFilter by remember { mutableStateOf<ColorTag?>(null) }
+    var dayFilter by remember { mutableIntStateOf(0) }
     var highScoreOnly by remember { mutableStateOf(false) }
+    var hideExcluded by remember { mutableStateOf(false) }
     var sortByScore by remember { mutableStateOf(false) }
     var peekSelectId by remember { mutableStateOf<String?>(null) }
 
-    val filtered = remember(state.selects, colorFilter, highScoreOnly, sortByScore) {
+    val availableDays = remember(state.selects) {
+        state.selects.map { it.dayIndex }.distinct().sorted()
+    }
+    val filtered = remember(state.selects, colorFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
         state.selects
             .filter { colorFilter == null || it.colorTag == colorFilter }
+            .filter { dayFilter == 0 || it.dayIndex == dayFilter }
             .filter { !highScoreOnly || it.highlightScore >= 0.70f }
+            .filter { !hideExcluded || !it.excluded }
             .let { list -> if (sortByScore) list.sortedByDescending { it.highlightScore } else list }
     }
     val peekSelect = state.selects.firstOrNull { it.id == peekSelectId }
@@ -582,9 +616,16 @@ private fun SelectsSubScreen(
                 StudioPill(label = tag.label, selected = colorFilter == tag, onClick = { colorFilter = tag }, accentColor = Color(tag.hex))
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StudioPill(label = "⭐ 只看高分 (≥70分)", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
-            StudioPill(label = if (sortByScore) "排序：高分優先" else "排序：預設順序", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StudioPill(label = "⭐ 高分 (≥70)", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
+            StudioPill(label = if (hideExcluded) "✓ 隱藏廢片" else "隱藏廢片", selected = hideExcluded, onClick = { hideExcluded = !hideExcluded }, accentColor = DangerRed)
+            StudioPill(label = if (sortByScore) "排序：高分" else "排序：時間", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
+            if (availableDays.size > 1) {
+                StudioPill(label = "全部天數", selected = dayFilter == 0, onClick = { dayFilter = 0 })
+                availableDays.forEach { d ->
+                    StudioPill(label = "Day $d", selected = dayFilter == d, onClick = { dayFilter = d }, accentColor = BlueAccent)
+                }
+            }
         }
 
         if (filtered.isEmpty()) {
@@ -929,6 +970,7 @@ private fun ColorAndTextStudioScreen(
     vm: StudioViewModel,
     onOpenFullPreview: () -> Unit
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val doc = state.timeline
     var showSafeZone by remember { mutableStateOf(true) }
@@ -1051,9 +1093,13 @@ private fun ColorAndTextStudioScreen(
                     }
 
                     if (doc.subtitleMode != SubtitleMode.OFF && doc.openingTitle.isNotBlank()) {
+                        val titleFontFam = remember(doc.mainFontId) {
+                            FontFamily(TextOverlayRenderer.resolveTypeface(context, doc.mainFontId, true))
+                        }
                         Text(
                             text = doc.openingTitle,
                             color = Color.White,
+                            fontFamily = titleFontFam,
                             fontWeight = FontWeight.Bold,
                             fontSize = (14f * doc.subtitleScale).sp,
                             textAlign = TextAlign.Center,
@@ -1156,9 +1202,13 @@ private fun ColorAndTextStudioScreen(
                                     }
                                 }
                         ) {
+                            val ovFontFam = remember(ov.fontId, ov.bold) {
+                                FontFamily(TextOverlayRenderer.resolveTypeface(context, ov.fontId, ov.bold))
+                            }
                             Text(
                                 text = ov.text,
                                 color = Color(ov.colorHex),
+                                fontFamily = ovFontFam,
                                 fontSize = (13f * (ov.fontSizePct / 100f)).coerceIn(9f, 24f).sp,
                                 fontWeight = if (ov.bold) FontWeight.Bold else FontWeight.Normal,
                                 textAlign = TextAlign.Center
@@ -1316,18 +1366,38 @@ private fun ExportStudioScreen(
                         )
                     }
                     if (state.exportedUri != null) {
-                        StudioGradientButton(
-                            text = "▶ 立即播放成片 / 分享 IG Reels",
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(state.exportedUri, "video/mp4")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                try { context.startActivity(intent) } catch (_: Exception) {}
-                            },
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            isTeal = false
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            StudioGradientButton(
+                                text = "▶ 播放成片",
+                                onClick = {
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(state.exportedUri, "video/mp4")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    try { context.startActivity(intent) } catch (_: Exception) {}
+                                },
+                                modifier = Modifier.weight(1f),
+                                isTeal = false
+                            )
+                            StudioGradientButton(
+                                text = "📤 分享 IG / LINE",
+                                onClick = {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "video/mp4"
+                                        putExtra(Intent.EXTRA_STREAM, state.exportedUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    try {
+                                        context.startActivity(Intent.createChooser(shareIntent, "分享旅剪成片"))
+                                    } catch (_: Exception) {}
+                                },
+                                modifier = Modifier.weight(1f),
+                                isTeal = true
+                            )
+                        }
                     }
                 }
             }

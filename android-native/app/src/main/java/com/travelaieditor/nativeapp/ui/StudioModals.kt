@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,12 +24,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.travelaieditor.nativeapp.engine.AestheticMemory
+import com.travelaieditor.nativeapp.engine.TextOverlayRenderer
 import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.SubtitleMode
 import com.travelaieditor.nativeapp.model.TimelineDoc
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -490,6 +499,31 @@ fun ClipTrimBottomSheet(
                     onClick = onSwapAlternate,
                     modifier = Modifier.fillMaxWidth(),
                     isTeal = false
+                )
+            }
+
+            if (clip.keepOriginalAudio) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🔊 本鏡原音音量：${(clip.originalAudioGain * 100).toInt()}%", fontSize = 11.sp, color = MutedText)
+                    StudioPill(
+                        label = if (clip.originalAudioGain >= 0.95f) "✓ 已放大原音" else "🗣️ 放大原音",
+                        selected = clip.originalAudioGain >= 0.95f,
+                        onClick = {
+                            val nextG = if (clip.originalAudioGain >= 0.95f) 0.45f else 1.0f
+                            onUpdateClip(clip.copy(originalAudioGain = nextG, locked = true))
+                        },
+                        accentColor = AmberAccent
+                    )
+                }
+                Slider(
+                    value = clip.originalAudioGain.coerceIn(0.1f, 1.0f),
+                    onValueChange = { g -> onUpdateClip(clip.copy(originalAudioGain = g, locked = true)) },
+                    valueRange = 0.1f..1.0f,
+                    colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
                 )
             }
 
@@ -995,7 +1029,9 @@ fun FullSequencePreviewDialog(
                     .build()
             }
             setMediaItems(items)
-            volume = if (doc.muteAllOriginalAudio) 0f else 1f
+            val firstClip = doc.clips.firstOrNull()
+            setPlaybackSpeed(firstClip?.speed ?: 1.0f)
+            volume = if (doc.muteAllOriginalAudio || firstClip?.keepOriginalAudio == false) 0f else (firstClip?.originalAudioGain ?: 0.5f)
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true
             addListener(object : Player.Listener {
@@ -1068,7 +1104,7 @@ fun FullSequencePreviewDialog(
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .then(
                             if (isVert) Modifier.aspectRatio(9f / 16f)
@@ -1078,50 +1114,92 @@ fun FullSequencePreviewDialog(
                         .background(Color.Black)
                         .border(1.5.dp, BorderStrong, RoundedCornerShape(14.dp))
                 ) {
+                    var previewStageSize by remember { mutableStateOf(IntSize(1, 1)) }
+                    val overlayBoxSizes = remember { androidx.compose.runtime.mutableStateMapOf<String, IntSize>() }
                     val tProg = transAnim.value
+                    val invT = 1f - tProg
                     val isZoomTrans = activeTransId.contains("zoom")
+                    val isWhipLeft = activeTransId.contains("left")
+                    val isWhipRight = activeTransId.contains("right")
+                    val isSlideUp = activeTransId.contains("up")
+                    val isSlideDown = activeTransId.contains("down")
                     val isWhiteTrans = activeTransId.contains("white") || activeTransId.contains("flash") || activeTransId.contains("leak")
                     val zBase = activeClip?.cropZoom?.coerceIn(1f, 2f) ?: 1f
                     val animScale = zBase * if (isZoomTrans) (1.18f - 0.18f * tProg) else 1f
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                player = videoPlayer
-                                useController = false
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = animScale,
-                                scaleY = animScale,
-                                alpha = if (activeTransId == "hard_cut") 1f else (0.15f + 0.85f * tProg)
-                            )
-                    )
-                    if (isWhiteTrans && tProg < 0.95f) {
-                        Box(
+                    val transShiftX = when {
+                        isWhipLeft -> invT * previewStageSize.width * 0.28f
+                        isWhipRight -> -invT * previewStageSize.width * 0.28f
+                        else -> 0f
+                    }
+                    val transShiftY = when {
+                        isSlideUp -> invT * previewStageSize.height * 0.22f
+                        isSlideDown -> -invT * previewStageSize.height * 0.22f
+                        else -> 0f
+                    }
+                    val cropShiftX = (activeClip?.cropPanX ?: 0f) * previewStageSize.width * zBase
+                    val cropShiftY = (activeClip?.cropPanY ?: 0f) * previewStageSize.height * zBase
+
+                    Box(modifier = Modifier.fillMaxSize().onSizeChanged { previewStageSize = it }) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    player = videoPlayer
+                                    useController = false
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.White.copy(alpha = (1f - tProg) * 0.7f))
+                                .graphicsLayer(
+                                    scaleX = animScale,
+                                    scaleY = animScale,
+                                    translationX = cropShiftX + transShiftX,
+                                    translationY = cropShiftY + transShiftY,
+                                    alpha = if (activeTransId == "hard_cut") 1f else (0.15f + 0.85f * tProg)
+                                )
                         )
-                    }
+                        if (isWhiteTrans && tProg < 0.95f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.White.copy(alpha = invT * 0.7f))
+                            )
+                        }
 
-                    // Live Reels Overlays preview on top of playback
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 28.dp, start = 14.dp, end = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                        val mainFontFam = remember(doc.mainFontId) {
+                            FontFamily(TextOverlayRenderer.resolveTypeface(context, doc.mainFontId, true))
+                        }
+                        if (doc.subtitleMode != SubtitleMode.OFF && doc.openingTitle.isNotBlank()) {
+                            Text(
+                                text = doc.openingTitle,
+                                color = Color.White,
+                                fontFamily = mainFontFam,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (16f * doc.subtitleScale).sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 24.dp, start = 14.dp, end = 14.dp)
+                            )
+                        }
+
+                        // Live Reels Overlays at their EXACT dragged (posXPct, posYPct) coordinates & real .ttf fonts!
                         doc.overlays.filter { it.enabled && it.text.isNotBlank() }.forEach { ov ->
+                            val ovFontFam = remember(ov.fontId, ov.bold) {
+                                FontFamily(TextOverlayRenderer.resolveTypeface(context, ov.fontId, ov.bold))
+                            }
+                            val boxSz = overlayBoxSizes[ov.id] ?: IntSize(120, 36)
+                            val pxX = (previewStageSize.width * (ov.posXPct / 100f)).roundToInt()
+                            val pxY = (previewStageSize.height * (ov.posYPct / 100f)).roundToInt()
                             Text(
                                 text = ov.text,
                                 color = Color(ov.colorHex),
-                                fontSize = (15f * (ov.fontSizePct / 100f)).coerceIn(10f, 24f).sp,
+                                fontFamily = ovFontFam,
+                                fontSize = (15f * (ov.fontSizePct / 100f)).coerceIn(10f, 26f).sp,
                                 fontWeight = if (ov.bold) FontWeight.Bold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
+                                    .offset { IntOffset(pxX - boxSz.width / 2, pxY - boxSz.height / 2) }
+                                    .onSizeChanged { overlayBoxSizes[ov.id] = it }
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(
                                         when (ov.bgStyle) {
@@ -1133,20 +1211,20 @@ fun FullSequencePreviewDialog(
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
-                    }
 
-                    // Active clip subtitle if present
-                    val curSub = doc.clips.getOrNull(currentIdx)?.subtitleText.orEmpty()
-                    if (curSub.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 26.dp, start = 12.dp, end = 12.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xAA000000))
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(curSub, color = Color.White, fontSize = 13.sp, textAlign = TextAlign.Center)
+                        // Active clip subtitle if present (honors SubtitleMode.FULL & subtitlePosYPct!)
+                        val curSub = doc.clips.getOrNull(currentIdx)?.subtitleText.orEmpty()
+                        if (doc.subtitleMode == SubtitleMode.FULL && curSub.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = ((100f - doc.subtitlePosYPct).coerceIn(8f, 45f) * 2.2f).dp, start = 12.dp, end = 12.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xAA000000))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(curSub, color = Color.White, fontFamily = mainFontFam, fontSize = (13f * doc.subtitleScale).sp, textAlign = TextAlign.Center)
+                            }
                         }
                     }
                 }
@@ -1160,6 +1238,7 @@ fun FullSequencePreviewDialog(
                     label = "⏮ 從頭播放",
                     selected = false,
                     onClick = {
+                        currentIdx = 0
                         videoPlayer.seekTo(0, 0L)
                         musicPlayer?.seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
                         videoPlayer.playWhenReady = true

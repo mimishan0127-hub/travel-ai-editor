@@ -323,74 +323,78 @@ object EditorBrain {
             return tensionCurve[idx]
         }
 
-        // Dual-Axis Director Bias + Theme + CoreEmotion + PacingDensity + BeatCutMode affinities!
+        // Dual-Axis Director Bias (STRONG real impact!) + gentle 20% Theme/Emotion/Pro-Editor accent!
         val peopleBias = current.peopleFocusBias.coerceIn(0f, 1f)
         fun prefScore(s: SelectClip): Float {
             var v = s.highlightScore
             v += context?.let { AestheticMemory.getTagBoost(it, s.colorTag) } ?: 0f
-            // People vs Scenery Balance
-            val pDelta = (peopleBias - 0.5f) * 2f // -1..+1
-            if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += pDelta * 0.24f
-            if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v -= pDelta * 0.20f
 
-            // Theme-specific visual affinity (so switching Theme genuinely changes clip selection!)
+            // STRONG People vs Scenery Balance (-1 = 0% pure scenery, +1 = 100% pure people)
+            val pDelta = (peopleBias - 0.5f) * 2f
+            if (s.hasPeople || s.colorTag == ColorTag.YELLOW || s.hasSpeech) {
+                v += pDelta * 0.78f
+            } else {
+                v -= pDelta * 0.35f
+            }
+            if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) {
+                v -= pDelta * 0.42f
+            }
+
+            // Gentle 20% Theme affinity accent (preserves v3.5 natural feel!)
             when (current.theme) {
                 com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
-                    if (s.shotScale == ShotScale.CLOSE_UP) v += 0.24f
-                    if (s.lightingMood == LightingMood.INDOOR_WARM) v += 0.14f
+                    if (s.shotScale == ShotScale.CLOSE_UP) v += 0.12f
+                    if (s.lightingMood == LightingMood.INDOOR_WARM) v += 0.08f
                 }
                 com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
-                    if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v += 0.24f
+                    if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v += 0.12f
                 }
                 com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
-                    if (s.motionScore >= 0.48f) v += 0.20f
-                    if (s.hasPeople) v += 0.16f
+                    if (s.motionScore >= 0.48f) v += 0.10f
+                    if (s.hasPeople) v += 0.08f
                 }
                 com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT -> {
-                    if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += 0.28f
-                    if (s.hasSpeech) v += 0.12f
+                    if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += 0.14f
                 }
                 com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
-                    if (s.endsWithSettle) v += 0.10f
+                    if (s.endsWithSettle) v += 0.06f
                 }
             }
 
-            // CoreEmotion lighting & energy affinity
+            // Gentle CoreEmotion lighting & energy affinity
             when (current.emotion) {
                 com.travelaieditor.nativeapp.model.CoreEmotion.EPIC_WILDERNESS -> {
-                    if (s.shotScale == ShotScale.WIDE) v += 0.22f
+                    if (s.shotScale == ShotScale.WIDE) v += 0.12f
                 }
                 com.travelaieditor.nativeapp.model.CoreEmotion.FAST_EXPLORE,
                 com.travelaieditor.nativeapp.model.CoreEmotion.JOYFUL_UPBEAT -> {
-                    if (s.motionScore >= 0.46f) v += 0.20f
+                    if (s.motionScore >= 0.46f) v += 0.12f
                 }
                 com.travelaieditor.nativeapp.model.CoreEmotion.CINEMATIC_MEMORY,
                 com.travelaieditor.nativeapp.model.CoreEmotion.SERENE_ZEN -> {
-                    if (s.motionScore <= 0.36f) v += 0.22f
-                    if (s.lightingMood == LightingMood.GOLDEN_HOUR || s.lightingMood == LightingMood.NIGHT) v += 0.12f
+                    if (s.motionScore <= 0.36f) v += 0.12f
                 }
                 com.travelaieditor.nativeapp.model.CoreEmotion.WARM_HEALING,
                 com.travelaieditor.nativeapp.model.CoreEmotion.NOSTALGIC_FILM -> {
-                    if (s.lightingMood == LightingMood.INDOOR_WARM || s.lightingMood == LightingMood.GOLDEN_HOUR) v += 0.16f
+                    if (s.lightingMood == LightingMood.INDOOR_WARM || s.lightingMood == LightingMood.GOLDEN_HOUR) v += 0.10f
                 }
             }
 
-            // PacingDensity & BeatCutMode motion affinity (so changing Rhythm visibly picks different shots!)
+            // PacingDensity & BeatCutMode motion affinity
             when (current.pacingDensity) {
                 PacingDensity.ULTRA_SLOW, PacingDensity.RELAXED -> {
-                    v += (0.5f - s.motionScore) * 0.32f
-                    if (s.sourceDurationSec >= 5.0f) v += 0.12f
+                    v += (0.5f - s.motionScore) * 0.28f
+                    if (s.sourceDurationSec >= 5.0f) v += 0.10f
                 }
                 PacingDensity.DYNAMIC, PacingDensity.MUSIC_DRIVEN -> {
-                    v += (s.motionScore - 0.35f) * 0.36f
-                    if (s.colorTag == ColorTag.GREEN || s.colorTag == ColorTag.RED) v += 0.10f
+                    v += (s.motionScore - 0.35f) * 0.32f
                 }
                 PacingDensity.BALANCED -> {}
             }
-            if (current.beatCutMode == BeatCutMode.RAPID_BURST && s.motionScore >= 0.45f) v += 0.16f
-            if (current.beatCutMode == BeatCutMode.SMOOTH && s.motionScore <= 0.38f) v += 0.16f
+            if (current.beatCutMode == BeatCutMode.RAPID_BURST && s.motionScore >= 0.45f) v += 0.14f
+            if (current.beatCutMode == BeatCutMode.SMOOTH && s.motionScore <= 0.38f) v += 0.14f
 
-            return v.coerceIn(0f, 1.85f)
+            return v.coerceIn(0f, 2.5f)
         }
 
         // Group candidates by chronological Time+GPS chapter
@@ -445,130 +449,124 @@ object EditorBrain {
             return ranked[pickIdx]
         }
 
-        // Stage 2 (Pro-Editor "先釘兩端"): PIN OUTRO ANCHOR FIRST so the best closing shot is NEVER wasted in the middle!
-        val pinnedOutro: SelectClip? = if (chapters.size >= 2) {
-            val latePool = chapters.takeLast(min(3, chapters.size)).flatten()
-            latePool.maxByOrNull { g ->
-                prefScore(g) +
-                    (if (g.endsWithSettle) 0.50f else 0f) +
-                    (if (g.lightingMood == LightingMood.GOLDEN_HOUR || g.lightingMood == LightingMood.NIGHT) 0.26f else 0f) +
-                    (if (g.shotScale == ShotScale.WIDE) 0.18f else 0f) +
-                    (if (g.motionScore <= 0.32f) 0.15f else 0f)
-            }
-        } else null
-        val chaptersForHookAndBody = if (pinnedOutro != null && chapters.size >= 3) {
-            chapters.map { grp -> grp.filter { it.videoId != pinnedOutro.videoId } }.filter { it.isNotEmpty() }
-        } else chapters
-
-        // Pick Opening Hook (Theme-Specific Pro-Editor Hook Engine + all 6 HookStyles!)
+        // Stage 2: Respect user's exact HookStyle (v3.5 core 80%, gentle 20% Outro anchor from final stop only!)
         val theme = current.theme
         val teaserClips = mutableListOf<SelectClip>()
         val hookClip: SelectClip
         val bodyChapters: List<List<SelectClip>>
-        val flatPool = chaptersForHookAndBody.flatten()
-
-        when {
-            // Theme Override when user leaves default CHRONOLOGICAL:
-            // 1. FOOD_EXPLORE -> "食慾倒敘 (Craving First)": open with 1-2 most appetizing close-up dynamic food shots!
-            current.hookStyle == HookStyle.CHRONOLOGICAL && theme == com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
-                val cravingPool = flatPool.filter { it.shotScale == ShotScale.CLOSE_UP || it.lightingMood == LightingMood.INDOOR_WARM }
-                    .ifEmpty { flatPool }
-                    .sortedByDescending { prefScore(it) + (if (it.shotScale == ShotScale.CLOSE_UP) 0.35f else 0f) + (if (it.motionScore in 0.25f..0.65f) 0.18f else 0f) }
-                hookClip = cravingPool.first()
-                val secondCraving = cravingPool.firstOrNull { it.videoId != hookClip.videoId }
-                if (secondCraving != null) teaserClips.add(secondCraving)
-                val usedHookVids = (listOf(hookClip) + teaserClips).map { it.videoId }.toSet()
-                bodyChapters = chaptersForHookAndBody.map { grp -> grp.filter { it.videoId !in usedHookVids } }.filter { it.isNotEmpty() }
-            }
-            // 2. EVENT_RECORD -> "情緒最高峰破題": open with the single most electric/high-energy crowd or smile moment!
-            current.hookStyle == HookStyle.CHRONOLOGICAL && theme == com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
-                hookClip = flatPool.maxByOrNull {
-                    prefScore(it) + it.motionScore * 0.35f + (if (it.hasPeople) 0.28f else 0f) + (if (it.colorTag == ColorTag.RED) 0.25f else 0f)
-                } ?: flatPool.first()
-                bodyChapters = chaptersForHookAndBody.map { grp -> grp.filter { it.videoId != hookClip.videoId } }.filter { it.isNotEmpty() }
-            }
-            // 3. ATTRACTION_GUIDE -> "比例尺全景或震撼主景破題": open with strongest Wide Panorama (ideally with human scale)!
-            current.hookStyle == HookStyle.CHRONOLOGICAL && theme == com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
-                val wides = flatPool.filter { it.shotScale == ShotScale.WIDE || it.colorTag == ColorTag.BLUE }.ifEmpty { flatPool }
-                hookClip = wides.maxByOrNull {
-                    prefScore(it) + (if (it.shotScale == ShotScale.WIDE) 0.30f else 0f) + (if (it.hasPeople) 0.22f else 0f)
-                } ?: wides.first()
-                bodyChapters = chaptersForHookAndBody.map { grp -> grp.filter { it.videoId != hookClip.videoId } }.filter { it.isNotEmpty() }
-            }
-            current.hookStyle == HookStyle.CHRONOLOGICAL -> {
-                val ch0 = chaptersForHookAndBody.first()
+        when (current.hookStyle) {
+            HookStyle.CHRONOLOGICAL -> {
+                val ch0 = chapters.first()
                 hookClip = if (current.threeSecShieldEnabled) {
                     val strong = ch0.filter { !it.emptyGround && !it.visualClutter }
                     (strong.ifEmpty { ch0 }).maxByOrNull { prefScore(it) + it.centerPop * 0.25f } ?: ch0.first()
                 } else {
                     pickFromChapter(ch0, theme.openingRoll, false, musicEnergyAt(0f), null)
                 }
-                bodyChapters = chaptersForHookAndBody.drop(1)
+                bodyChapters = chapters.drop(1)
             }
-            current.hookStyle == HookStyle.ESTABLISHING_WIDE -> {
-                val early = chaptersForHookAndBody.take(3).flatten()
+            HookStyle.ESTABLISHING_WIDE -> {
+                val early = chapters.take(3).flatten()
                 val wides = early.filter { it.shotScale == ShotScale.WIDE || it.rollType == "B" }
                 hookClip = (wides.ifEmpty { early }).maxByOrNull { prefScore(it) } ?: early.first()
-                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
-            current.hookStyle == HookStyle.VISUAL -> {
-                val tops = chaptersForHookAndBody.map { pickFromChapter(it, "A", true, 0.8f, null) }
+            HookStyle.VISUAL -> {
+                val tops = chapters.map { pickFromChapter(it, "A", true, 0.8f, null) }
                 hookClip = tops.maxByOrNull { prefScore(it) + if (it.colorTag == ColorTag.RED) 0.35f else 0f } ?: tops.first()
-                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
-            current.hookStyle == HookStyle.MONTAGE_TEASER -> {
-                val tops = chaptersForHookAndBody.map { pickFromChapter(it, "A", false, 0.85f, null) }
+            HookStyle.MONTAGE_TEASER -> {
+                val tops = chapters.map { pickFromChapter(it, "A", false, 0.85f, null) }
                     .sortedByDescending { prefScore(it) }
                 val picks = tops.take(min(3, tops.size))
                 hookClip = picks.first()
                 if (picks.size > 1) teaserClips.addAll(picks.drop(1))
                 val teaserVids = picks.map { it.videoId }.toSet()
-                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId in teaserVids } }.ifEmpty { chaptersForHookAndBody.drop(1) }
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId in teaserVids } }.ifEmpty { chapters.drop(1) }
             }
-            current.hookStyle == HookStyle.STORY -> {
-                val peopleOrDetail = candidates.filter { it.videoId != pinnedOutro?.videoId && (it.hasPeople || it.colorTag == ColorTag.YELLOW || it.shotScale == ShotScale.CLOSE_UP) }
+            HookStyle.STORY -> {
+                val peopleOrDetail = candidates.filter { it.hasPeople || it.colorTag == ColorTag.YELLOW || it.shotScale == ShotScale.CLOSE_UP }
                 hookClip = (peopleOrDetail.ifEmpty { candidates }).maxByOrNull { prefScore(it) } ?: candidates.first()
-                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
-            else -> { // HookStyle.ASMR
-                val calmAmbient = candidates.filter { it.videoId != pinnedOutro?.videoId && it.motionScore <= 0.38f }
+            HookStyle.ASMR -> {
+                val calmAmbient = candidates.filter { it.motionScore <= 0.38f }
                 hookClip = (calmAmbient.ifEmpty { candidates }).maxByOrNull {
                     prefScore(it) + (if (it.hasSpeech) 0.25f else 0f) + (0.4f - it.motionScore)
                 } ?: candidates.first()
-                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
         }
 
-        // Stage 3: Pick middle clips across chapters with Static/Dynamic Breathing Comma & Landmark Fairness Quota
+        // Stage 3: Pick 1 best clip per chapter (v3.5 chronological core + 20% subtle static breathing comma)
         var bodyPicks = mutableListOf<SelectClip>()
         var lastPicked = hookClip
         var consecutiveDynamic = if (hookClip.motionScore >= 0.46f) 1 else 0
         val bodyPattern = theme.bodyPattern
 
         bodyChapters.forEachIndexed { cIdx, grp ->
+            val isLast = cIdx == bodyChapters.lastIndex
             val wantRoll = bodyPattern[cIdx % bodyPattern.size]
             val estT = targetSec * ((cIdx + 1f) / max(1, bodyChapters.size + 1))
             val needComma = consecutiveDynamic >= 3
-            val chosen = pickFromChapter(grp, wantRoll, false, musicEnergyAt(estT), lastPicked, true, needComma)
+            val chosen = if (isLast) {
+                grp.maxByOrNull { g ->
+                    prefScore(g) +
+                        (if (g.endsWithSettle) 0.28f else 0f) +
+                        (if (g.lightingMood == LightingMood.GOLDEN_HOUR || g.lightingMood == LightingMood.NIGHT) 0.14f else 0f)
+                } ?: grp.first()
+            } else {
+                pickFromChapter(grp, wantRoll, false, musicEnergyAt(estT), lastPicked, true, needComma)
+            }
             bodyPicks.add(chosen)
             consecutiveDynamic = if (chosen.motionScore >= 0.46f) consecutiveDynamic + 1 else 0
             lastPicked = chosen
         }
-        // Attach the Pinned Outro Anchor at the very end (unless already present)!
-        if (pinnedOutro != null && pinnedOutro.videoId != hookClip.videoId && bodyPicks.none { it.videoId == pinnedOutro.videoId }) {
-            bodyPicks.add(pinnedOutro)
+
+        // ===== DUAL-AXIS SLIDERS REAL SELECTION ENGINE =====
+        // 1. peopleFocusBias (0% Scenery <-> 100% People) actively filters/boosts clips across ALL candidates!
+        val targetBodyCount = (estNeeded - 1).coerceAtLeast(3)
+        val strongPeopleMode = peopleBias >= 0.72f
+        val strongSceneryMode = peopleBias <= 0.28f
+        if (strongPeopleMode || strongSceneryMode) {
+            val biasPool = candidates.filter { it.videoId != hookClip.videoId && !it.fastPanBlur }
+            val preferred = if (strongPeopleMode) {
+                biasPool.filter { it.hasPeople || it.colorTag == ColorTag.YELLOW || it.hasSpeech }
+            } else {
+                biasPool.filter { !it.hasPeople && (it.shotScale == ShotScale.WIDE || it.colorTag == ColorTag.BLUE) }
+            }.distinctBy { it.videoId }.sortedByDescending { prefScore(it) }
+
+            if (preferred.isNotEmpty()) {
+                val wantBiasCount = (targetBodyCount * if (peopleBias >= 0.90f || peopleBias <= 0.10f) 0.85f else 0.65f).roundToInt()
+                val chosenBias = preferred.take(wantBiasCount).toMutableList()
+                val chosenVids = (listOf(hookClip) + chosenBias).map { it.videoId }.toMutableSet()
+                val fillerFromBody = bodyPicks.filter { it.videoId !in chosenVids }
+                val combined = (chosenBias + fillerFromBody).distinctBy { it.videoId }.take(targetBodyCount).toMutableList()
+                combined.sortWith(chronoComparator())
+                bodyPicks = combined
+            }
         }
 
-        // Highlight vs Chronological Balance + Landmark Fairness Quota
-        val targetBodyCount = (estNeeded - 1).coerceAtLeast(3)
+        // 2. highlightOrderBias (0% Strict Chronological <-> 100% Pure Highlight Arc) continuous effect!
+        val hBias = current.highlightOrderBias.coerceIn(0f, 1f)
         if (bodyPicks.size > targetBodyCount + 1) {
-            if (current.highlightOrderBias >= 0.65f) {
+            if (hBias >= 0.35f) {
+                // Highlight-weighted selection: pick highest-scoring clips (preserving final stop & mustInclude)
                 val finalStop = bodyPicks.last()
                 val topPicked = bodyPicks.dropLast(1)
                     .sortedByDescending { (if (it.mustInclude) 5f else 0f) + prefScore(it) }
                     .take((targetBodyCount - 1).coerceAtLeast(2))
-                bodyPicks = (topPicked + finalStop).sortedWith(chronoComparator()).toMutableList()
+                bodyPicks = if (hBias >= 0.70f) {
+                    // 70%-100%: Peak Highlight Cinema Arc (rising excitement -> climax -> closing payoff, breaking strict time!)
+                    val rising = topPicked.sortedBy { prefScore(it) }
+                    (rising + finalStop).toMutableList()
+                } else {
+                    // 35%-69%: Best highlights kept in natural chronological order!
+                    (topPicked + finalStop).sortedWith(chronoComparator()).toMutableList()
+                }
             } else {
+                // 0%-34%: Strict even chronological day sampling
                 val step = bodyPicks.size.toFloat() / targetBodyCount
                 val sampledIdx = mutableSetOf<Int>()
                 for (k in 0 until targetBodyCount) {
@@ -579,7 +577,6 @@ object EditorBrain {
                 bodyPicks = sampledIdx.sorted().map { bodyPicks[it] }.toMutableList()
             }
         } else if (bodyPicks.size < targetBodyCount && candidates.size > bodyPicks.size + 1) {
-            // Supplement with complementary Far+Near shots respecting Landmark Fairness Quota AND distinct videoId!
             val usedIds = (listOf(hookClip) + bodyPicks).map { it.id }.toMutableSet()
             val usedVids = (listOf(hookClip) + bodyPicks).map { it.videoId }.toMutableSet()
             val chapterCounts = bodyPicks.groupingBy { it.sceneGroupId }.eachCount().toMutableMap()
@@ -604,73 +601,17 @@ object EditorBrain {
                 )
             }
             bodyPicks.addAll(extras)
-            bodyPicks.sortWith(chronoComparator())
-        }
-
-        // ===== THEME-SPECIFIC SORTING ENGINE (Same raw clips -> totally different story structure per theme!) =====
-        if (bodyPicks.size >= 4) {
-            val outroKeep = bodyPicks.last()
-            val midPool = bodyPicks.dropLast(1).toMutableList()
-            when (theme) {
-                com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
-                    // Energy Curve Engine: break rundown -> Pre-heat (low-mid energy) -> Peak Stack (high energy) with WIDE <-> CLOSE_UP polarity!
-                    val byHeat = midPool.sortedBy { it.motionScore * 0.6f + it.highlightScore * 0.4f }
-                    val wides = byHeat.filter { it.shotScale == ShotScale.WIDE }.toMutableList()
-                    val details = byHeat.filter { it.shotScale != ShotScale.WIDE }.toMutableList()
-                    val interleaved = mutableListOf<SelectClip>()
-                    while (wides.isNotEmpty() || details.isNotEmpty()) {
-                        if (wides.isNotEmpty()) interleaved.add(wides.removeAt(0))
-                        if (details.isNotEmpty()) interleaved.add(details.removeAt(0))
-                    }
-                    bodyPicks = (interleaved + outroKeep).toMutableList()
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
-                    // Sensory Ladder Engine: Reaction/People -> Environment/Wide -> Rotating Close-Up/Reaction/Environment!
-                    val closeUps = midPool.filter { it.shotScale == ShotScale.CLOSE_UP && !it.hasPeople }.toMutableList()
-                    val reactions = midPool.filter { it.hasPeople || it.colorTag == ColorTag.YELLOW }.toMutableList()
-                    val ambiences = midPool.filter { it !in closeUps && it !in reactions }.toMutableList()
-                    val ladder = mutableListOf<SelectClip>()
-                    while (closeUps.isNotEmpty() || reactions.isNotEmpty() || ambiences.isNotEmpty()) {
-                        if (reactions.isNotEmpty()) ladder.add(reactions.removeAt(0))
-                        if (ambiences.isNotEmpty()) ladder.add(ambiences.removeAt(0))
-                        if (closeUps.isNotEmpty()) ladder.add(closeUps.removeAt(0))
-                    }
-                    bodyPicks = (ladder + outroKeep).toMutableList()
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
-                    // Spatial Onion-Peeling Engine: Approach/Medium -> Detail Breathers (Close-Up) -> Grand Wide Reveal -> Light Arc!
-                    val meds = midPool.filter { it.shotScale == ShotScale.MEDIUM }.toMutableList()
-                    val details = midPool.filter { it.shotScale == ShotScale.CLOSE_UP }.toMutableList()
-                    val wides = midPool.filter { it.shotScale == ShotScale.WIDE }.sortedBy { it.lightingMood.order }.toMutableList()
-                    val onion = mutableListOf<SelectClip>()
-                    while (meds.isNotEmpty() || details.isNotEmpty() || wides.isNotEmpty()) {
-                        if (meds.isNotEmpty()) onion.add(meds.removeAt(0))
-                        if (details.isNotEmpty()) onion.add(details.removeAt(0))
-                        if (wides.isNotEmpty()) onion.add(wides.removeAt(0))
-                    }
-                    bodyPicks = (onion + outroKeep).toMutableList()
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
-                    // Human Spine Engine: keep chronological flow, but prevent >2 consecutive non-people scenery clips by weaving A-Roll people in!
-                    val people = midPool.filter { it.hasPeople || it.hasSpeech }.toMutableList()
-                    val scenery = midPool.filter { !it.hasPeople && !it.hasSpeech }.toMutableList()
-                    val woven = mutableListOf<SelectClip>()
-                    var scStreak = 0
-                    while (people.isNotEmpty() || scenery.isNotEmpty()) {
-                        if ((scStreak >= 2 && people.isNotEmpty()) || scenery.isEmpty()) {
-                            woven.add(people.removeAt(0))
-                            scStreak = 0
-                        } else {
-                            woven.add(scenery.removeAt(0))
-                            scStreak++
-                        }
-                    }
-                    bodyPicks = (woven + outroKeep).toMutableList()
-                }
-                com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT -> {
-                    // Keep chronological memories with people prioritized
-                }
+            if (hBias >= 0.70f && bodyPicks.size >= 4) {
+                val finalStop = bodyPicks.last()
+                val rising = bodyPicks.dropLast(1).sortedBy { prefScore(it) }
+                bodyPicks = (rising + finalStop).toMutableList()
+            } else {
+                bodyPicks.sortWith(chronoComparator())
             }
+        } else if (hBias >= 0.70f && bodyPicks.size >= 4) {
+            val finalStop = bodyPicks.last()
+            val rising = bodyPicks.dropLast(1).sortedBy { prefScore(it) }
+            bodyPicks = (rising + finalStop).toMutableList()
         }
 
         // Stage 4: Build Timeline with Transient Snapping, Coherent "咚咚咚" Rapid-Burst 3-Cut, Filler Cap & Ratio Report!
@@ -907,10 +848,10 @@ object EditorBrain {
             } else {
                 (1.0f + (tempoFactor * tensionFactor - 1.0f) * 0.55f).coerceIn(0.78f, 1.30f)
             }
-            // Pro-Editor "資訊量決定停留時間": Simple non-people Close-Up stays crisp (1.15s-1.85s); Rich Wide Panorama gets +22% reading time!
+            // Gentle 20% "資訊量決定停留時間" accent (preserves v3.5 rhythm!)
             val infoDensityMult = when {
-                sel.shotScale == ShotScale.CLOSE_UP && !sel.hasPeople && !isFinal -> 0.72f
-                sel.shotScale == ShotScale.WIDE -> 1.22f
+                sel.shotScale == ShotScale.CLOSE_UP && !sel.hasPeople && !isFinal -> 0.88f
+                sel.shotScale == ShotScale.WIDE -> 1.10f
                 else -> 1.0f
             }
             val paceMult = current.pacingDensity.multiplier * energyPace * infoDensityMult

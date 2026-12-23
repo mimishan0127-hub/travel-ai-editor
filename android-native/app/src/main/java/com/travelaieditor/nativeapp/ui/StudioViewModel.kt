@@ -38,6 +38,12 @@ data class StudioUiState(
     val selectedClipIdx: Int = 0,
     val selectedOverlayId: String = "",
     val analyzingMsg: String = "",
+    val isReviewingDirector: Boolean = false,
+    val reviewStage: Int = 0,
+    val reviewRound: Int = 1,
+    val reviewTitle: String = "",
+    val reviewDetail: String = "",
+    val reviewLoopedBack: Boolean = false,
     val isExporting: Boolean = false,
     val exportProgress: Float = 0f,
     val exportStatus: String = "",
@@ -401,6 +407,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runAiDirector(nextVariation: Boolean = false) {
         val st = _state.value
+        if (st.isReviewingDirector) return
         if (st.selects.none { !it.excluded }) {
             notify("請先至「素材精選」選擇至少 1 支旅遊影片")
             return
@@ -410,25 +417,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             st.timeline.copy(variationSeed = 0)
         }
-        val next = EditorBrain.generateTimeline(getApplication(), baseDoc, st.selects)
-        undoStack.addLast(st.timeline)
-        if (undoStack.size > 30) undoStack.removeFirst()
-        redoStack.clear()
-        _state.update {
-            it.copy(
-                timeline = next,
-                selectedClipIdx = 0,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = false
-            )
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isReviewingDirector = true,
+                    reviewStage = 1,
+                    reviewRound = 1,
+                    reviewTitle = "1. 初剪排版",
+                    reviewDetail = "啟動 6 階段背景自主審片流程...",
+                    reviewLoopedBack = false
+                )
+            }
+            val next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                EditorBrain.runSixStageDirectorPipeline(
+                    context = ctx,
+                    current = baseDoc,
+                    selects = st.selects,
+                    onStage = { upd ->
+                        _state.update { cur ->
+                            cur.copy(
+                                reviewStage = upd.stage,
+                                reviewRound = upd.round,
+                                reviewTitle = upd.title,
+                                reviewDetail = upd.detail,
+                                reviewLoopedBack = upd.loopedBack
+                            )
+                        }
+                    }
+                )
+            }
+            undoStack.addLast(st.timeline)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+            _state.update {
+                it.copy(
+                    isReviewingDirector = false,
+                    timeline = next,
+                    selectedClipIdx = 0,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = false
+                )
+            }
+            autoSaveDraft()
+            val msg = if (nextVariation) {
+                "🎲 變奏 #${next.variationSeed} 6階段審片通過（${next.reviewScore}分 · 共 ${next.clips.size} 鏡）"
+            } else {
+                "✅ 6階段審片通過（${next.reviewScore}/100分 · 第${next.reviewRounds}輪 · 共 ${next.clips.size} 鏡）"
+            }
+            notify(msg)
         }
-        autoSaveDraft()
-        val msg = if (nextVariation) {
-            "🎲 已切換導演變奏 #${next.variationSeed}（保留所有鎖定鏡 · 共 ${next.clips.size} 鏡）"
-        } else {
-            "✨ 旅剪大腦 3.0 排程完成！共 ${next.clips.size} 顆鏡頭"
-        }
-        notify(msg)
     }
 
     fun getSameSceneAlternates(clip: TimelineClip): List<SelectClip> {

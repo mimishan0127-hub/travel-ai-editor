@@ -126,6 +126,8 @@ object DraftStore {
                     put("dropSec", m.dropSec.toDouble())
                     put("beats", JSONArray(m.beats.take(300).map { it.toDouble() }))
                     put("energyCurve", JSONArray(m.energyCurve.take(240).map { it.toDouble() }))
+                    put("tempoDensityCurve", JSONArray(m.tempoDensityCurve.take(240).map { it.toDouble() }))
+                    put("tensionCurve", JSONArray(m.tensionCurve.take(240).map { it.toDouble() }))
                     val tArr = JSONArray()
                     m.transients.take(400).forEach { tr ->
                         tArr.put(JSONObject().apply {
@@ -224,6 +226,8 @@ object DraftStore {
                 put("muteAllOriginalAudio", timeline.muteAllOriginalAudio)
                 put("directorNote", timeline.directorNote)
                 put("ratioReport", timeline.ratioReport)
+                put("reviewScore", timeline.reviewScore)
+                put("reviewRounds", timeline.reviewRounds)
 
                 put("musicPlan", JSONObject().apply {
                     put("musicId", timeline.musicPlan.musicItem?.id ?: "")
@@ -361,6 +365,10 @@ object DraftStore {
                 val beats = List(beatsArr.length()) { idx -> beatsArr.optDouble(idx, 0.0).toFloat() }
                 val eArr = o.optJSONArray("energyCurve") ?: JSONArray()
                 val curve = List(eArr.length()) { idx -> eArr.optDouble(idx, 0.5).toFloat() }
+                val tdArr = o.optJSONArray("tempoDensityCurve") ?: JSONArray()
+                val tdCurve = List(tdArr.length()) { idx -> tdArr.optDouble(idx, 0.5).toFloat() }
+                val tsArr = o.optJSONArray("tensionCurve") ?: JSONArray()
+                val tsCurve = List(tsArr.length()) { idx -> tsArr.optDouble(idx, 0.5).toFloat() }
                 val tArr = o.optJSONArray("transients") ?: JSONArray()
                 val transients = List(tArr.length()) { idx ->
                     val to = tArr.getJSONObject(idx)
@@ -389,6 +397,8 @@ object DraftStore {
                         dropSec = o.optDouble("dropSec", 20.0).toFloat(),
                         beats = beats,
                         energyCurve = curve,
+                        tempoDensityCurve = tdCurve,
+                        tensionCurve = tsCurve,
                         transients = transients,
                         rapidBursts = rapidBursts
                     )
@@ -561,7 +571,9 @@ object DraftStore {
                 musicPlan = musicPlan,
                 clips = clips,
                 directorNote = tlObj.optString("directorNote", ""),
-                ratioReport = tlObj.optString("ratioReport", "")
+                ratioReport = tlObj.optString("ratioReport", ""),
+                reviewScore = tlObj.optInt("reviewScore", 0),
+                reviewRounds = tlObj.optInt("reviewRounds", 0)
             )
 
             LoadedDraft(draftId, videos, musicList, selects, timeline)

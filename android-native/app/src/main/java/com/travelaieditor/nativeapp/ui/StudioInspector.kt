@@ -402,17 +402,66 @@ private fun AiDirectorSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     StudioGradientButton(
-                        text = "✨ 啟動 AI 專業剪輯大腦",
+                        text = if (state.isReviewingDirector) "⏳ 6階段自主審片中..." else "✨ 啟動 6 階段 AI 審片剪輯",
                         onClick = { vm.runAiDirector(nextVariation = false) },
+                        enabled = !state.isReviewingDirector,
                         modifier = Modifier.weight(1f),
                         isTeal = true
                     )
                     StudioPill(
                         label = "🎲 換變奏",
                         selected = true,
-                        onClick = { vm.runAiDirector(nextVariation = true) },
+                        onClick = { if (!state.isReviewingDirector) vm.runAiDirector(nextVariation = true) },
                         accentColor = BlueAccent
                     )
+                }
+
+                if (state.isReviewingDirector) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0C1824))
+                            .border(
+                                1.dp,
+                                if (state.reviewLoopedBack) AmberAccent else TealAccent,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = state.reviewTitle.ifBlank { "6階段自主審片中..." },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (state.reviewLoopedBack) AmberAccent else TealAccent
+                            )
+                            StudioBadge(text = "第 ${state.reviewRound} 輪 · 階段 ${state.reviewStage}/6", color = BlueAccent)
+                        }
+                        Text(state.reviewDetail, fontSize = 11.sp, color = MutedText)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            for (stIdx in 1..6) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(
+                                            when {
+                                                stIdx < state.reviewStage -> TealAccent
+                                                stIdx == state.reviewStage -> if (state.reviewLoopedBack) AmberAccent else BlueAccent
+                                                else -> BgElev
+                                            }
+                                        )
+                                )
+                            }
+                        }
+                    }
                 }
 }
 

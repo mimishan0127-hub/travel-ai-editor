@@ -99,6 +99,8 @@ data class MusicItem(
     val dropSec: Float = 20f,
     val beats: List<Float> = emptyList(),
     val energyCurve: List<Float> = emptyList(),
+    val tempoDensityCurve: List<Float> = emptyList(), // 0.0 (慢板溫柔) -> 1.0 (密集快節奏)
+    val tensionCurve: List<Float> = emptyList(),      // 0.0 (溫柔和緩) -> 1.0 (激昂熱血)
     val transients: List<MusicTransient> = emptyList(),
     val rapidBursts: List<RapidBurstZone> = emptyList()
 )
@@ -297,7 +299,9 @@ data class TimelineDoc(
     val musicPlan: MusicPlan = MusicPlan(),
     val clips: List<TimelineClip> = emptyList(),
     val directorNote: String = "",
-    val ratioReport: String = ""
+    val ratioReport: String = "",
+    val reviewScore: Int = 0,
+    val reviewRounds: Int = 0
 ) {
     val totalPlaySec: Float get() = clips.sumOf { it.playDurationSec.toDouble() }.toFloat()
 }

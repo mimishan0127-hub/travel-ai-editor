@@ -764,6 +764,8 @@ object MediaAnalyzer {
         val detectedTransients = mutableListOf<MusicTransient>()
         val detectedRapidBursts = mutableListOf<RapidBurstZone>()
         var energyCurve: List<Float> = emptyList()
+        var tempoDensityCurve: List<Float> = emptyList()
+        var tensionCurve: List<Float> = emptyList()
         var bpm = 116f
 
         try {
@@ -789,6 +791,7 @@ object MediaAnalyzer {
 
                 val maxSecSlots = min(240, max(30, durSec.toInt() + 1))
                 val bucketRms = FloatArray(maxSecSlots)
+                val bucketHigh = FloatArray(maxSecSlots)
                 val bucketCounts = IntArray(maxSecSlots)
                 // 3-Band 25ms Transient Micro-Frames: (timeSec, lowKick, midVocal, highSnareStrum)
                 data class BandFrame(val t: Float, val low: Float, val mid: Float, val high: Float)
@@ -848,6 +851,7 @@ object MediaAnalyzer {
                                     val midRms = sqrt(midSq / cnt).toFloat()
                                     val highRms = sqrt(highSq / cnt).toFloat()
                                     bucketRms[secIdx] += rms
+                                    bucketHigh[secIdx] += highRms
                                     bucketCounts[secIdx]++
                                     // Sub-sample ~40 frames/sec (25ms resolution) across entire track
                                     if (bandFrames.isEmpty() || tSec - bandFrames.last().t >= 0.024f) {
@@ -975,6 +979,26 @@ object MediaAnalyzer {
                     }
                 }
 
+                // Quantify per-second Tempo Density (0=slow/calm -> 1=fast/dense hits)
+                // and Emotional Tension (0=gentle/warm -> 1=passionate/energetic climax)
+                val rawHigh = FloatArray(maxSecSlots) { i ->
+                    if (bucketCounts[i] > 0) bucketHigh[i] / bucketCounts[i] else 0f
+                }
+                val peakHigh = rawHigh.maxOrNull()?.coerceAtLeast(0.0005f) ?: 1f
+                val normHigh = rawHigh.map { (it / peakHigh).coerceIn(0f, 1f) }
+
+                val tDensity = FloatArray(maxSecSlots) { sec ->
+                    val hitsInWin = detectedTransients.count { tr -> tr.timeSec in (sec - 1.5f)..(sec + 1.5f) }
+                    (hitsInWin / 7.5f).coerceIn(0f, 1f)
+                }
+                tempoDensityCurve = tDensity.toList()
+                tensionCurve = List(maxSecSlots) { sec ->
+                    val e = energyCurve.getOrElse(sec) { 0.5f }
+                    val h = normHigh.getOrElse(sec) { 0.3f }
+                    val d = tDensity[sec]
+                    (e * 0.55f + h * 0.25f + d * 0.20f).coerceIn(0f, 1f)
+                }
+
                 // Populate beats with real strong transients (fallback to BPM grid if quiet ambient track)
                 val realBeatTimes = detectedTransients.filter { it.strength >= 0.42f }.map { it.timeSec }
                 if (realBeatTimes.size >= 10) {
@@ -1005,6 +1029,8 @@ object MediaAnalyzer {
             dropSec = dropSec,
             beats = detectedBeats,
             energyCurve = energyCurve,
+            tempoDensityCurve = tempoDensityCurve,
+            tensionCurve = tensionCurve,
             transients = detectedTransients,
             rapidBursts = detectedRapidBursts
         )

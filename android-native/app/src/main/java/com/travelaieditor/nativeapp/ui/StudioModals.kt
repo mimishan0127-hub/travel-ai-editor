@@ -1033,13 +1033,15 @@ fun FullSequencePreviewDialog(
         ExoPlayer.Builder(context).build().apply {
             val items = doc.clips.map { c ->
                 val sMs = (c.inSec * 1000f).toLong().coerceAtLeast(0L)
-                val eMs = (c.outSec * 1000f).toLong().coerceAtLeast(sMs + 400L)
+                val eMs = (c.outSec * 1000f).toLong().coerceAtLeast(sMs + 600L)
                 MediaItem.Builder()
                     .setUri(c.uri)
                     .setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(sMs)
                             .setEndPositionMs(eMs)
+                            // Preview-only fast keyframe start: eliminates 4K GOP pre-roll decode stalls/freezes!
+                            .setStartsAtKeyFrame(true)
                             .build()
                     )
                     .build()
@@ -1051,6 +1053,15 @@ fun FullSequencePreviewDialog(
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true
             addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    // Keep music locked to video: pause music during brief 4K seek buffering so they never drift!
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        musicPlayer?.playWhenReady = false
+                    } else if (playbackState == Player.STATE_READY && isPlaying) {
+                        musicPlayer?.playWhenReady = true
+                    }
+                }
+
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     val idx = currentMediaItemIndex
                     currentIdx = idx

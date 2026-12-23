@@ -794,7 +794,8 @@ private fun DirectorTimelineScreen(
                 ) {
                     item {
                         TransitionChip(
-                            label = "片頭\n${StudioCatalogs.transitionById(doc.introTransition).name.take(4)}",
+                            label = "片頭\n${StudioCatalogs.transitionById(doc.introTransition).name.take(4)}" +
+                                if (doc.introTransition != "hard_cut") "\n${"%.1f".format(doc.introTransitionDurSec)}s" else "",
                             active = doc.introTransition != "hard_cut",
                             onClick = { transPickerTarget = "intro" }
                         )
@@ -804,7 +805,8 @@ private fun DirectorTimelineScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (idx > 0) {
                                 TransitionChip(
-                                    label = StudioCatalogs.transitionById(clip.transitionIn).name.take(4),
+                                    label = StudioCatalogs.transitionById(clip.transitionIn).name.take(4) +
+                                        if (clip.transitionIn != "hard_cut") "\n${"%.1f".format(clip.transitionDurSec)}s" else "",
                                     active = clip.transitionIn != "hard_cut",
                                     onClick = { transPickerTarget = idx.toString() }
                                 )
@@ -873,7 +875,8 @@ private fun DirectorTimelineScreen(
 
                     item {
                         TransitionChip(
-                            label = "片尾\n${StudioCatalogs.transitionById(doc.outroTransition).name.take(4)}",
+                            label = "片尾\n${StudioCatalogs.transitionById(doc.outroTransition).name.take(4)}" +
+                                if (doc.outroTransition != "hard_cut") "\n${"%.1f".format(doc.outroTransitionDurSec)}s" else "",
                             active = doc.outroTransition != "hard_cut",
                             onClick = { transPickerTarget = "outro" }
                         )
@@ -937,23 +940,29 @@ private fun DirectorTimelineScreen(
             "outro" -> doc.outroTransition
             else -> doc.clips.getOrNull(target.toIntOrNull() ?: -1)?.transitionIn ?: "hard_cut"
         }
+        val currentTransDur = when (target) {
+            "intro" -> doc.introTransitionDurSec
+            "outro" -> doc.outroTransitionDurSec
+            else -> doc.clips.getOrNull(target.toIntOrNull() ?: -1)?.transitionDurSec ?: 0.60f
+        }
         val sheetTitle = when (target) {
-            "intro" -> "選擇片頭進場轉場"
-            "outro" -> "選擇片尾退場轉場"
-            else -> "選擇鏡頭 #${(target.toIntOrNull() ?: 0) + 1} 轉場特效"
+            "intro" -> "選擇片頭進場轉場與時長"
+            "outro" -> "選擇片尾退場轉場與時長"
+            else -> "選擇鏡頭 #${(target.toIntOrNull() ?: 0) + 1} 轉場特效與時長"
         }
         TransitionPickerSheet(
             title = sheetTitle,
             currentId = currentTransId,
-            onPick = { pickedId ->
+            currentDurSec = currentTransDur,
+            onPick = { pickedId, pickedDur ->
                 vm.updateTimeline { cur ->
                     when (target) {
-                        "intro" -> cur.copy(introTransition = pickedId)
-                        "outro" -> cur.copy(outroTransition = pickedId)
+                        "intro" -> cur.copy(introTransition = pickedId, introTransitionDurSec = pickedDur)
+                        "outro" -> cur.copy(outroTransition = pickedId, outroTransitionDurSec = pickedDur)
                         else -> {
                             val idx = target.toIntOrNull() ?: -1
                             cur.copy(clips = cur.clips.mapIndexed { i, c ->
-                                if (i == idx) c.copy(transitionIn = pickedId, locked = true) else c
+                                if (i == idx) c.copy(transitionIn = pickedId, transitionDurSec = pickedDur, locked = true) else c
                             })
                         }
                     }

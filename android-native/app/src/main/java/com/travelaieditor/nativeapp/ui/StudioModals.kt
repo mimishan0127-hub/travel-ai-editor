@@ -684,11 +684,14 @@ fun SelectPeekBottomSheet(
 fun TransitionPickerSheet(
     title: String,
     currentId: String,
-    onPick: (String) -> Unit,
+    currentDurSec: Float = 0.60f,
+    onPick: (String, Float) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedCat by remember { mutableStateOf("雙鏡融合") }
+    var chosenId by remember(currentId) { mutableStateOf(currentId) }
+    var durSec by remember(currentDurSec) { mutableStateOf(currentDurSec.coerceIn(0.20f, 1.50f)) }
     val categories = listOf("全部", "雙鏡融合", "電影基礎", "動感運鏡", "幾何遮罩", "風格光效")
 
     ModalBottomSheet(
@@ -712,6 +715,49 @@ fun TransitionPickerSheet(
             ) {
                 Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 StudioBadge(text = "共 ${StudioCatalogs.TRANSITIONS.size} 種（含12種雙鏡融合）", color = TealAccent)
+            }
+
+            // Individual Transition Duration Fine-Tuner (0.2s - 1.5s)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(BgElev)
+                    .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("⏱️ 本處轉場時長", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("${"%.2f".format(durSec)} 秒", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                }
+                Slider(
+                    value = durSec,
+                    onValueChange = { v -> durSec = (v * 20f).roundToInt() / 20f },
+                    valueRange = 0.20f..1.50f,
+                    colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(0.30f to "0.3s 俐落", 0.60f to "0.6s 標準", 1.00f to "1.0s 電影", 1.40f to "1.4s 慢融").forEach { (sec, lbl) ->
+                        StudioPill(
+                            label = lbl,
+                            selected = kotlin.math.abs(durSec - sec) < 0.04f,
+                            onClick = { durSec = sec },
+                            accentColor = TealAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                StudioGradientButton(
+                    text = "✓ 套用「${StudioCatalogs.transitionById(chosenId).name}」(${"%.2f".format(durSec)}s)",
+                    onClick = { onPick(chosenId, durSec) },
+                    modifier = Modifier.fillMaxWidth(),
+                    isTeal = true
+                )
             }
 
             Row(
@@ -743,8 +789,8 @@ fun TransitionPickerSheet(
                         list.forEach { t ->
                             StudioPill(
                                 label = t.name,
-                                selected = t.id == currentId,
-                                onClick = { onPick(t.id) },
+                                selected = t.id == chosenId,
+                                onClick = { chosenId = t.id },
                                 accentColor = if (t.category == "雙鏡融合") TealAccent else BlueAccent
                             )
                         }
@@ -1006,11 +1052,14 @@ fun FullSequencePreviewDialog(
     val transAnim = remember { Animatable(1f) }
     val activeClip = doc.clips.getOrNull(currentIdx)
     val activeTransId = if (currentIdx == 0) doc.introTransition else (activeClip?.transitionIn ?: "hard_cut")
+    val activeTransDurMs = ((if (currentIdx == 0) doc.introTransitionDurSec else (activeClip?.transitionDurSec ?: 0.60f)) * 1000f)
+        .toInt()
+        .coerceIn(200, 1500)
 
     LaunchedEffect(currentIdx) {
         if (activeTransId != "hard_cut") {
             transAnim.snapTo(0f)
-            transAnim.animateTo(1f, animationSpec = tween(durationMillis = 480))
+            transAnim.animateTo(1f, animationSpec = tween(durationMillis = activeTransDurMs))
         } else {
             transAnim.snapTo(1f)
         }

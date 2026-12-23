@@ -32,13 +32,15 @@ class CinematicMotionTransitionGlEffect(
     private val baseZoom: Float = 1.0f,
     private val panX: Float = 0f,
     private val panY: Float = 0f,
-    private val transitionDurSec: Float = 0.62f
+    private val transitionInDurSec: Float = 0.62f,
+    private val transitionOutDurSec: Float = 0.62f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
+        val safeClip = clipDurationSec.coerceAtLeast(0.5f)
         return MotionTransitionShaderProgram(
             useHdr = useHdr,
-            clipDurationSec = clipDurationSec.coerceAtLeast(0.5f),
+            clipDurationSec = safeClip,
             inMode = mapTransitionToShaderMode(transitionInId),
             outMode = mapTransitionToShaderMode(transitionOutId),
             kenBurnsEnabled = kenBurnsEnabled,
@@ -46,7 +48,8 @@ class CinematicMotionTransitionGlEffect(
             baseZoom = baseZoom.coerceIn(1.0f, 2.2f),
             panX = panX.coerceIn(-0.45f, 0.45f),
             panY = panY.coerceIn(-0.45f, 0.45f),
-            transitionDurSec = kotlin.math.min(transitionDurSec, clipDurationSec.coerceAtLeast(0.5f) * 0.42f).coerceIn(0.22f, 0.85f)
+            transitionInDurSec = kotlin.math.min(transitionInDurSec, safeClip * 0.48f).coerceIn(0.20f, 1.50f),
+            transitionOutDurSec = kotlin.math.min(transitionOutDurSec, safeClip * 0.48f).coerceIn(0.20f, 1.50f)
         )
     }
 
@@ -115,7 +118,8 @@ private class MotionTransitionShaderProgram(
     private val baseZoom: Float,
     private val panX: Float,
     private val panY: Float,
-    private val transitionDurSec: Float
+    private val transitionInDurSec: Float,
+    private val transitionOutDurSec: Float
 ) : BaseGlShaderProgram(useHdr, 1) {
 
     private val glProgram: GlProgram
@@ -156,9 +160,9 @@ private class MotionTransitionShaderProgram(
         val elapsedSec = ((presentationTimeUs - firstPtsUs).coerceAtLeast(0L)) / 1_000_000f
         val normProgress = (elapsedSec / clipDurationSec).coerceIn(0f, 1f)
 
-        val inProg = if (inMode == 0) 1f else (elapsedSec / transitionDurSec).coerceIn(0f, 1f)
+        val inProg = if (inMode == 0) 1f else (elapsedSec / transitionInDurSec).coerceIn(0f, 1f)
         val remainSec = (clipDurationSec - elapsedSec).coerceAtLeast(0f)
-        val outProg = if (outMode == 0) 1f else (remainSec / transitionDurSec).coerceIn(0f, 1f)
+        val outProg = if (outMode == 0) 1f else (remainSec / transitionOutDurSec).coerceIn(0f, 1f)
 
         try {
             glProgram.use()

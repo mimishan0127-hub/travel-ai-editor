@@ -217,6 +217,8 @@ object VideoExporter {
             } else null
 
             if (doc.kenBurnsEnabled || clip.cropZoom > 1.01f || transIn != "hard_cut" || transOut != "hard_cut") {
+                val inDur = if (idx == 0) doc.introTransitionDurSec else clip.transitionDurSec
+                val outDur = if (idx == doc.clips.lastIndex) doc.outroTransitionDurSec else 0.60f
                 perClipVideoEffects.add(
                     CinematicMotionTransitionGlEffect(
                         clipDurationSec = clip.playDurationSec,
@@ -226,7 +228,9 @@ object VideoExporter {
                         prevTailBitmap = prevTailBmp,
                         baseZoom = clip.cropZoom,
                         panX = clip.cropPanX,
-                        panY = clip.cropPanY
+                        panY = clip.cropPanY,
+                        transitionInDurSec = inDur,
+                        transitionOutDurSec = outDur
                     )
                 )
             }

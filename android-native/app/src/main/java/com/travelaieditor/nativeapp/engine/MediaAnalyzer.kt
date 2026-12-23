@@ -116,43 +116,39 @@ object MediaAnalyzer {
                 val inSec = max(safeHead, centerSec - sliceLen * 0.5f)
                 val outSec = min(safeTail, inSec + sliceLen)
 
-                // Sample 3 moments inside [inSec, outSec]: Front (22%), Middle (50%), Back (78%)
-                // to intelligently locate the TRUE Golden Peak Anchor (peakSec)!
-                val tFront = (inSec + (outSec - inSec) * 0.22f).coerceIn(0.1f, max(0.1f, durSec - 0.2f))
-                val tMid = centerSec
-                val tBack = (inSec + (outSec - inSec) * 0.78f).coerceIn(0.1f, max(0.1f, durSec - 0.15f))
-
-                val frameMid = mmr.getFrameAtTime((tMid * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                val scaledMid = frameMid?.let { scaleThumb(it, 320) }
-                if (frameMid != null && frameMid != scaledMid) frameMid.recycle()
-
-                val frameFront = if (abs(tMid - tFront) >= 0.30f) {
-                    mmr.getFrameAtTime((tFront * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } else null
-                val scaledFront = frameFront?.let { scaleThumb(it, 160) }
-                if (frameFront != null && frameFront != scaledFront) frameFront.recycle()
-
-                val frameBack = if (abs(tBack - tMid) >= 0.30f) {
-                    mmr.getFrameAtTime((tBack * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } else null
-                val scaledBack = frameBack?.let { scaleThumb(it, 160) }
-                if (frameBack != null && frameBack != scaledBack) frameBack.recycle()
+                // Sample 6 high-precision moments inside [inSec, outSec]: 15% / 30% / 45% / 50% / 75% / 90%
+                // to pinpoint the TRUE Golden Peak Center (peakSec) before trimming/extending front or back!
+                val probeFracs = floatArrayOf(0.15f, 0.30f, 0.45f, 0.50f, 0.75f, 0.90f)
+                val probeLabels = arrayOf("🎯15%前段", "🎯30%前中", "🎯45%中前", "🎯50%核心", "🎯75%後中", "🎯90%壓軸")
+                val probeTimes = FloatArray(probeFracs.size) { p ->
+                    (inSec + (outSec - inSec) * probeFracs[p]).coerceIn(0.1f, max(0.1f, durSec - 0.12f))
+                }
+                val probeBmps = Array<Bitmap?>(probeFracs.size) { p ->
+                    val raw = mmr.getFrameAtTime((probeTimes[p] * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    val scaled = raw?.let { scaleThumb(it, if (p == 3) 240 else 160) }
+                    if (raw != null && raw != scaled) raw.recycle()
+                    scaled
+                }
 
                 val fallbackM = FrameMetrics(0.68f, 0f, 0.5f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
-                val mFront = scaledFront?.let { evaluateFrameQuality(it) }
-                val mMid = scaledMid?.let { evaluateFrameQuality(it) } ?: fallbackM
-                val mBack = scaledBack?.let { evaluateFrameQuality(it) }
+                val probeMetrics = Array<FrameMetrics?>(probeFracs.size) { p ->
+                    probeBmps[p]?.let { evaluateFrameQuality(it) }
+                }
 
-                val (frontMot, panXFront) = if (scaledFront != null && scaledMid != null) {
-                    computeMotionAndPan(scaledFront, scaledMid)
-                } else (0.38f to 0f)
-                val (backMot, panXBack) = if (scaledMid != null && scaledBack != null) {
-                    computeMotionAndPan(scaledMid, scaledBack)
-                } else (frontMot to panXFront)
+                // Pairwise motion & horizontal pan across all 6 probes
+                val pairMots = FloatArray(probeFracs.size - 1)
+                val pairPans = FloatArray(probeFracs.size - 1)
+                for (p in 0 until probeFracs.size - 1) {
+                    val bA = probeBmps[p]
+                    val bB = probeBmps[p + 1]
+                    val (mVal, pVal) = if (bA != null && bB != null) computeMotionAndPan(bA, bB) else (0.36f to 0f)
+                    pairMots[p] = mVal
+                    pairPans[p] = pVal
+                }
 
-                val motion = (frontMot * 0.55f + backMot * 0.45f)
-                val panX = if (abs(panXFront) >= abs(panXBack)) panXFront else panXBack
-                val tailMotion = backMot
+                val motion = pairMots.average().toFloat()
+                val panX = pairPans.maxByOrNull { abs(it) } ?: 0f
+                val tailMotion = (pairMots[pairMots.lastIndex] * 0.65f + pairMots[pairMots.lastIndex - 1] * 0.35f)
 
                 fun momentAppeal(m: FrameMetrics?, localMot: Float): Float {
                     if (m == null) return -1f
@@ -165,22 +161,31 @@ object MediaAnalyzer {
                         (if (m.isPocketOrBlown) 0.50f else 0f)
                 }
 
-                val scoreFront = momentAppeal(mFront, frontMot)
-                val scoreMid = momentAppeal(mMid, motion)
-                val scoreBack = momentAppeal(mBack, backMot)
-
-                // Pick the TRUE Golden Peak moment (Front / Mid / Back) and use its metrics & thumbnail!
-                val (peakSec, peakZoneLabel, metrics, peakThumb) = when {
-                    scoreBack >= scoreMid && scoreBack >= scoreFront && mBack != null ->
-                        Quad(tBack, "🎯後段精華", mBack, scaledBack ?: scaledMid)
-                    scoreFront >= scoreMid && scoreFront >= scoreBack && mFront != null ->
-                        Quad(tFront, "🎯前段精華", mFront, scaledFront ?: scaledMid)
-                    else ->
-                        Quad(tMid, "🎯中段精華", mMid, scaledMid)
+                var bestProbeIdx = 3
+                var bestProbeAppeal = -99f
+                for (p in probeFracs.indices) {
+                    val localMot = when (p) {
+                        0 -> pairMots[0]
+                        probeFracs.lastIndex -> pairMots[pairMots.lastIndex]
+                        else -> (pairMots[p - 1] + pairMots[p]) * 0.5f
+                    }
+                    val app = momentAppeal(probeMetrics[p], localMot)
+                    if (app > bestProbeAppeal) {
+                        bestProbeAppeal = app
+                        bestProbeIdx = p
+                    }
                 }
-                if (scaledFront != null && scaledFront != peakThumb) scaledFront.recycle()
-                if (scaledMid != null && scaledMid != peakThumb) scaledMid.recycle()
-                if (scaledBack != null && scaledBack != peakThumb) scaledBack.recycle()
+
+                val peakSec = probeTimes[bestProbeIdx]
+                val peakZoneLabel = probeLabels[bestProbeIdx]
+                val metrics = probeMetrics[bestProbeIdx] ?: probeMetrics[3] ?: fallbackM
+                val rawPeakBmp = probeBmps[bestProbeIdx] ?: probeBmps[3]
+                // Upscale winning peak thumbnail cleanly if needed, recycle all other probe bitmaps
+                val peakThumb = rawPeakBmp?.let { if (it.width < 260) scaleThumb(it, 260) else it }
+                for (p in probeBmps.indices) {
+                    val b = probeBmps[p]
+                    if (b != null && b != peakThumb) b.recycle()
+                }
 
                 val endsWithSettle = tailMotion <= 0.30f && (motion >= 0.22f || metrics.centerPop >= 0.50f)
 
@@ -447,8 +452,6 @@ object MediaAnalyzer {
         for (i in 0 until n) sum += abs(a[i] - b[i])
         return sum * 0.5f
     }
-
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private data class FrameMetrics(
         val score: Float,

@@ -214,7 +214,9 @@ object DraftStore {
                 put("lutId", timeline.lutId)
                 put("lutIntensity", timeline.lutIntensity.toDouble())
                 put("introTransition", timeline.introTransition)
+                put("introTransitionDurSec", timeline.introTransitionDurSec.toDouble())
                 put("outroTransition", timeline.outroTransition)
+                put("outroTransitionDurSec", timeline.outroTransitionDurSec.toDouble())
                 put("subtitleMode", timeline.subtitleMode.name)
                 put("mainFontId", timeline.mainFontId)
                 put("openingTitle", timeline.openingTitle)
@@ -291,6 +293,7 @@ object DraftStore {
                         put("actLabel", c.actLabel)
                         put("reason", c.reason)
                         put("transitionIn", c.transitionIn)
+                        put("transitionDurSec", c.transitionDurSec.toDouble())
                         put("keepOriginalAudio", c.keepOriginalAudio)
                         put("originalAudioGain", c.originalAudioGain.toDouble())
                         put("subtitleText", c.subtitleText)
@@ -529,6 +532,7 @@ object DraftStore {
                         actLabel = o.optString("actLabel", ""),
                         reason = o.optString("reason", ""),
                         transitionIn = o.optString("transitionIn", "hard_cut"),
+                        transitionDurSec = o.optDouble("transitionDurSec", 0.60).toFloat().coerceIn(0.20f, 1.50f),
                         keepOriginalAudio = o.optBoolean("keepOriginalAudio", true),
                         originalAudioGain = o.optDouble("originalAudioGain", 0.45).toFloat(),
                         subtitleText = o.optString("subtitleText", ""),
@@ -561,7 +565,9 @@ object DraftStore {
                 lutId = tlObj.optString("lutId", "japanese_airy"),
                 lutIntensity = tlObj.optDouble("lutIntensity", 0.75).toFloat(),
                 introTransition = tlObj.optString("introTransition", "fade_black"),
+                introTransitionDurSec = tlObj.optDouble("introTransitionDurSec", 0.60).toFloat().coerceIn(0.20f, 1.50f),
                 outroTransition = tlObj.optString("outroTransition", "fade_black"),
+                outroTransitionDurSec = tlObj.optDouble("outroTransitionDurSec", 0.60).toFloat().coerceIn(0.20f, 1.50f),
                 subtitleMode = runCatching { SubtitleMode.valueOf(tlObj.optString("subtitleMode", "TITLES_ONLY")) }.getOrDefault(SubtitleMode.TITLES_ONLY),
                 mainFontId = tlObj.optString("mainFontId", "jason_handwriting"),
                 openingTitle = tlObj.optString("openingTitle", ""),

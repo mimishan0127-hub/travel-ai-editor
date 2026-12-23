@@ -173,7 +173,7 @@ object DraftStore {
                     put("visualClutter", s.visualClutter)
                     put("fastPanBlur", s.fastPanBlur)
                     put("endsWithSettle", s.endsWithSettle)
-                    put("payoffAtBack", s.payoffAtBack)
+                    put("peakSec", s.peakSec.toDouble())
                     put("panX", s.panX.toDouble())
                     put("focusX", s.focusX.toDouble())
                     put("focusY", s.focusY.toDouble())
@@ -287,7 +287,7 @@ object DraftStore {
                         put("sceneGroupId", c.sceneGroupId)
                         put("motionScore", c.motionScore.toDouble())
                         put("endsWithSettle", c.endsWithSettle)
-                        put("payoffAtBack", c.payoffAtBack)
+                        put("peakSec", c.peakSec.toDouble())
                         put("actLabel", c.actLabel)
                         put("reason", c.reason)
                         put("transitionIn", c.transitionIn)
@@ -438,7 +438,7 @@ object DraftStore {
                         visualClutter = o.optBoolean("visualClutter", false),
                         fastPanBlur = o.optBoolean("fastPanBlur", false),
                         endsWithSettle = o.optBoolean("endsWithSettle", false),
-                        payoffAtBack = o.optBoolean("payoffAtBack", true),
+                        peakSec = o.optDouble("peakSec", ((inS + outS) * 0.5).toDouble()).toFloat(),
                         panX = o.optDouble("panX", 0.0).toFloat(),
                         focusX = o.optDouble("focusX", 0.5).toFloat(),
                         focusY = o.optDouble("focusY", 0.5).toFloat(),
@@ -525,7 +525,7 @@ object DraftStore {
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         motionScore = o.optDouble("motionScore", 0.45).toFloat(),
                         endsWithSettle = o.optBoolean("endsWithSettle", false),
-                        payoffAtBack = o.optBoolean("payoffAtBack", true),
+                        peakSec = o.optDouble("peakSec", ((inS + outS) * 0.5).toDouble()).toFloat(),
                         actLabel = o.optString("actLabel", ""),
                         reason = o.optString("reason", ""),
                         transitionIn = o.optString("transitionIn", "hard_cut"),

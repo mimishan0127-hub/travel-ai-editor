@@ -116,40 +116,73 @@ object MediaAnalyzer {
                 val inSec = max(safeHead, centerSec - sliceLen * 0.5f)
                 val outSec = min(safeTail, inSec + sliceLen)
 
-                val frameA = mmr.getFrameAtTime((centerSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                val scaledA = frameA?.let { scaleThumb(it, 320) }
-                if (frameA != null && frameA != scaledA) frameA.recycle()
+                // Sample 3 moments inside [inSec, outSec]: Front (22%), Middle (50%), Back (78%)
+                // to intelligently locate the TRUE Golden Peak Anchor (peakSec)!
+                val tFront = (inSec + (outSec - inSec) * 0.22f).coerceIn(0.1f, max(0.1f, durSec - 0.2f))
+                val tMid = centerSec
+                val tBack = (inSec + (outSec - inSec) * 0.78f).coerceIn(0.1f, max(0.1f, durSec - 0.15f))
 
-                // Second frame +0.5s later -> motion energy & horizontal pan direction (panX)
-                val nextSec = min(max(0.1f, durSec - 0.1f), centerSec + 0.5f)
-                val frameB = if (abs(nextSec - centerSec) >= 0.2f) {
-                    mmr.getFrameAtTime((nextSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val frameMid = mmr.getFrameAtTime((tMid * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val scaledMid = frameMid?.let { scaleThumb(it, 320) }
+                if (frameMid != null && frameMid != scaledMid) frameMid.recycle()
+
+                val frameFront = if (abs(tMid - tFront) >= 0.30f) {
+                    mmr.getFrameAtTime((tFront * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } else null
-                val scaledB = frameB?.let { scaleThumb(it, 128) }
-                if (frameB != null && frameB != scaledB) frameB.recycle()
+                val scaledFront = frameFront?.let { scaleThumb(it, 160) }
+                if (frameFront != null && frameFront != scaledFront) frameFront.recycle()
 
-                // Tail frame near outSec -> Action-to-Settle Payoff detection (endsWithSettle!)
-                val tailSec = min(max(0.1f, durSec - 0.15f), outSec - 0.25f)
-                val frameTail = if (abs(tailSec - nextSec) >= 0.35f) {
-                    mmr.getFrameAtTime((tailSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val frameBack = if (abs(tBack - tMid) >= 0.30f) {
+                    mmr.getFrameAtTime((tBack * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } else null
-                val scaledTail = frameTail?.let { scaleThumb(it, 128) }
-                if (frameTail != null && frameTail != scaledTail) frameTail.recycle()
+                val scaledBack = frameBack?.let { scaleThumb(it, 160) }
+                if (frameBack != null && frameBack != scaledBack) frameBack.recycle()
 
-                val metrics = scaledA?.let { evaluateFrameQuality(it) }
-                    ?: FrameMetrics(0.68f, 0f, 0.5f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
-                val (motion, panX) = if (scaledA != null && scaledB != null) {
-                    computeMotionAndPan(scaledA, scaledB)
-                } else (0.42f to 0f)
-                val tailMotion = if (scaledB != null && scaledTail != null) {
-                    computeMotionAndPan(scaledB, scaledTail).first
-                } else motion
-                scaledB?.recycle()
-                scaledTail?.recycle()
+                val fallbackM = FrameMetrics(0.68f, 0f, 0.5f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
+                val mFront = scaledFront?.let { evaluateFrameQuality(it) }
+                val mMid = scaledMid?.let { evaluateFrameQuality(it) } ?: fallbackM
+                val mBack = scaledBack?.let { evaluateFrameQuality(it) }
+
+                val (frontMot, panXFront) = if (scaledFront != null && scaledMid != null) {
+                    computeMotionAndPan(scaledFront, scaledMid)
+                } else (0.38f to 0f)
+                val (backMot, panXBack) = if (scaledMid != null && scaledBack != null) {
+                    computeMotionAndPan(scaledMid, scaledBack)
+                } else (frontMot to panXFront)
+
+                val motion = (frontMot * 0.55f + backMot * 0.45f)
+                val panX = if (abs(panXFront) >= abs(panXBack)) panXFront else panXBack
+                val tailMotion = backMot
+
+                fun momentAppeal(m: FrameMetrics?, localMot: Float): Float {
+                    if (m == null) return -1f
+                    return m.score * 0.48f +
+                        m.centerPop * 0.24f +
+                        (if (m.hasPeople) 0.15f else 0f) +
+                        (1f - localMot.coerceIn(0f, 1f)) * 0.14f -
+                        (if (m.emptyGround) 0.18f else 0f) -
+                        (if (m.visualClutter) 0.15f else 0f) -
+                        (if (m.isPocketOrBlown) 0.50f else 0f)
+                }
+
+                val scoreFront = momentAppeal(mFront, frontMot)
+                val scoreMid = momentAppeal(mMid, motion)
+                val scoreBack = momentAppeal(mBack, backMot)
+
+                // Pick the TRUE Golden Peak moment (Front / Mid / Back) and use its metrics & thumbnail!
+                val (peakSec, peakZoneLabel, metrics, peakThumb) = when {
+                    scoreBack >= scoreMid && scoreBack >= scoreFront && mBack != null ->
+                        Quad(tBack, "🎯後段精華", mBack, scaledBack ?: scaledMid)
+                    scoreFront >= scoreMid && scoreFront >= scoreBack && mFront != null ->
+                        Quad(tFront, "🎯前段精華", mFront, scaledFront ?: scaledMid)
+                    else ->
+                        Quad(tMid, "🎯中段精華", mMid, scaledMid)
+                }
+                if (scaledFront != null && scaledFront != peakThumb) scaledFront.recycle()
+                if (scaledMid != null && scaledMid != peakThumb) scaledMid.recycle()
+                if (scaledBack != null && scaledBack != peakThumb) scaledBack.recycle()
 
                 val endsWithSettle = tailMotion <= 0.30f && (motion >= 0.22f || metrics.centerPop >= 0.50f)
-                // Payoff-At-Back detection: true when the shot settles at the end OR tail is steadier than front buildup!
-                val payoffAtBack = endsWithSettle || (tailMotion <= motion * 0.85f)
 
                 // Fast Pan A->B Blur Detection: camera moved too quickly from A to B without settling!
                 val isFastPanBlur = (motion >= 0.56f && abs(panX) >= 0.45f && !endsWithSettle) ||
@@ -179,7 +212,7 @@ object MediaAnalyzer {
 
                 if (highlightScore >= maxScore) {
                     maxScore = highlightScore
-                    bestThumb = scaledA
+                    bestThumb = peakThumb
                 }
 
                 val tag = classifyColorTag(metrics, highlightScore, motion, durSec)
@@ -201,7 +234,7 @@ object MediaAnalyzer {
                 }
                 val peopleTag = if (metrics.hasPeople) " · 人物" else ""
                 val speechTag = if (videoHasSpeech) " · 🗣️人聲" else ""
-                val summary = "${metrics.lightingMood.icon}${metrics.shotScale.label} · ${(highlightScore * 100).toInt()}分 · $motTag$peopleTag$speechTag$warnTag"
+                val summary = "${metrics.lightingMood.icon}${metrics.shotScale.label} · ${(highlightScore * 100).toInt()}分 · $peakZoneLabel · $motTag$peopleTag$speechTag$warnTag"
 
                 rawSlices.add(
                     SelectClip(
@@ -224,7 +257,7 @@ object MediaAnalyzer {
                         visualClutter = metrics.visualClutter,
                         fastPanBlur = isFastPanBlur,
                         endsWithSettle = endsWithSettle,
-                        payoffAtBack = payoffAtBack,
+                        peakSec = (peakSec * 10f).toInt() / 10f,
                         panX = panX,
                         focusX = metrics.focusX,
                         focusY = metrics.focusY,
@@ -235,7 +268,7 @@ object MediaAnalyzer {
                         hasSpeech = videoHasSpeech,
                         colorSig = metrics.colorSig,
                         summary = summary,
-                        thumbnail = scaledA,
+                        thumbnail = peakThumb,
                         excluded = isAutoUnusable
                     )
                 )
@@ -414,6 +447,8 @@ object MediaAnalyzer {
         for (i in 0 until n) sum += abs(a[i] - b[i])
         return sum * 0.5f
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private data class FrameMetrics(
         val score: Float,

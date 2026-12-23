@@ -50,6 +50,46 @@ object EditorBrain {
      * 45-Second Same-Scene Burst Deduplication:
      * Keeps only the best take per burst (mustInclude is always exempted).
      */
+    /**
+     * Intelligent Peak-Centered Window Calculator:
+     * Protects the clip's true Golden Peak (peakSec — whether at front, middle, or back!)
+     * while freely trimming OR extending BOTH before and after peakSec inside [safeHead, safeTail].
+     */
+    private fun computePeakCenteredWindow(
+        sourceDur: Float,
+        origIn: Float,
+        origOut: Float,
+        peakSec: Float,
+        desiredSpan: Float,
+        minSpan: Float
+    ): Pair<Float, Float> {
+        val safeHead = if (sourceDur >= 5.0f) 0.55f else 0.10f
+        val safeTail = if (sourceDur >= 5.0f) (sourceDur - 0.55f) else sourceDur
+        val maxAvail = (safeTail - safeHead).coerceAtLeast(minSpan)
+        val span = desiredSpan.coerceIn(minSpan, min(6.8f, maxAvail))
+
+        val origSpan = (origOut - origIn).coerceAtLeast(0.5f)
+        // Preserve where the peak naturally lives inside the clip:
+        // - Peak near back (~0.78): allocates ~72% before peak, ~28% after peak -> trims front buildup first!
+        // - Peak near front (~0.22): allocates ~28% before peak, ~72% after peak -> trims trailing tail first!
+        // - Peak in middle (~0.50): symmetrically trims/extends both sides around the middle climax!
+        val relPeak = ((peakSec - origIn) / origSpan).coerceIn(0.22f, 0.78f)
+        val clampedPeak = peakSec.coerceIn(safeHead + 0.25f, max(safeHead + 0.25f, safeTail - 0.25f))
+
+        var inPt = clampedPeak - span * relPeak
+        var outPt = inPt + span
+        if (inPt < safeHead) {
+            inPt = safeHead
+            outPt = min(safeTail, inPt + span)
+        }
+        if (outPt > safeTail) {
+            outPt = safeTail
+            inPt = max(safeHead, outPt - span)
+        }
+        val finalOut = max(inPt + minSpan, outPt).coerceAtMost(sourceDur)
+        return ((inPt * 10f).roundToInt() / 10f) to ((finalOut * 10f).roundToInt() / 10f)
+    }
+
     private fun dedupSceneBursts(ordered: List<SelectClip>, burstWindowMs: Long = 45_000L): Pair<List<SelectClip>, Int> {
         if (ordered.size <= 1) return ordered to 0
         val deduped = mutableListOf<SelectClip>()
@@ -556,30 +596,17 @@ object EditorBrain {
             audioBoost: Float = 0f,
             minLenFloor: Float = 0.85f
         ): TimelineClip {
-            val safeHead = if (sel.sourceDurationSec >= 5.0f) 0.55f else 0.10f
-            val safeTail = if (sel.sourceDurationSec >= 5.0f) (sel.sourceDurationSec - 0.55f) else sel.sourceDurationSec
-            val clampedDesired = desiredLen.coerceIn(minLenFloor, 6.8f)
-            val keepBackPayoff = sel.payoffAtBack || anchorToEnd || sel.endsWithSettle
-
-            val inPt: Float
-            val outPt: Float
-            if (keepBackPayoff) {
-                // Payoff-Anchored Dynamic Trim/Extend:
-                // - If shortening to match fast music: KEEP sel.outSec (back payoff!) and TRIM FRONT BUILDUP!
-                // - If extending to match slow music: extend forward/backward into source video cleanly!
-                val targetOut = if (clampedDesired > sel.durationSec && safeTail > sel.outSec + 0.3f) {
-                    min(safeTail, sel.outSec + (clampedDesired - sel.durationSec) * 0.45f)
-                } else {
-                    sel.outSec.coerceIn(safeHead + minLenFloor, safeTail.coerceAtLeast(safeHead + minLenFloor))
-                }
-                outPt = targetOut
-                inPt = max(safeHead, outPt - clampedDesired)
-            } else {
-                // Front-anchored shot (payoff right at start): keep inSec and adjust tail!
-                inPt = sel.inSec.coerceIn(safeHead, max(safeHead, safeTail - minLenFloor))
-                outPt = min(safeTail, inPt + clampedDesired)
-            }
-            val finalOut = max(inPt + minLenFloor, outPt).coerceAtMost(sel.sourceDurationSec)
+            val effPeak = if (anchorToEnd && sel.endsWithSettle) {
+                max(sel.peakSec, sel.inSec + sel.durationSec * 0.72f)
+            } else sel.peakSec
+            val (inPt, finalOut) = computePeakCenteredWindow(
+                sourceDur = sel.sourceDurationSec,
+                origIn = sel.inSec,
+                origOut = sel.outSec,
+                peakSec = effPeak,
+                desiredSpan = desiredLen,
+                minSpan = minLenFloor
+            )
             val autoRamp = when {
                 !current.speedRampEnabled -> "none"
                 sel.colorTag == ColorTag.RED && (finalOut - inPt) >= 2.2f -> "hero_slowmo"
@@ -593,8 +620,8 @@ object EditorBrain {
                 uri = sel.uri,
                 displayName = sel.displayName,
                 sourceDurationSec = sel.sourceDurationSec,
-                inSec = (inPt * 10f).roundToInt() / 10f,
-                outSec = (finalOut * 10f).roundToInt() / 10f,
+                inSec = inPt,
+                outSec = finalOut,
                 capturedAtMs = sel.capturedAtMs,
                 speed = 1.0f,
                 speedRamp = autoRamp,
@@ -607,7 +634,7 @@ object EditorBrain {
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
                 endsWithSettle = sel.endsWithSettle,
-                payoffAtBack = sel.payoffAtBack,
+                peakSec = sel.peakSec,
                 actLabel = actLabel,
                 reason = reason,
                 transitionIn = transIn,
@@ -917,23 +944,20 @@ object EditorBrain {
             var newClip = clip
             if (abs(nearest - idealEnd) <= 0.62f) {
                 val newPlayDur = nearest - cursor
-                // Strict >=1.05s floor + Payoff-At-Back preservation (trim front buildup if shortening!)
+                // Strict >=1.05s floor + Intelligent Peak-Centered two-sided trim/extend around clip.peakSec!
                 if (newPlayDur >= 1.05f) {
                     val newRawSpan = newPlayDur * spd
-                    if (clip.payoffAtBack && newRawSpan < clip.rawDurationSec) {
-                        val newIn = max(0.15f, clip.outSec - newRawSpan)
-                        val roundedIn = (newIn * 100f).toInt() / 100f
-                        if (clip.outSec - roundedIn >= 1.0f && abs(roundedIn - clip.inSec) >= 0.05f) {
-                            newClip = clip.copy(inSec = roundedIn)
-                            snapped++
-                        }
-                    } else {
-                        val newOut = min(clip.sourceDurationSec - 0.05f, clip.inSec + newRawSpan)
-                        val roundedOut = (newOut * 100f).toInt() / 100f
-                        if (roundedOut >= clip.inSec + 1.0f && abs(roundedOut - clip.outSec) >= 0.05f) {
-                            newClip = clip.copy(outSec = roundedOut)
-                            snapped++
-                        }
+                    val (newIn, newOut) = computePeakCenteredWindow(
+                        sourceDur = clip.sourceDurationSec,
+                        origIn = clip.inSec,
+                        origOut = clip.outSec,
+                        peakSec = clip.peakSec,
+                        desiredSpan = newRawSpan,
+                        minSpan = 1.0f
+                    )
+                    if (newOut - newIn >= 1.0f && (abs(newIn - clip.inSec) >= 0.05f || abs(newOut - clip.outSec) >= 0.05f)) {
+                        newClip = clip.copy(inSec = newIn, outSec = newOut)
+                        snapped++
                     }
                 }
             }
@@ -1023,17 +1047,17 @@ object EditorBrain {
                 val dur = c.playDurationSec
                 // Eliminate any < 0.85s micro-clip stutter!
                 if (dur < 0.85f && c.sourceDurationSec > inPt + 0.95f) {
-                    outPt = min(c.sourceDurationSec - 0.1f, inPt + 0.95f * c.speed)
+                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, inPt, outPt, c.peakSec, 0.95f * c.speed, 0.90f)
+                    inPt = ni
+                    outPt = no
                 } else if (c.reason.contains("過場") && dur > 1.55f && i != working.clips.lastIndex) {
-                    // Boldly compress unimportant filler to ~1.30s — TRIM FRONT BUILDUP if payoffAtBack!
+                    // Boldly compress unimportant filler around its Golden Peak (peakSec) & donate reclaimed seconds!
                     val targetSpan = 1.35f * c.speed
                     if (outPt - inPt > targetSpan) {
                         reclaimedSec += ((outPt - inPt) - targetSpan) / c.speed.coerceAtLeast(0.5f)
-                        if (c.payoffAtBack) {
-                            inPt = max(inPt, outPt - targetSpan)
-                        } else {
-                            outPt = min(outPt, inPt + targetSpan)
-                        }
+                        val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, inPt, outPt, c.peakSec, targetSpan, 1.15f)
+                        inPt = ni
+                        outPt = no
                     }
                 }
                 c.copy(
@@ -1041,17 +1065,17 @@ object EditorBrain {
                     outSec = (outPt * 10f).roundToInt() / 10f
                 )
             }
-            // Donate reclaimed seconds to Hero / Final clips!
+            // Donate reclaimed seconds to Hero / Final clips (expanding smoothly around peakSec!)
             val stage3Final = if (reclaimedSec >= 0.4f) {
                 var pool = reclaimedSec
                 stage3Pass1.map { c ->
                     if (!c.locked && pool > 0.3f && (c.endsWithSettle || c.hasPeople || c.colorTag == ColorTag.RED)) {
                         val add = min(pool, 1.0f)
-                        val maxOut = min(c.sourceDurationSec - 0.1f, c.inSec + 6.5f * c.speed)
-                        val newOut = min(maxOut, c.outSec + add * c.speed)
-                        if (newOut > c.outSec + 0.15f) {
-                            pool -= (newOut - c.outSec) / c.speed.coerceAtLeast(0.5f)
-                            c.copy(outSec = (newOut * 10f).roundToInt() / 10f)
+                        val desiredSpan = (c.rawDurationSec + add * c.speed).coerceAtMost(6.5f * c.speed)
+                        val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, desiredSpan, c.rawDurationSec)
+                        if ((no - ni) > c.rawDurationSec + 0.15f) {
+                            pool -= ((no - ni) - c.rawDurationSec) / c.speed.coerceAtLeast(0.5f)
+                            c.copy(inSec = ni, outSec = no)
                         } else c
                     } else c
                 }
@@ -1098,6 +1122,7 @@ object EditorBrain {
                                 sceneGroupId = sel.sceneGroupId,
                                 motionScore = sel.motionScore,
                                 endsWithSettle = sel.endsWithSettle,
+                                peakSec = sel.peakSec,
                                 actLabel = "✨ 審片補鏡",
                                 reason = "第4階段審片補充：多角度高光豐富畫面",
                                 transitionIn = "cross_dissolve",

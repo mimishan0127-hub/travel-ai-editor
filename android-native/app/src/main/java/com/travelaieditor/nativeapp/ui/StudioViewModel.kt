@@ -220,9 +220,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val item = MediaAnalyzer.analyzeMusic(ctx, uri)
                     _state.update { st ->
                         val nextMusic = st.musicList + item
-                        val updatedPlan = if (st.timeline.musicPlan.musicItem == null) {
-                            st.timeline.musicPlan.copy(musicItem = item, startOffsetSec = 0f)
-                        } else st.timeline.musicPlan
+                        val updatedPlan = st.timeline.musicPlan.copy(
+                            musicItem = item,
+                            startOffsetSec = 0f,
+                            userAnchors = emptyList()
+                        )
                         st.copy(
                             musicList = nextMusic,
                             timeline = st.timeline.copy(musicPlan = updatedPlan)
@@ -776,5 +778,48 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         runJob(0)
+    }
+
+    /**
+     * CapCut-style Split at Playhead: slices the clip under playheadSec into two independent clips!
+     */
+    fun splitClipAtPlayhead(playheadSec: Float) {
+        val clips = _state.value.timeline.clips
+        if (clips.isEmpty()) return
+        var cursor = 0f
+        var targetIdx = -1
+        var localPlayOffset = 0f
+        for (i in clips.indices) {
+            val dur = clips[i].playDurationSec
+            if (playheadSec >= cursor && playheadSec <= cursor + dur) {
+                targetIdx = i
+                localPlayOffset = playheadSec - cursor
+                break
+            }
+            cursor += dur
+        }
+        if (targetIdx < 0) return
+        val clip = clips[targetIdx]
+        val minPart = 0.55f
+        if (localPlayOffset < minPart || (clip.playDurationSec - localPlayOffset) < minPart) {
+            notify("✂️ 請將白線移至鏡頭中段再分割（每段需至少 0.6s）")
+            return
+        }
+        val splitSourceSec = clip.inSec + localPlayOffset * clip.speed.coerceAtLeast(0.5f)
+        val roundedSplit = ((splitSourceSec * 10f).toInt()) / 10f
+        val leftClip = clip.copy(outSec = roundedSplit)
+        val rightClip = clip.copy(
+            clipId = java.util.UUID.randomUUID().toString(),
+            inSec = roundedSplit,
+            transitionIn = "hard_cut"
+        )
+        updateTimeline { cur ->
+            val mut = cur.clips.toMutableList()
+            mut[targetIdx] = leftClip
+            mut.add(targetIdx + 1, rightClip)
+            cur.copy(clips = mut)
+        }
+        selectClip(targetIdx + 1)
+        notify("✂️ 已於 ${"%.1f".format(playheadSec)}s 分割為 2 段（可按 ↶ 復原）")
     }
 }

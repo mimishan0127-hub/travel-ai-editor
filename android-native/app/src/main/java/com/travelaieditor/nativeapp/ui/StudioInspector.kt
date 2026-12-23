@@ -165,12 +165,53 @@ fun DirectorAndMusicPanel(
 }
 
 @Composable
-fun ColorAndTextPanel(
+fun MusicOnlySheetContent(
     state: StudioUiState,
-    vm: StudioViewModel
+    vm: StudioViewModel,
+    onPickMusic: () -> Unit = {}
 ) {
     val doc = state.timeline
-    var subTab by remember { mutableIntStateOf(0) } // 0: 20 LUTs, 1: Overlays, 2: Subtitles
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(BgElev)
+            .border(
+                1.dp,
+                if (doc.muteAllOriginalAudio) DangerRed else BorderCol,
+                RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                if (doc.muteAllOriginalAudio) "🔇 已全片關閉原片聲音（純配樂）" else "🔊 目前保留原片環境音／人聲",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (doc.muteAllOriginalAudio) Color(0xFFFCA5A5) else TextPrimary
+            )
+            Text("一鍵靜音所有影片原聲，只保留背景配樂", fontSize = 10.sp, color = MutedText)
+        }
+        StudioPill(
+            label = if (doc.muteAllOriginalAudio) "已靜音" else "關閉原音",
+            selected = doc.muteAllOriginalAudio,
+            onClick = { vm.updateTimeline { it.copy(muteAllOriginalAudio = !it.muteAllOriginalAudio) } },
+            accentColor = DangerRed
+        )
+    }
+    MusicFineTunePanel(state = state, vm = vm, onPickMusic = onPickMusic)
+}
+
+@Composable
+fun ColorAndTextPanel(
+    state: StudioUiState,
+    vm: StudioViewModel,
+    initialTab: Int = 0
+) {
+    val doc = state.timeline
+    var subTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0: 20 LUTs, 1: Overlays, 2: Subtitles
 
     StudioCard {
         StudioSegmentedTabs(

@@ -48,8 +48,8 @@ class CinematicMotionTransitionGlEffect(
             baseZoom = baseZoom.coerceIn(1.0f, 2.2f),
             panX = panX.coerceIn(-0.45f, 0.45f),
             panY = panY.coerceIn(-0.45f, 0.45f),
-            transitionInDurSec = kotlin.math.min(transitionInDurSec, safeClip * 0.48f).coerceIn(0.20f, 1.50f),
-            transitionOutDurSec = kotlin.math.min(transitionOutDurSec, safeClip * 0.48f).coerceIn(0.20f, 1.50f)
+            transitionInDurSec = kotlin.math.min(transitionInDurSec, safeClip * 0.85f).coerceIn(0.25f, 5.00f),
+            transitionOutDurSec = kotlin.math.min(transitionOutDurSec, safeClip * 0.85f).coerceIn(0.25f, 5.00f)
         )
     }
 

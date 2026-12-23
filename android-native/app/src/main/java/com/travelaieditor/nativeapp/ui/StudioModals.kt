@@ -691,7 +691,7 @@ fun TransitionPickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedCat by remember { mutableStateOf("雙鏡融合") }
     var chosenId by remember(currentId) { mutableStateOf(currentId) }
-    var durSec by remember(currentDurSec) { mutableStateOf(currentDurSec.coerceIn(0.20f, 1.50f)) }
+    var durSec by remember(currentDurSec) { mutableStateOf(currentDurSec.coerceIn(0.50f, 5.00f)) }
     val categories = listOf("全部", "雙鏡融合", "電影基礎", "動感運鏡", "幾何遮罩", "風格光效")
 
     ModalBottomSheet(
@@ -732,20 +732,20 @@ fun TransitionPickerSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("⏱️ 本處轉場時長", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
-                    Text("${"%.2f".format(durSec)} 秒", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text("⏱️ 本處轉場時長（0.5 – 5.0 秒）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("${"%.1f".format(durSec)} 秒", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                 }
                 Slider(
-                    value = durSec,
-                    onValueChange = { v -> durSec = (v * 20f).roundToInt() / 20f },
-                    valueRange = 0.20f..1.50f,
+                    value = durSec.coerceIn(0.50f, 5.00f),
+                    onValueChange = { v -> durSec = (v * 10f).roundToInt() / 10f },
+                    valueRange = 0.50f..5.00f,
                     colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(0.30f to "0.3s 俐落", 0.60f to "0.6s 標準", 1.00f to "1.0s 電影", 1.40f to "1.4s 慢融").forEach { (sec, lbl) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(0.5f to "0.5s", 1.0f to "1.0s", 2.0f to "2.0s", 3.5f to "3.5s", 5.0f to "5.0s").forEach { (sec, lbl) ->
                         StudioPill(
                             label = lbl,
-                            selected = kotlin.math.abs(durSec - sec) < 0.04f,
+                            selected = kotlin.math.abs(durSec - sec) < 0.08f,
                             onClick = { durSec = sec },
                             accentColor = TealAccent,
                             modifier = Modifier.weight(1f)
@@ -753,7 +753,7 @@ fun TransitionPickerSheet(
                     }
                 }
                 StudioGradientButton(
-                    text = "✓ 套用「${StudioCatalogs.transitionById(chosenId).name}」(${"%.2f".format(durSec)}s)",
+                    text = "✓ 套用「${StudioCatalogs.transitionById(chosenId).name}」(${"%.1f".format(durSec)}s)",
                     onClick = { onPick(chosenId, durSec) },
                     modifier = Modifier.fillMaxWidth(),
                     isTeal = true
@@ -1054,7 +1054,7 @@ fun FullSequencePreviewDialog(
     val activeTransId = if (currentIdx == 0) doc.introTransition else (activeClip?.transitionIn ?: "hard_cut")
     val activeTransDurMs = ((if (currentIdx == 0) doc.introTransitionDurSec else (activeClip?.transitionDurSec ?: 0.60f)) * 1000f)
         .toInt()
-        .coerceIn(200, 1500)
+        .coerceIn(500, 5000)
 
     LaunchedEffect(currentIdx) {
         if (activeTransId != "hard_cut") {

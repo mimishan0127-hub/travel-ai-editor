@@ -407,13 +407,16 @@ object EditorBrain {
             preferSettle: Boolean,
             targetEnergy: Float,
             prevSel: SelectClip?,
-            allowVariation: Boolean = true
+            allowVariation: Boolean = true,
+            needStaticComma: Boolean = false
         ): SelectClip {
             val ranked = group.sortedByDescending { g ->
                 var v = prefScore(g)
                 if (g.mustInclude) v += 2.5f
                 if (g.rollType == desiredRoll) v += 0.32f
                 if (preferSettle && g.endsWithSettle) v += 0.45f
+                // Pro-Editor Static/Dynamic Breathing Comma: after 3 dynamic shots, reward a calm steady shot!
+                if (needStaticComma && g.motionScore <= 0.32f) v += 0.38f
                 // Audio-Visual Momentum Coupling
                 v += 0.22f * (1f - abs(targetEnergy - g.motionScore))
                 if (prevSel != null) {
@@ -438,84 +441,93 @@ object EditorBrain {
             if (!allowVariation || varSeed == 0 || ranked.size <= 1 || ranked.first().mustInclude) {
                 return ranked.first()
             }
-            // Director Variation Seed rotates top-2 / top-3 alternates cleanly!
             val pickIdx = varSeed % min(3, ranked.size)
             return ranked[pickIdx]
         }
 
-        // Stage 2: Pick Opening Hook (honors 3-Second Retention Shield + all 6 HookStyles)
+        // Stage 2 (Pro-Editor "先釘兩端"): PIN OUTRO ANCHOR FIRST so the best closing shot is NEVER wasted in the middle!
+        val pinnedOutro: SelectClip? = if (chapters.size >= 2) {
+            val latePool = chapters.takeLast(min(3, chapters.size)).flatten()
+            latePool.maxByOrNull { g ->
+                prefScore(g) +
+                    (if (g.endsWithSettle) 0.50f else 0f) +
+                    (if (g.lightingMood == LightingMood.GOLDEN_HOUR || g.lightingMood == LightingMood.NIGHT) 0.26f else 0f) +
+                    (if (g.shotScale == ShotScale.WIDE) 0.18f else 0f) +
+                    (if (g.motionScore <= 0.32f) 0.15f else 0f)
+            }
+        } else null
+        val chaptersForHookAndBody = if (pinnedOutro != null && chapters.size >= 3) {
+            chapters.map { grp -> grp.filter { it.videoId != pinnedOutro.videoId } }.filter { it.isNotEmpty() }
+        } else chapters
+
+        // Pick Opening Hook (honors 3-Second Retention Shield + all 6 HookStyles)
         val theme = current.theme
         val teaserClips = mutableListOf<SelectClip>()
         val hookClip: SelectClip
         val bodyChapters: List<List<SelectClip>>
         when (current.hookStyle) {
             HookStyle.CHRONOLOGICAL -> {
-                val ch0 = chapters.first()
+                val ch0 = chaptersForHookAndBody.first()
                 hookClip = if (current.threeSecShieldEnabled) {
-                    // 3-Second Retention Shield: pick the sharpest, non-walking, highest-appeal shot in Chapter 1!
                     val strong = ch0.filter { !it.emptyGround && !it.visualClutter }
                     (strong.ifEmpty { ch0 }).maxByOrNull { prefScore(it) + it.centerPop * 0.25f } ?: ch0.first()
                 } else {
                     pickFromChapter(ch0, theme.openingRoll, false, musicEnergyAt(0f), null)
                 }
-                bodyChapters = chapters.drop(1)
+                bodyChapters = chaptersForHookAndBody.drop(1)
             }
             HookStyle.ESTABLISHING_WIDE -> {
-                val early = chapters.take(3).flatten()
+                val early = chaptersForHookAndBody.take(3).flatten()
                 val wides = early.filter { it.shotScale == ShotScale.WIDE || it.rollType == "B" }
                 hookClip = (wides.ifEmpty { early }).maxByOrNull { prefScore(it) } ?: early.first()
-                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
             HookStyle.VISUAL -> {
-                val tops = chapters.map { pickFromChapter(it, "A", true, 0.8f, null) }
+                val tops = chaptersForHookAndBody.map { pickFromChapter(it, "A", true, 0.8f, null) }
                 hookClip = tops.maxByOrNull { prefScore(it) + if (it.colorTag == ColorTag.RED) 0.35f else 0f } ?: tops.first()
-                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
             HookStyle.MONTAGE_TEASER -> {
-                val tops = chapters.map { pickFromChapter(it, "A", false, 0.85f, null) }
+                val tops = chaptersForHookAndBody.map { pickFromChapter(it, "A", false, 0.85f, null) }
                     .sortedByDescending { prefScore(it) }
                 val picks = tops.take(min(3, tops.size))
                 hookClip = picks.first()
                 if (picks.size > 1) teaserClips.addAll(picks.drop(1))
                 val teaserVids = picks.map { it.videoId }.toSet()
-                bodyChapters = chapters.filter { grp -> grp.none { it.videoId in teaserVids } }.ifEmpty { chapters.drop(1) }
+                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId in teaserVids } }.ifEmpty { chaptersForHookAndBody.drop(1) }
             }
             HookStyle.STORY -> {
-                val peopleOrDetail = candidates.filter { it.hasPeople || it.colorTag == ColorTag.YELLOW || it.shotScale == ShotScale.CLOSE_UP }
+                val peopleOrDetail = candidates.filter { it.videoId != pinnedOutro?.videoId && (it.hasPeople || it.colorTag == ColorTag.YELLOW || it.shotScale == ShotScale.CLOSE_UP) }
                 hookClip = (peopleOrDetail.ifEmpty { candidates }).maxByOrNull { prefScore(it) } ?: candidates.first()
-                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
             HookStyle.ASMR -> {
-                val calmAmbient = candidates.filter { it.motionScore <= 0.38f }
+                val calmAmbient = candidates.filter { it.videoId != pinnedOutro?.videoId && it.motionScore <= 0.38f }
                 hookClip = (calmAmbient.ifEmpty { candidates }).maxByOrNull {
                     prefScore(it) + (if (it.hasSpeech) 0.25f else 0f) + (0.4f - it.motionScore)
                 } ?: candidates.first()
-                bodyChapters = chapters.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
+                bodyChapters = chaptersForHookAndBody.filter { grp -> grp.none { it.videoId == hookClip.videoId } }
             }
         }
 
-        // Stage 3: Pick clips across chapters with Landmark Fairness Quota & Far+Near Micro-Montage
+        // Stage 3: Pick middle clips across chapters with Static/Dynamic Breathing Comma & Landmark Fairness Quota
         var bodyPicks = mutableListOf<SelectClip>()
         var lastPicked = hookClip
+        var consecutiveDynamic = if (hookClip.motionScore >= 0.46f) 1 else 0
         val bodyPattern = theme.bodyPattern
 
         bodyChapters.forEachIndexed { cIdx, grp ->
-            val isLast = cIdx == bodyChapters.lastIndex
             val wantRoll = bodyPattern[cIdx % bodyPattern.size]
             val estT = targetSec * ((cIdx + 1f) / max(1, bodyChapters.size + 1))
-            val chosen = if (isLast) {
-                // Cinema Ending Formula: prefer endsWithSettle + GoldenHour/Night/Wide closing payoff!
-                grp.maxByOrNull { g ->
-                    prefScore(g) +
-                        (if (g.endsWithSettle) 0.45f else 0f) +
-                        (if (g.lightingMood == LightingMood.GOLDEN_HOUR || g.lightingMood == LightingMood.NIGHT) 0.22f else 0f) +
-                        (if (g.shotScale == ShotScale.WIDE) 0.14f else 0f)
-                } ?: grp.first()
-            } else {
-                pickFromChapter(grp, wantRoll, false, musicEnergyAt(estT), lastPicked)
-            }
+            val needComma = consecutiveDynamic >= 3
+            val chosen = pickFromChapter(grp, wantRoll, false, musicEnergyAt(estT), lastPicked, true, needComma)
             bodyPicks.add(chosen)
+            consecutiveDynamic = if (chosen.motionScore >= 0.46f) consecutiveDynamic + 1 else 0
             lastPicked = chosen
+        }
+        // Attach the Pinned Outro Anchor at the very end (unless already present)!
+        if (pinnedOutro != null && pinnedOutro.videoId != hookClip.videoId && bodyPicks.none { it.videoId == pinnedOutro.videoId }) {
+            bodyPicks.add(pinnedOutro)
         }
 
         // Highlight vs Chronological Balance + Landmark Fairness Quota
@@ -798,7 +810,13 @@ object EditorBrain {
             } else {
                 (1.0f + (tempoFactor * tensionFactor - 1.0f) * 0.55f).coerceIn(0.78f, 1.30f)
             }
-            val paceMult = current.pacingDensity.multiplier * energyPace
+            // Pro-Editor "資訊量決定停留時間": Simple non-people Close-Up stays crisp (1.15s-1.85s); Rich Wide Panorama gets +22% reading time!
+            val infoDensityMult = when {
+                sel.shotScale == ShotScale.CLOSE_UP && !sel.hasPeople && !isFinal -> 0.72f
+                sel.shotScale == ShotScale.WIDE -> 1.22f
+                else -> 1.0f
+            }
+            val paceMult = current.pacingDensity.multiplier * energyPace * infoDensityMult
             val avgNeeded = remaining / clipsLeft.toFloat()
 
             val desired: Float
@@ -1134,10 +1152,10 @@ object EditorBrain {
                 }
             }
 
-            // ===== STAGE 5: 精修片段 (Lighting Flow Bridge & Final Polish) =====
-            onStage(ReviewStageUpdate(5, round, "5. 精修片段", "精修光影過渡橋接、景別流暢度與電影收尾餘韻..."))
+            // ===== STAGE 5: 精修片段 (Dedup + Glue Cutaway Bridge + Anti-Hypnosis Shaving + Lighting Flow) =====
+            onStage(ReviewStageUpdate(5, round, "5. 精修片段", "老手刮肉打破同節奏催眠、膠水特寫橋接與光影精修..."))
             kotlinx.coroutines.delay(120)
-            // Hard Stage 5 Dedup Pass: remove any accidental duplicate videoId!
+            // 5A. Hard Dedup Pass: zero duplicate videoId
             val seenVids5 = mutableSetOf<String>()
             val dedupedStage5 = working.clips.filter { c ->
                 if (c.locked) {
@@ -1146,7 +1164,79 @@ object EditorBrain {
                 } else {
                     seenVids5.add(c.videoId)
                 }
+            }.toMutableList()
+
+            // 5B. Pro-Editor "Glue / Cutaway Bridge": insert a crisp 1.2s Close-Up glue shot on abrupt Daylight<->Night jump!
+            if (dedupedStage5.size >= 4 && working.totalPlaySec < targetSec * 1.04f) {
+                val glueIdx = (1 until dedupedStage5.lastIndex).firstOrNull { i ->
+                    val p = dedupedStage5[i - 1]
+                    val c = dedupedStage5[i]
+                    p.sceneGroupId != c.sceneGroupId &&
+                        ((p.lightingMood == LightingMood.DAYLIGHT && c.lightingMood == LightingMood.NIGHT) ||
+                            (p.lightingMood == LightingMood.NIGHT && c.lightingMood == LightingMood.DAYLIGHT))
+                }
+                if (glueIdx != null) {
+                    val glueCand = rawUsable.firstOrNull { s ->
+                        s.videoId !in seenVids5 && !s.fastPanBlur &&
+                            (s.shotScale == ShotScale.CLOSE_UP || s.colorTag == ColorTag.GREEN) &&
+                            s.durationSec >= 1.2f
+                    }
+                    if (glueCand != null) {
+                        val (gi, go) = computePeakCenteredWindow(glueCand.sourceDurationSec, glueCand.inSec, glueCand.outSec, glueCand.peakSec, 1.25f, 1.05f)
+                        seenVids5.add(glueCand.videoId)
+                        dedupedStage5.add(
+                            glueIdx,
+                            TimelineClip(
+                                selectId = glueCand.id,
+                                videoId = glueCand.videoId,
+                                uri = glueCand.uri,
+                                displayName = glueCand.displayName,
+                                sourceDurationSec = glueCand.sourceDurationSec,
+                                inSec = gi,
+                                outSec = go,
+                                capturedAtMs = glueCand.capturedAtMs,
+                                colorTag = glueCand.colorTag,
+                                rollType = "B",
+                                shotScale = glueCand.shotScale,
+                                lightingMood = glueCand.lightingMood,
+                                hasPeople = glueCand.hasPeople,
+                                hasSpeech = glueCand.hasSpeech,
+                                sceneGroupId = glueCand.sceneGroupId,
+                                motionScore = glueCand.motionScore,
+                                endsWithSettle = glueCand.endsWithSettle,
+                                peakSec = glueCand.peakSec,
+                                actLabel = "🧩 膠水橋接",
+                                reason = "老手膠水特寫救場（切斷日夜跳躍重洗空間）",
+                                transitionIn = "hard_cut",
+                                thumbnail = glueCand.thumbnail
+                            )
+                        )
+                    }
+                }
             }
+
+            // 5C. Pro-Editor "Shaving Frames" Anti-Hypnosis Breaker:
+            // If 3 consecutive clips have nearly identical durations (within 0.45s), tighten the first 2 & expand the 3rd!
+            for (i in 2 until dedupedStage5.lastIndex) {
+                val c0 = dedupedStage5[i - 2]
+                val c1 = dedupedStage5[i - 1]
+                val c2 = dedupedStage5[i]
+                if (!c0.locked && !c1.locked && !c2.locked) {
+                    val d0 = c0.playDurationSec
+                    val d1 = c1.playDurationSec
+                    val d2 = c2.playDurationSec
+                    val spread = max(d0, max(d1, d2)) - min(d0, min(d1, d2))
+                    if (spread <= 0.45f && d0 >= 1.9f) {
+                        val (ni0, no0) = computePeakCenteredWindow(c0.sourceDurationSec, c0.inSec, c0.outSec, c0.peakSec, (d0 - 0.50f) * c0.speed, 1.15f)
+                        val (ni1, no1) = computePeakCenteredWindow(c1.sourceDurationSec, c1.inSec, c1.outSec, c1.peakSec, (d1 - 0.40f) * c1.speed, 1.15f)
+                        val (ni2, no2) = computePeakCenteredWindow(c2.sourceDurationSec, c2.inSec, c2.outSec, c2.peakSec, (d2 + 0.65f) * c2.speed, d2)
+                        dedupedStage5[i - 2] = c0.copy(inSec = ni0, outSec = no0)
+                        dedupedStage5[i - 1] = c1.copy(inSec = ni1, outSec = no1)
+                        dedupedStage5[i] = c2.copy(inSec = ni2, outSec = no2)
+                    }
+                }
+            }
+
             val stage5Clips = dedupedStage5.mapIndexed { i, c ->
                 if (c.locked || i == 0) c
                 else {
@@ -1160,7 +1250,7 @@ object EditorBrain {
             }
             working = working.copy(clips = stage5Clips)
 
-            // ===== STAGE 6: 審視全部片段 (100-Point Pro-Editor Quality Gate) =====
+            // ===== STAGE 6: 審視全部片段 (Pro-Editor Final 3-Gate Inspection: 眼睛累 / 想快轉 / 收尾發虛) =====
             val clips = working.clips
             val microStutterCnt = clips.count { it.playDurationSec < 0.85f }
             val antiStutterPts = (20 - microStutterCnt * 8).coerceIn(0, 20)
@@ -1181,17 +1271,25 @@ object EditorBrain {
                 else -> 6
             }
 
-            val fillerSec = clips.filter { it.reason.contains("過場") }.sumOf { it.playDurationSec.toDouble() }.toFloat()
-            val fillerRatio = fillerSec / max(0.1f, working.totalPlaySec)
-            val ratioPts = if (fillerRatio <= current.theme.fillerCapPct + 0.03f) 20 else 12
-
+            // Gate 1 (眼睛累): consecutive identical scales; Gate 2 (想快轉): hypnotic same-length runs or bloated close-ups; Gate 3 (收尾發虛): weak short ending
             var tripleSameScale = 0
+            var hypnoticRuns = 0
             for (i in 2 until clips.size) {
                 if (clips[i].shotScale == clips[i - 1].shotScale && clips[i].shotScale == clips[i - 2].shotScale) {
                     tripleSameScale++
                 }
+                val d0 = clips[i - 2].playDurationSec
+                val d1 = clips[i - 1].playDurationSec
+                val d2 = clips[i].playDurationSec
+                if (max(d0, max(d1, d2)) - min(d0, min(d1, d2)) <= 0.35f) hypnoticRuns++
             }
-            val varietyPts = (15 - tripleSameScale * 3).coerceIn(5, 15)
+            val bloatedCloseUps = clips.dropLast(1).count { it.shotScale == ShotScale.CLOSE_UP && !it.hasPeople && it.playDurationSec > 3.5f }
+            val weakEnding = clips.lastOrNull()?.let { it.playDurationSec < 2.4f } ?: true
+
+            val fillerSec = clips.filter { it.reason.contains("過場") }.sumOf { it.playDurationSec.toDouble() }.toFloat()
+            val fillerRatio = fillerSec / max(0.1f, working.totalPlaySec)
+            val ratioPts = (if (fillerRatio <= current.theme.fillerCapPct + 0.03f) 20 else 12) - (if (weakEnding) 4 else 0)
+            val varietyPts = (15 - tripleSameScale * 3 - hypnoticRuns * 2 - bloatedCloseUps * 2).coerceIn(3, 15)
 
             val totalScore = (antiStutterPts + beatPts + durPts + ratioPts + varietyPts).coerceIn(0, 100)
             if (totalScore >= bestScore) {
@@ -1203,7 +1301,9 @@ object EditorBrain {
             if (microStutterCnt > 0) critiques.add("仍有 $microStutterCnt 顆過短鏡")
             if (durErrRatio > 0.15f) critiques.add("總長偏差 ${(durErrRatio * 100).roundToInt()}%")
             if (beatPts < 16) critiques.add("節拍貼合度待提升")
-            if (tripleSameScale > 0) critiques.add("局部景別重複")
+            if (tripleSameScale > 0) critiques.add("眼睛累（局部同景別跳針）")
+            if (hypnoticRuns > 0 || bloatedCloseUps > 0) critiques.add("想快轉（等距催眠或特寫偏拖）")
+            if (weakEnding) critiques.add("收尾發虛（尾鏡偏短）")
 
             val passed = totalScore >= 82 || round == 3
             if (passed) {

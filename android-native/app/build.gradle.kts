@@ -66,4 +66,9 @@ dependencies {
     implementation("androidx.media3:media3-common:$media3")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
+
+    // 100% On-Device Offline Neural Network Vision (Google ML Kit Bundled Models — Zero Cloud!)
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
 }

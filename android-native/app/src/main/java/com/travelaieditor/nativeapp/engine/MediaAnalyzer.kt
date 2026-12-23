@@ -187,54 +187,49 @@ object MediaAnalyzer {
                     if (b != null && b != peakThumb) b.recycle()
                 }
 
-                val endsWithSettle = tailMotion <= 0.30f && (motion >= 0.22f || metrics.centerPop >= 0.50f)
+                val endsWithSettle = tailMotion <= 0.34f && (motion >= 0.18f || metrics.centerPop >= 0.45f)
 
-                // Fast Pan A->B Blur Detection: camera moved too quickly from A to B without settling!
-                val isFastPanBlur = (motion >= 0.56f && abs(panX) >= 0.45f && !endsWithSettle) ||
-                    (motion >= 0.72f && !endsWithSettle)
-                val isArtisticBokeh = !metrics.isPocketOrBlown && metrics.score in 0.24f..0.36f && metrics.saturation >= 0.32f && motion <= 0.35f
+                // Run REAL 100% Offline Google ML Kit Neural Network Vision (Face Detection + 400-Class Object Labeling!)
+                val vision = OnDeviceVisionAI.analyzeFrame(peakThumb)
+                val realHasPeople = vision.faceCount > 0 || vision.subjectType == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION
 
-                // PC-parity Highlight Score: rewards centerPop, settle payoff, people; penalizes empty ground, clutter & fast pan!
-                val groundPenalty = if (metrics.emptyGround) 0.16f else 0f
-                val clutterPenalty = if (metrics.visualClutter) 0.14f else 0f
-                val fastPanPenalty = if (isFastPanBlur) 0.28f else 0f
+                // Relaxed Handheld/Walking Tolerance: ONLY reject genuine extreme whip-blur (never normal walking vlogs or food shots!)
+                val isFastPanBlur = (motion >= 0.86f && !endsWithSettle && metrics.score < 0.34f && vision.faceCount == 0) ||
+                    (motion >= 0.92f && abs(panX) >= 0.65f && !endsWithSettle)
+                val isArtisticBokeh = !metrics.isPocketOrBlown && metrics.score in 0.22f..0.38f && metrics.saturation >= 0.30f && motion <= 0.42f
+
+                // Neural-Vision-Backed Highlight Score: rewards real faces, smiles, clear ML objects, settle payoff!
+                val groundPenalty = if (metrics.emptyGround && vision.faceCount == 0 && vision.subjectConfidence < 0.60f) 0.14f else 0f
+                val clutterPenalty = if (metrics.visualClutter && vision.faceCount == 0 && vision.subjectConfidence < 0.65f) 0.10f else 0f
+                val fastPanPenalty = if (isFastPanBlur) 0.25f else 0f
                 val highlightScore = (
-                    metrics.score * 0.54f +
-                        metrics.centerPop * 0.22f +
-                        (if (endsWithSettle) 0.13f else 0f) +
-                        (if (metrics.hasPeople) 0.13f else 0f) +
-                        (if (isArtisticBokeh) 0.08f else 0f) -
+                    metrics.score * 0.42f +
+                        metrics.centerPop * 0.16f +
+                        vision.subjectConfidence * 0.20f +
+                        (if (endsWithSettle) 0.10f else 0f) +
+                        (if (vision.faceCount > 0) 0.12f else 0f) +
+                        (if (vision.isSmiling) 0.08f else 0f) +
+                        (if (isArtisticBokeh) 0.06f else 0f) -
                         groundPenalty -
                         clutterPenalty -
                         fastPanPenalty
-                    ).coerceIn(0.05f, 0.99f)
+                    ).coerceIn(0.10f, 0.99f)
 
-                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, fast A->B pan blur, or no visual subject!)
-                val noVisualSubject = metrics.emptyGround && metrics.centerPop < 0.28f && !metrics.hasPeople && !videoHasSpeech
+                // Accurate Auto-Reject: ONLY reject true pocket-black/blown-out, extreme whip-blur, or truly empty/unfocused frames with ZERO detected subjects!
+                val hasClearVisionSubject = vision.faceCount > 0 || vision.subjectConfidence >= 0.56f
                 val isAutoUnusable = metrics.isPocketOrBlown ||
-                    (metrics.score < 0.28f && !isArtisticBokeh) ||
                     isFastPanBlur ||
-                    noVisualSubject ||
-                    motion > 0.85f
+                    (!hasClearVisionSubject && metrics.score < 0.24f && !isArtisticBokeh)
 
-                // On-Device 6-Class Subject Presence Classification (Zero Cloud, 100% Private)
-                val subjectType = when {
-                    isAutoUnusable -> com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
-                    metrics.hasPeople || videoHasSpeech -> com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION
-                    (metrics.lightingMood == LightingMood.INDOOR_WARM || metrics.warmth >= 0.14f) &&
-                        (metrics.shotScale == ShotScale.CLOSE_UP || metrics.shotScale == ShotScale.MEDIUM) ->
-                        com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP
-                    metrics.shotScale == ShotScale.WIDE && metrics.warmth <= 0.08f && !metrics.emptyGround ->
-                        com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY
-                    metrics.centerPop >= 0.42f && !metrics.emptyGround ->
-                        com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK
-                    else -> com.travelaieditor.nativeapp.model.SubjectType.AMBIENT_BROLL
+                val subjectType = if (isAutoUnusable) {
+                    com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
+                } else {
+                    vision.subjectType
                 }
                 val subjectClarity = if (isAutoUnusable) {
-                    0.15f
+                    0.18f
                 } else {
-                    (metrics.score * 0.45f + metrics.centerPop * 0.35f + (if (endsWithSettle) 0.15f else 0f) + (if (metrics.hasPeople) 0.10f else 0f))
-                        .coerceIn(0.30f, 0.99f)
+                    (vision.subjectConfidence * 0.55f + metrics.score * 0.30f + metrics.centerPop * 0.15f).coerceIn(0.40f, 0.99f)
                 }
 
                 if (highlightScore >= maxScore) {
@@ -242,26 +237,24 @@ object MediaAnalyzer {
                     bestThumb = peakThumb
                 }
 
-                val tag = classifyColorTag(metrics, highlightScore, motion, durSec)
-                val roll = if (metrics.hasPeople || (endsWithSettle && metrics.centerPop >= 0.48f) || tag == ColorTag.RED) "A" else "B"
+                val tag = classifyColorTag(metrics.copy(hasPeople = realHasPeople), highlightScore, motion, durSec)
+                val roll = if (realHasPeople || (endsWithSettle && metrics.centerPop >= 0.45f) || tag == ColorTag.RED) "A" else "B"
                 val motTag = when {
-                    isFastPanBlur -> "⚠️過快偏移"
-                    isArtisticBokeh -> "✨柔焦氛圍"
+                    isFastPanBlur -> "⚠️極端甩糊"
+                    isArtisticBokeh -> "✨柔焦"
                     endsWithSettle -> "定格✓"
-                    motion >= 0.62f -> "動感"
+                    motion >= 0.65f -> "動感"
                     motion <= 0.25f -> "沉穩"
                     else -> "流暢"
                 }
                 val warnTag = when {
                     isFastPanBlur -> " · 排除"
                     isAutoUnusable -> " · ⚠️廢片"
-                    metrics.emptyGround -> " · 空地"
-                    metrics.visualClutter -> " · 雜景"
                     else -> ""
                 }
-                val peopleTag = if (metrics.hasPeople) " · 人物" else ""
+                val hintTag = if (vision.tagHint.isNotBlank() && !isAutoUnusable) "(${vision.tagHint})" else ""
                 val speechTag = if (videoHasSpeech) " · 🗣️人聲" else ""
-                val summary = "${subjectType.icon}${subjectType.label} · ${metrics.shotScale.label} · ${(highlightScore * 100).toInt()}分 · $peakZoneLabel · $motTag$peopleTag$speechTag$warnTag"
+                val summary = "${subjectType.icon}${subjectType.label}$hintTag · ${(highlightScore * 100).toInt()}分 · $motTag$speechTag$warnTag"
 
                 rawSlices.add(
                     SelectClip(
@@ -291,7 +284,7 @@ object MediaAnalyzer {
                         colorTemp = metrics.warmth,
                         shotScale = metrics.shotScale,
                         lightingMood = metrics.lightingMood,
-                        hasPeople = metrics.hasPeople,
+                        hasPeople = realHasPeople,
                         hasSpeech = videoHasSpeech,
                         subjectType = subjectType,
                         subjectClarity = subjectClarity,

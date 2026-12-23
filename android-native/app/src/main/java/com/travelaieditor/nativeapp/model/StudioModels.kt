@@ -243,8 +243,8 @@ enum class PacingDensity(val id: String, val label: String, val multiplier: Floa
 }
 
 enum class TransitionStrategy(val id: String, val label: String) {
+    HARD_CUT_FOCUS("hard_cut_focus", "純粹硬切（預設手動加轉場）"),
     ENERGY_PEAKS("energy_peaks", "音樂重拍轉場"),
-    HARD_CUT_FOCUS("hard_cut_focus", "純粹克制硬切"),
     CINEMATIC_DISSOLVE("cinematic_dissolve", "柔和電影淡化")
 }
 
@@ -279,7 +279,7 @@ data class TimelineDoc(
     val variationSeed: Int = 0,
     val hookStyle: HookStyle = HookStyle.CHRONOLOGICAL,
     val pacingDensity: PacingDensity = PacingDensity.BALANCED,
-    val transitionStrategy: TransitionStrategy = TransitionStrategy.ENERGY_PEAKS,
+    val transitionStrategy: TransitionStrategy = TransitionStrategy.HARD_CUT_FOCUS,
     val kenBurnsEnabled: Boolean = true,
     val cinemaBookendsEnabled: Boolean = true,
     val autoColorMatchEnabled: Boolean = true,

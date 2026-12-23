@@ -91,8 +91,8 @@ object AestheticMemory {
         if ("DURATION_LONG" in fixedCodes) durCorr = (durCorr - 0.03f).coerceIn(0.88f, 1.14f)
 
         val totalFixes = sp.getInt("learn_total_fixes", 0) + fixedCodes.size
-        val passes90 = sp.getInt("learn_passes_90", 0) + if (finalScore >= 90) 1 else 0
-        val xpGain = (fixedCodes.size * 4) + if (finalScore >= 90) 15 else 5
+        val passes90 = sp.getInt("learn_passes_90", 0) + if (finalScore >= 95) 1 else 0
+        val xpGain = (fixedCodes.size * 4) + if (finalScore >= 95) 20 else if (finalScore >= 90) 12 else 5
         val xp = sp.getInt("director_xp", 0) + xpGain
 
         sp.edit()
@@ -124,7 +124,7 @@ object AestheticMemory {
             "標記 ★必用 或啟動 90 分自我進化審片後，大腦會持續學習你的專屬美感"
         } else {
             val parts = mutableListOf<String>()
-            if (passes90 > 0) parts.add("90分+達標 ${passes90}次")
+            if (passes90 > 0) parts.add("95分+大師達標 ${passes90}次")
             if (totalFixes > 0) parts.add("自我修正 ${totalFixes}項瑕疵")
             if (exports > 0) parts.add("完成 ${exports}支成片")
             if (bestVal > 0.01f && bestTag != null) parts.add("最愛：${bestTag.label}")

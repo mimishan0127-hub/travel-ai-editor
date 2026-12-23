@@ -407,7 +407,7 @@ private fun AiDirectorSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     StudioGradientButton(
-                        text = if (state.isReviewingDirector) "🧠 自我修復衝 90 分中..." else "🧠 啟動 90 分自我進化 AI 審片",
+                        text = if (state.isReviewingDirector) "🧠 20輪精修衝刺 95 分中..." else "🧠 啟動 95 分自我進化 AI 審片",
                         onClick = { vm.runAiDirector(nextVariation = false) },
                         enabled = !state.isReviewingDirector,
                         modifier = Modifier.weight(1f),
@@ -446,7 +446,7 @@ private fun AiDirectorSection(
                                 fontWeight = FontWeight.Bold,
                                 color = if (state.reviewLoopedBack) AmberAccent else TealAccent
                             )
-                            StudioBadge(text = "第 ${state.reviewRound}/6 輪 · 階段 ${state.reviewStage}/6", color = BlueAccent)
+                            StudioBadge(text = "第 ${state.reviewRound}/20 輪 · 目標95分", color = BlueAccent)
                         }
                         Text(state.reviewDetail, fontSize = 11.sp, color = MutedText)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {

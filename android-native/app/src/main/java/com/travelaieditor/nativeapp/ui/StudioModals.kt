@@ -568,6 +568,7 @@ fun SelectPeekBottomSheet(
     onToggleMust: () -> Unit,
     onToggleExclude: () -> Unit,
     onAppendToTimeline: () -> Unit,
+    onOverrideSubject: (com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -606,9 +607,10 @@ fun SelectPeekBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -644,6 +646,36 @@ fun SelectPeekBottomSheet(
                     },
                     modifier = Modifier.fillMaxWidth().height(220.dp)
                 )
+            }
+
+            // 1-Tap Manual AI Subject & Person-Role Override!
+            Text("🏷️ 手動校正 AI 主體分類（1 秒修正零誤差）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                com.travelaieditor.nativeapp.model.SubjectType.entries.forEach { st ->
+                    StudioPill(
+                        label = "${st.icon}${st.label}",
+                        selected = select.subjectType == st,
+                        onClick = { onOverrideSubject(st, select.personRole) },
+                        accentColor = if (st == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT) DangerRed else TealAccent
+                    )
+                }
+            }
+            Text("👥 人物角色權重", fontSize = 11.sp, color = MutedText)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                com.travelaieditor.nativeapp.model.PersonRole.entries.forEach { pr ->
+                    StudioPill(
+                        label = "${pr.icon}${pr.label}",
+                        selected = select.personRole == pr,
+                        onClick = { onOverrideSubject(select.subjectType, pr) },
+                        accentColor = if (pr == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST) AmberAccent else BlueAccent
+                    )
+                }
             }
 
             Row(

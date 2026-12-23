@@ -523,6 +523,39 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
     }
 
+    /**
+     * 1-Tap Manual AI Subject & Person-Role Override (guarantees 100% Stage-1 data accuracy!).
+     */
+    fun overrideSelectSubject(
+        selectId: String,
+        newSubject: com.travelaieditor.nativeapp.model.SubjectType,
+        newRole: com.travelaieditor.nativeapp.model.PersonRole
+    ) {
+        _state.update { st ->
+            st.copy(
+                selects = st.selects.map { s ->
+                    if (s.id != selectId) s else {
+                        val isDefect = newSubject == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
+                        val hasP = newSubject == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION ||
+                            newRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
+                            newRole == com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING
+                        val rolePrefix = if (newRole.icon.isNotBlank()) "${newRole.icon}${newRole.label}·" else ""
+                        s.copy(
+                            subjectType = newSubject,
+                            personRole = newRole,
+                            hasPeople = hasP,
+                            excluded = isDefect,
+                            subjectClarity = if (isDefect) 0.18f else maxOf(s.subjectClarity, 0.80f),
+                            summary = "$rolePrefix${newSubject.icon}${newSubject.label} · ${(s.highlightScore * 100).toInt()}分（已手動校正）"
+                        )
+                    }
+                }
+            )
+        }
+        autoSaveDraft()
+        notify("🏷️ 已更新主體分類：${newSubject.icon}${newSubject.label}")
+    }
+
     fun applyColorToSameScene(clipIdx: Int) {
         val curClip = _state.value.timeline.clips.getOrNull(clipIdx) ?: return
         val gid = curClip.sceneGroupId

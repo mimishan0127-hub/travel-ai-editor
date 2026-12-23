@@ -311,6 +311,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     onDeleteDraft = { id -> vm.deleteDraft(id) },
                     onToggleMust = vm::toggleSelectMustInclude,
                     onToggleExclude = vm::toggleSelectExcluded,
+                    onOverrideSubject = vm::overrideSelectSubject,
                     onAppendToTimeline = { sel ->
                         vm.appendSelectToTimeline(sel)
                         activeTab = 1
@@ -381,6 +382,7 @@ private fun MediaHubScreen(
     onDeleteDraft: (String) -> Unit,
     onToggleMust: (String) -> Unit,
     onToggleExclude: (String) -> Unit,
+    onOverrideSubject: (String, com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole) -> Unit,
     onAppendToTimeline: (SelectClip) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -410,6 +412,7 @@ private fun MediaHubScreen(
                 state = state,
                 onToggleMust = onToggleMust,
                 onToggleExclude = onToggleExclude,
+                onOverrideSubject = onOverrideSubject,
                 onAppendToTimeline = onAppendToTimeline
             )
         }
@@ -588,6 +591,7 @@ private fun SelectsSubScreen(
     state: StudioUiState,
     onToggleMust: (String) -> Unit,
     onToggleExclude: (String) -> Unit,
+    onOverrideSubject: (String, com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole) -> Unit,
     onAppendToTimeline: (SelectClip) -> Unit
 ) {
     var colorFilter by remember { mutableStateOf<ColorTag?>(null) }
@@ -722,6 +726,7 @@ private fun SelectsSubScreen(
             onToggleMust = { onToggleMust(peekSelect.id) },
             onToggleExclude = { onToggleExclude(peekSelect.id) },
             onAppendToTimeline = { onAppendToTimeline(peekSelect) },
+            onOverrideSubject = { st, pr -> onOverrideSubject(peekSelect.id, st, pr) },
             onDismiss = { peekSelectId = null }
         )
     }

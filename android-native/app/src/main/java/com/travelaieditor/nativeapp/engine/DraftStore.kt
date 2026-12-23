@@ -146,6 +146,13 @@ object DraftStore {
                         })
                     }
                     put("rapidBursts", rbArr)
+                    put("phrasePoints", JSONArray(m.phrasePoints.take(120).map { it.toDouble() }))
+                    put("preDropBreathSec", m.preDropBreathSec.toDouble())
+                    put("introEndSec", m.introEndSec.toDouble())
+                    put("outroStartSec", m.outroStartSec.toDouble())
+                    put("strongDownbeats", JSONArray(m.strongDownbeats.take(150).map { it.toDouble() }))
+                    put("pauseStutterPoints", JSONArray(m.pauseStutterPoints.take(40).map { it.toDouble() }))
+                    put("dynamicShiftPoints", JSONArray(m.dynamicShiftPoints.take(40).map { it.toDouble() }))
                 })
             }
             root.put("musicList", mArr)
@@ -294,6 +301,13 @@ object DraftStore {
                         put("hasSpeech", c.hasSpeech)
                         put("subjectType", c.subjectType.name)
                         put("subjectClarity", c.subjectClarity.toDouble())
+                        put("aestheticScore", c.aestheticScore.toDouble())
+                        put("detectedSignText", c.detectedSignText)
+                        put("hasActionPose", c.hasActionPose)
+                        put("audioSceneTag", c.audioSceneTag)
+                        put("personRole", c.personRole.name)
+                        put("lufsNormGain", c.lufsNormGain.toDouble())
+                        put("cropPanEndX", c.cropPanEndX.toDouble())
                         put("exposure", c.exposure.toDouble())
                         put("contrast", c.contrast.toDouble())
                         put("warmth", c.warmth.toDouble())
@@ -407,6 +421,10 @@ object DraftStore {
                         hits = List(hArr.length()) { hi -> hArr.optDouble(hi, 0.0).toFloat() }
                     )
                 }
+                val ppArr = o.optJSONArray("phrasePoints") ?: JSONArray()
+                val sdArr = o.optJSONArray("strongDownbeats") ?: JSONArray()
+                val psArr = o.optJSONArray("pauseStutterPoints") ?: JSONArray()
+                val dsArr = o.optJSONArray("dynamicShiftPoints") ?: JSONArray()
                 musicList.add(
                     MusicItem(
                         id = o.getString("id"),
@@ -420,7 +438,14 @@ object DraftStore {
                         tempoDensityCurve = tdCurve,
                         tensionCurve = tsCurve,
                         transients = transients,
-                        rapidBursts = rapidBursts
+                        rapidBursts = rapidBursts,
+                        phrasePoints = List(ppArr.length()) { idx -> ppArr.optDouble(idx, 0.0).toFloat() },
+                        preDropBreathSec = o.optDouble("preDropBreathSec", -1.0).toFloat(),
+                        introEndSec = o.optDouble("introEndSec", 8.0).toFloat(),
+                        outroStartSec = o.optDouble("outroStartSec", 0.0).toFloat(),
+                        strongDownbeats = List(sdArr.length()) { idx -> sdArr.optDouble(idx, 0.0).toFloat() },
+                        pauseStutterPoints = List(psArr.length()) { idx -> psArr.optDouble(idx, 0.0).toFloat() },
+                        dynamicShiftPoints = List(dsArr.length()) { idx -> dsArr.optDouble(idx, 0.0).toFloat() }
                     )
                 )
             }
@@ -546,11 +571,20 @@ object DraftStore {
                         lightingMood = runCatching { LightingMood.valueOf(o.optString("lightingMood", "DAYLIGHT")) }.getOrDefault(LightingMood.DAYLIGHT),
                         hasPeople = o.optBoolean("hasPeople", false),
                         hasSpeech = o.optBoolean("hasSpeech", false),
+                        personRole = runCatching { com.travelaieditor.nativeapp.model.PersonRole.valueOf(o.optString("personRole", "NONE")) }.getOrDefault(com.travelaieditor.nativeapp.model.PersonRole.NONE),
+                        subjectType = runCatching { SubjectType.valueOf(o.optString("subjectType", "AMBIENT_BROLL")) }.getOrDefault(SubjectType.AMBIENT_BROLL),
+                        subjectClarity = o.optDouble("subjectClarity", 0.65).toFloat(),
+                        aestheticScore = o.optDouble("aestheticScore", 0.68).toFloat(),
+                        detectedSignText = o.optString("detectedSignText", ""),
+                        hasActionPose = o.optBoolean("hasActionPose", false),
+                        audioSceneTag = o.optString("audioSceneTag", "clean"),
+                        lufsNormGain = o.optDouble("lufsNormGain", 1.0).toFloat(),
                         exposure = o.optDouble("exposure", 0.0).toFloat(),
                         contrast = o.optDouble("contrast", 0.0).toFloat(),
                         warmth = o.optDouble("warmth", 0.0).toFloat(),
                         cropZoom = o.optDouble("cropZoom", 1.0).toFloat(),
                         cropPanX = o.optDouble("cropPanX", 0.0).toFloat(),
+                        cropPanEndX = o.optDouble("cropPanEndX", o.optDouble("cropPanX", 0.0)).toFloat(),
                         cropPanY = o.optDouble("cropPanY", 0.0).toFloat(),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         motionScore = o.optDouble("motionScore", 0.45).toFloat(),
@@ -583,7 +617,7 @@ object DraftStore {
                 variationSeed = tlObj.optInt("variationSeed", 0),
                 hookStyle = runCatching { HookStyle.valueOf(tlObj.optString("hookStyle", "CHRONOLOGICAL")) }.getOrDefault(HookStyle.CHRONOLOGICAL),
                 pacingDensity = runCatching { PacingDensity.valueOf(tlObj.optString("pacingDensity", "BALANCED")) }.getOrDefault(PacingDensity.BALANCED),
-                transitionStrategy = runCatching { TransitionStrategy.valueOf(tlObj.optString("transitionStrategy", "ENERGY_PEAKS")) }.getOrDefault(TransitionStrategy.ENERGY_PEAKS),
+                transitionStrategy = runCatching { TransitionStrategy.valueOf(tlObj.optString("transitionStrategy", "HARD_CUT_FOCUS")) }.getOrDefault(TransitionStrategy.HARD_CUT_FOCUS),
                 kenBurnsEnabled = tlObj.optBoolean("kenBurnsEnabled", true),
                 cinemaBookendsEnabled = tlObj.optBoolean("cinemaBookendsEnabled", true),
                 autoColorMatchEnabled = tlObj.optBoolean("autoColorMatchEnabled", true),

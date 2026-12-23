@@ -178,7 +178,6 @@ object MediaAnalyzer {
                 }
 
                 val peakSec = probeTimes[bestProbeIdx]
-                val peakZoneLabel = probeLabels[bestProbeIdx]
                 val metrics = probeMetrics[bestProbeIdx] ?: probeMetrics[3] ?: fallbackM
                 val rawPeakBmp = probeBmps[bestProbeIdx] ?: probeBmps[3]
                 // Upscale winning peak thumbnail cleanly if needed, recycle all other probe bitmaps

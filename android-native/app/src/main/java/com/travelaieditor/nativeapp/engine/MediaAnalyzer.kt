@@ -110,7 +110,7 @@ object MediaAnalyzer {
                 val scaledA = frameA?.let { scaleThumb(it, 320) }
                 if (frameA != null && frameA != scaledA) frameA.recycle()
 
-                // Second frame 0.5s later to measure true visual motion energy
+                // Second frame +0.5s later -> motion energy & horizontal pan direction (panX)
                 val nextSec = min(max(0.1f, durSec - 0.1f), centerSec + 0.5f)
                 val frameB = if (abs(nextSec - centerSec) >= 0.2f) {
                     mmr.getFrameAtTime((nextSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
@@ -118,28 +118,64 @@ object MediaAnalyzer {
                 val scaledB = frameB?.let { scaleThumb(it, 128) }
                 if (frameB != null && frameB != scaledB) frameB.recycle()
 
-                val metrics = scaledA?.let { evaluateFrameQuality(it) }
-                    ?: FrameMetrics(0.68f, 0f, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
-                val motion = if (scaledA != null && scaledB != null) {
-                    computeMotionEnergy(scaledA, scaledB)
-                } else 0.42f
-                scaledB?.recycle()
+                // Tail frame near outSec -> Action-to-Settle Payoff detection (endsWithSettle!)
+                val tailSec = min(max(0.1f, durSec - 0.15f), outSec - 0.25f)
+                val frameTail = if (abs(tailSec - nextSec) >= 0.35f) {
+                    mmr.getFrameAtTime((tailSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } else null
+                val scaledTail = frameTail?.let { scaleThumb(it, 128) }
+                if (frameTail != null && frameTail != scaledTail) frameTail.recycle()
 
-                if (metrics.score >= maxScore) {
-                    maxScore = metrics.score
+                val metrics = scaledA?.let { evaluateFrameQuality(it) }
+                    ?: FrameMetrics(0.68f, 0f, 0.5f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
+                val (motion, panX) = if (scaledA != null && scaledB != null) {
+                    computeMotionAndPan(scaledA, scaledB)
+                } else (0.42f to 0f)
+                val tailMotion = if (scaledB != null && scaledTail != null) {
+                    computeMotionAndPan(scaledB, scaledTail).first
+                } else motion
+                scaledB?.recycle()
+                scaledTail?.recycle()
+
+                val endsWithSettle = tailMotion <= 0.30f && (motion >= 0.22f || metrics.centerPop >= 0.50f)
+
+                // PC-parity Highlight Score: rewards centerPop, settle payoff, people; penalizes empty ground & visual clutter!
+                val groundPenalty = if (metrics.emptyGround) 0.16f else 0f
+                val clutterPenalty = if (metrics.visualClutter) 0.14f else 0f
+                val highlightScore = (
+                    metrics.score * 0.54f +
+                        metrics.centerPop * 0.22f +
+                        (if (endsWithSettle) 0.13f else 0f) +
+                        (if (metrics.hasPeople) 0.13f else 0f) -
+                        groundPenalty -
+                        clutterPenalty
+                    ).coerceIn(0.05f, 0.99f)
+
+                // Unusable Auto-Filter (pocket black, blown-out white, severe blur, or extreme shake)
+                val isAutoUnusable = metrics.isPocketOrBlown || metrics.score < 0.28f || motion > 0.88f
+
+                if (highlightScore >= maxScore) {
+                    maxScore = highlightScore
                     bestThumb = scaledA
                 }
 
-                val tag = classifyColorTag(metrics, motion, durSec)
-                val roll = if (tag == ColorTag.RED || tag == ColorTag.YELLOW || metrics.hasPeople) "A" else "B"
+                val tag = classifyColorTag(metrics, highlightScore, motion, durSec)
+                val roll = if (metrics.hasPeople || (endsWithSettle && metrics.centerPop >= 0.48f) || tag == ColorTag.RED) "A" else "B"
                 val motTag = when {
+                    endsWithSettle -> "定格✓"
                     motion >= 0.62f -> "動感"
                     motion <= 0.25f -> "沉穩"
                     else -> "流暢"
                 }
+                val warnTag = when {
+                    isAutoUnusable -> " · ⚠️廢片"
+                    metrics.emptyGround -> " · 空地"
+                    metrics.visualClutter -> " · 雜景"
+                    else -> ""
+                }
                 val peopleTag = if (metrics.hasPeople) " · 人物" else ""
                 val speechTag = if (videoHasSpeech) " · 🗣️人聲" else ""
-                val summary = "${metrics.lightingMood.icon}${metrics.shotScale.label} · ${(metrics.score * 100).toInt()}分 · $motTag$peopleTag$speechTag"
+                val summary = "${metrics.lightingMood.icon}${metrics.shotScale.label} · ${(highlightScore * 100).toInt()}分 · $motTag$peopleTag$speechTag$warnTag"
 
                 scoredSlices.add(
                     SelectClip(
@@ -155,14 +191,24 @@ object MediaAnalyzer {
                         colorTag = tag,
                         rollType = roll,
                         qualityScore = metrics.score,
+                        highlightScore = highlightScore,
                         motionScore = motion,
+                        centerPop = metrics.centerPop,
+                        emptyGround = metrics.emptyGround,
+                        visualClutter = metrics.visualClutter,
+                        endsWithSettle = endsWithSettle,
+                        panX = panX,
+                        focusX = metrics.focusX,
+                        focusY = metrics.focusY,
+                        colorTemp = metrics.warmth,
                         shotScale = metrics.shotScale,
                         lightingMood = metrics.lightingMood,
                         hasPeople = metrics.hasPeople,
                         hasSpeech = videoHasSpeech,
                         colorSig = metrics.colorSig,
                         summary = summary,
-                        thumbnail = scaledA
+                        thumbnail = scaledA,
+                        excluded = isAutoUnusable
                     )
                 )
             }
@@ -312,6 +358,12 @@ object MediaAnalyzer {
         val warmth: Float,
         val saturation: Float,
         val meanLuma: Float,
+        val centerPop: Float,
+        val emptyGround: Boolean,
+        val visualClutter: Boolean,
+        val isPocketOrBlown: Boolean,
+        val focusX: Float,
+        val focusY: Float,
         val shotScale: ShotScale,
         val lightingMood: LightingMood,
         val hasPeople: Boolean,
@@ -329,6 +381,12 @@ object MediaAnalyzer {
         var borderEdgeSum = 0.0
         var centerCnt = 0
         var borderCnt = 0
+        var botSatSum = 0.0
+        var botLumaSum = 0.0
+        var botCnt = 0
+        var gradXSum = 0.0
+        var gradYSum = 0.0
+        var gradWeightSum = 0.0
         var skinCnt = 0
         var skyBlueCnt = 0
         var topCnt = 0
@@ -367,8 +425,7 @@ object MediaAnalyzer {
                 hist[6 + (luma * 5.99).toInt().coerceIn(0, 5)] += 1f
                 hist[12 + (sat * 5.99).toInt().coerceIn(0, 5)] += 1f
 
-                // Fast YCbCr human skin-tone detection in upper-center composition zone
-                val inCenter = x > w * 0.22f && x < w * 0.78f && y > h * 0.12f && y < h * 0.78f
+                val inCenter = x > w * 0.22f && x < w * 0.78f && y > h * 0.14f && y < h * 0.78f
                 if (inCenter) {
                     val cb = 128 - 0.168736 * ri - 0.331264 * gi + 0.5 * bi
                     val cr = 128 + 0.5 * ri - 0.418688 * gi - 0.081312 * bi
@@ -376,10 +433,14 @@ object MediaAnalyzer {
                         skinCnt++
                     }
                 }
-                // Sky / bright wide horizon detection in top 32%
                 if (y < h * 0.32f) {
                     topCnt++
                     if (b >= r * 0.95 && luma > 0.48) skyBlueCnt++
+                }
+                if (y > h * 0.55f) {
+                    botCnt++
+                    botSatSum += sat
+                    botLumaSum += luma
                 }
 
                 val edge = if (count > 0) abs(luma - prevLuma) else 0.0
@@ -389,6 +450,11 @@ object MediaAnalyzer {
                 } else {
                     borderEdgeSum += edge
                     borderCnt++
+                }
+                if (edge > 0.03) {
+                    gradXSum += (x.toDouble() / w) * edge
+                    gradYSum += (y.toDouble() / h) * edge
+                    gradWeightSum += edge
                 }
 
                 lumaSum += luma
@@ -402,21 +468,32 @@ object MediaAnalyzer {
             }
             y += step
         }
-        if (count == 0) return FrameMetrics(0.65f, 0f, 0.4f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
+        if (count == 0) return FrameMetrics(0.65f, 0f, 0.4f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
         val inv = 1f / (count * 3f)
         val normHist = hist.map { it * inv }
 
         val meanLuma = (lumaSum / count).toFloat()
         val contrast = sqrt(max(0.0, lumaSqSum / count - meanLuma * meanLuma))
-        val sharpness = min(1.0, (edgeSum / count) * 4.5)
+        val edgeDensity = edgeSum / count
+        val sharpness = min(1.0, edgeDensity * 4.5)
         val meanSat = (satSum / count).toFloat()
         val meanWarm = (warmSum / count).toFloat()
 
         val skinRatio = if (centerCnt > 0) skinCnt.toFloat() / centerCnt else 0f
         val skyRatio = if (topCnt > 0) skyBlueCnt.toFloat() / topCnt else 0f
-        val centerFocusRatio = if (borderCnt > 0 && borderEdgeSum > 0.001) {
-            (centerEdgeSum / max(1, centerCnt)) / (borderEdgeSum / borderCnt)
-        } else 1.0
+        val centerEdgeAvg = if (centerCnt > 0) centerEdgeSum / centerCnt else 0.0
+        val borderEdgeAvg = if (borderCnt > 0) borderEdgeSum / borderCnt else 0.001
+        val centerFocusRatio = centerEdgeAvg / max(0.001, borderEdgeAvg)
+        val centerPop = (centerFocusRatio * 0.48).toFloat().coerceIn(0.05f, 1.0f)
+
+        val botSat = if (botCnt > 0) (botSatSum / botCnt).toFloat() else 0.3f
+        val botLuma = if (botCnt > 0) (botLumaSum / botCnt).toFloat() else 0.5f
+        val emptyGround = botSat < 0.15f && botLuma in 0.35f..0.82f && centerPop < 0.46f
+        val visualClutter = edgeDensity > 0.14 && centerPop < 0.48f && meanSat < 0.28f
+        val isPocketOrBlown = meanLuma < 0.08f || meanLuma > 0.94f
+
+        val focusX = if (gradWeightSum > 0.01) (gradXSum / gradWeightSum).toFloat().coerceIn(0.1f, 0.9f) else 0.5f
+        val focusY = if (gradWeightSum > 0.01) (gradYSum / gradWeightSum).toFloat().coerceIn(0.1f, 0.9f) else 0.5f
 
         val hasPeople = skinRatio in 0.07f..0.48f
         val shotScale = when {
@@ -435,10 +512,16 @@ object MediaAnalyzer {
         val peopleBonus = if (hasPeople) 0.06 else 0.0
         val rawScore = (0.32 * expoScore + 0.34 * sharpness + 0.18 * min(1.0, contrast * 3.5) + 0.10 * min(1.0, meanSat * 2.0) + peopleBonus)
         return FrameMetrics(
-            score = rawScore.toFloat().coerceIn(0.35f, 0.98f),
+            score = rawScore.toFloat().coerceIn(0.15f, 0.98f),
             warmth = meanWarm,
             saturation = meanSat,
             meanLuma = meanLuma,
+            centerPop = centerPop,
+            emptyGround = emptyGround,
+            visualClutter = visualClutter,
+            isPocketOrBlown = isPocketOrBlown,
+            focusX = focusX,
+            focusY = focusY,
             shotScale = shotScale,
             lightingMood = lightingMood,
             hasPeople = hasPeople,
@@ -446,9 +529,15 @@ object MediaAnalyzer {
         )
     }
 
-    private fun computeMotionEnergy(a: Bitmap, b: Bitmap): Float {
+    /**
+     * Computes BOTH visual motion magnitude (0..1) AND horizontal camera pan direction (-1..+1)
+     * via fast 1D column-projection cross-correlation for Motion Direction Continuity!
+     */
+    private fun computeMotionAndPan(a: Bitmap, b: Bitmap): Pair<Float, Float> {
         val grid = 16
         var diffSum = 0.0
+        val colA = DoubleArray(grid)
+        val colB = DoubleArray(grid)
         var n = 0
         for (gy in 0 until grid) {
             val ya = (gy * a.height) / grid
@@ -461,17 +550,42 @@ object MediaAnalyzer {
                 val la = (Color.red(pa) * 3 + Color.green(pa) * 6 + Color.blue(pa)) / 2550.0
                 val lb = (Color.red(pb) * 3 + Color.green(pb) * 6 + Color.blue(pb)) / 2550.0
                 diffSum += abs(la - lb)
+                colA[gx] += la
+                colB[gx] += lb
                 n++
             }
         }
         val avgDiff = if (n > 0) diffSum / n else 0.1
-        return (avgDiff * 4.2).toFloat().coerceIn(0.08f, 0.98f)
+        val motion = (avgDiff * 4.2).toFloat().coerceIn(0.08f, 0.98f)
+
+        // Find horizontal shift (-3..+3 columns) minimizing column profile difference -> panX
+        var bestShift = 0
+        var bestErr = Double.MAX_VALUE
+        for (shift in -3..3) {
+            var err = 0.0
+            var cnt = 0
+            for (gx in 0 until grid) {
+                val j = gx + shift
+                if (j in 0 until grid) {
+                    err += abs(colA[gx] - colB[j])
+                    cnt++
+                }
+            }
+            val normErr = if (cnt > 0) err / cnt else Double.MAX_VALUE
+            if (normErr < bestErr) {
+                bestErr = normErr
+                bestShift = shift
+            }
+        }
+        val panX = (bestShift / 3f).coerceIn(-1f, 1f)
+        return motion to panX
     }
 
-    private fun classifyColorTag(m: FrameMetrics, motion: Float, durSec: Float): ColorTag {
+    private fun classifyColorTag(m: FrameMetrics, highlight: Float, motion: Float, durSec: Float): ColorTag {
         return when {
-            m.score >= 0.76f -> ColorTag.RED
-            m.warmth >= 0.09f -> ColorTag.YELLOW
+            m.hasPeople -> ColorTag.YELLOW
+            highlight >= 0.72f && motion <= 0.45f -> ColorTag.RED
+            m.shotScale == ShotScale.WIDE -> ColorTag.BLUE
             motion >= 0.52f || m.saturation >= 0.34f || durSec <= 5.5f -> ColorTag.GREEN
             else -> ColorTag.BLUE
         }

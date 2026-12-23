@@ -136,7 +136,13 @@ object DraftStore {
                     put("colorTag", s.colorTag.name)
                     put("rollType", s.rollType)
                     put("qualityScore", s.qualityScore.toDouble())
+                    put("highlightScore", s.highlightScore.toDouble())
                     put("motionScore", s.motionScore.toDouble())
+                    put("endsWithSettle", s.endsWithSettle)
+                    put("panX", s.panX.toDouble())
+                    put("focusX", s.focusX.toDouble())
+                    put("focusY", s.focusY.toDouble())
+                    put("colorTemp", s.colorTemp.toDouble())
                     put("shotScale", s.shotScale.name)
                     put("lightingMood", s.lightingMood.name)
                     put("hasPeople", s.hasPeople)
@@ -342,7 +348,13 @@ object DraftStore {
                         colorTag = runCatching { ColorTag.valueOf(o.getString("colorTag")) }.getOrDefault(ColorTag.BLUE),
                         rollType = o.optString("rollType", "B"),
                         qualityScore = o.optDouble("qualityScore", 0.7).toFloat(),
+                        highlightScore = o.optDouble("highlightScore", o.optDouble("qualityScore", 0.7)).toFloat(),
                         motionScore = o.optDouble("motionScore", 0.45).toFloat(),
+                        endsWithSettle = o.optBoolean("endsWithSettle", false),
+                        panX = o.optDouble("panX", 0.0).toFloat(),
+                        focusX = o.optDouble("focusX", 0.5).toFloat(),
+                        focusY = o.optDouble("focusY", 0.5).toFloat(),
+                        colorTemp = o.optDouble("colorTemp", 0.0).toFloat(),
                         shotScale = runCatching { ShotScale.valueOf(o.optString("shotScale", "MEDIUM")) }.getOrDefault(ShotScale.MEDIUM),
                         lightingMood = runCatching { LightingMood.valueOf(o.optString("lightingMood", "DAYLIGHT")) }.getOrDefault(LightingMood.DAYLIGHT),
                         hasPeople = o.optBoolean("hasPeople", false),

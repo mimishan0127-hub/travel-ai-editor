@@ -16,22 +16,29 @@ enum class AspectRatioMode(val label: String, val width1080: Int, val height1080
     LANDSCAPE_16_9("16:9 橫式電影", 1920, 1080, 3840, 2160)
 }
 
-enum class ContentTheme(val id: String, val label: String, val desc: String, val avgClipSec: Float) {
-    TRAVEL_VLOG("travel_vlog", "✈️ 旅遊 Vlog", "大景建立 → 細節 → 亮點體驗 → 餘韻收尾", 3.4f),
-    FOOD_EXPLORE("food_explore", "🍜 美食探店", "門面氛圍 → 料理特寫 → 入口情緒", 2.6f),
-    ATTRACTION_GUIDE("attraction_guide", "🏯 景點介紹", "地標建立 → 動線探索 → 必拍亮點", 3.2f),
-    EVENT_RECORD("event_record", "🎉 活動紀錄", "快節奏現場高光與互動瞬間", 2.4f),
-    FRIENDS_HANGOUT("friends_hangout", "👯 朋友出遊", "人物互動笑聲與自然生活感", 2.9f)
+enum class ContentTheme(
+    val id: String,
+    val label: String,
+    val desc: String,
+    val avgClipSec: Float,
+    val openingRoll: String,
+    val bodyPattern: List<String>
+) {
+    TRAVEL_VLOG("travel_vlog", "✈️ 旅遊 Vlog", "大景建立(B) → 沿途細節(B) → 景點亮點體驗(A) → 呼吸空景(B) → 餘韻收尾", 3.4f, "B", listOf("B", "A", "A", "B")),
+    FOOD_EXPLORE("food_explore", "🍜 美食探店", "門面氛圍(B) → 料理特寫(A) → 入口情緒(A) → 環境呼吸(B)", 2.6f, "B", listOf("A", "A", "B", "A")),
+    ATTRACTION_GUIDE("attraction_guide", "🏯 景點介紹", "地標建立(B) → 建築細節(B) → 必做體驗(A) → 標誌性大景收尾", 3.2f, "B", listOf("B", "A", "B", "A")),
+    EVENT_RECORD("event_record", "🎉 活動紀錄", "場地人潮(B) → 高光快剪(A) → 笑臉特寫(A) → 圓滿收尾", 2.4f, "B", listOf("A", "A", "A", "B")),
+    FRIENDS_HANGOUT("friends_hangout", "👯 朋友出遊", "人物聚會(A) → 互動笑聲(A) → 環境美食呼吸(B) → 溫馨道別", 2.9f, "A", listOf("A", "A", "B", "A"))
 }
 
-enum class CoreEmotion(val id: String, val label: String, val defaultLutId: String) {
-    WARM_HEALING("warm_healing", "巷弄探店・溫暖治癒", "japanese_airy"),
-    EPIC_WILDERNESS("epic_wilderness", "壯麗荒野・史詩震撼", "cinematic_teal_orange"),
-    FAST_EXPLORE("fast_explore", "高密度探索・動感旅遊", "tokyo_street"),
-    CINEMATIC_MEMORY("cinematic_memory", "電影感・緩慢餘韻", "fuji_classic_chrome"),
-    NOSTALGIC_FILM("nostalgic_film", "復古底片・懷舊散步", "kodak_portra_gold"),
-    JOYFUL_UPBEAT("joyful_upbeat", "輕快愉悅・陽光活力", "island_aqua"),
-    SERENE_ZEN("serene_zen", "靜謐禪意・古寺漫遊", "kyoto_cyan_film")
+enum class CoreEmotion(val id: String, val label: String, val defaultLutId: String, val fastBurst: Int = 3) {
+    WARM_HEALING("warm_healing", "巷弄探店・溫暖治癒", "japanese_airy", 3),
+    EPIC_WILDERNESS("epic_wilderness", "壯麗荒野・史詩震撼", "cinematic_teal_orange", 4),
+    FAST_EXPLORE("fast_explore", "高密度探索・動感旅遊", "tokyo_street", 4),
+    CINEMATIC_MEMORY("cinematic_memory", "電影感・緩慢餘韻", "fuji_classic_chrome", 2),
+    NOSTALGIC_FILM("nostalgic_film", "復古底片・懷舊散步", "kodak_portra_gold", 3),
+    JOYFUL_UPBEAT("joyful_upbeat", "輕快愉悅・陽光活力", "island_aqua", 4),
+    SERENE_ZEN("serene_zen", "靜謐禪意・古寺漫遊", "kyoto_cyan_film", 2)
 }
 
 data class LutPreset(
@@ -109,7 +116,16 @@ data class SelectClip(
     val colorTag: ColorTag,
     val rollType: String, // "A" or "B"
     val qualityScore: Float,
+    val highlightScore: Float = qualityScore,
     val motionScore: Float = 0.45f,
+    val centerPop: Float = 0.5f,
+    val emptyGround: Boolean = false,
+    val visualClutter: Boolean = false,
+    val endsWithSettle: Boolean = false,
+    val panX: Float = 0f,
+    val focusX: Float = 0.5f,
+    val focusY: Float = 0.5f,
+    val colorTemp: Float = 0f,
     val shotScale: ShotScale = ShotScale.MEDIUM,
     val lightingMood: LightingMood = LightingMood.DAYLIGHT,
     val hasPeople: Boolean = false,
@@ -150,7 +166,9 @@ data class TimelineClip(
     val cropPanY: Float = 0f, // -0.45..+0.45
     val sceneGroupId: Int = 0,
     val motionScore: Float = 0.45f,
+    val endsWithSettle: Boolean = false,
     val actLabel: String = "",
+    val reason: String = "",
     val transitionIn: String = "hard_cut",
     val keepOriginalAudio: Boolean = true,
     val originalAudioGain: Float = 0.45f,

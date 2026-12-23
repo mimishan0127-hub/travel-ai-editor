@@ -567,8 +567,8 @@ private fun SelectsSubScreen(
     val filtered = remember(state.selects, colorFilter, highScoreOnly, sortByScore) {
         state.selects
             .filter { colorFilter == null || it.colorTag == colorFilter }
-            .filter { !highScoreOnly || it.qualityScore >= 0.70f }
-            .let { list -> if (sortByScore) list.sortedByDescending { it.qualityScore } else list }
+            .filter { !highScoreOnly || it.highlightScore >= 0.70f }
+            .let { list -> if (sortByScore) list.sortedByDescending { it.highlightScore } else list }
     }
     val peekSelect = state.selects.firstOrNull { it.id == peekSelectId }
 

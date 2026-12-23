@@ -177,9 +177,9 @@ fun ClipTrimBottomSheet(
                         StudioBadge(text = "實播 ${"%.1f".format(clip.playDurationSec)}s", color = TealAccent)
                     }
                     Text(
-                        text = clip.displayName,
+                        text = if (clip.reason.isNotBlank()) clip.reason else clip.displayName,
                         fontSize = 11.sp,
-                        color = MutedText,
+                        color = if (clip.reason.isNotBlank()) TealAccent else MutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

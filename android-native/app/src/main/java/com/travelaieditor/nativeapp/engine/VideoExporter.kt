@@ -51,6 +51,20 @@ import java.util.Locale
 @UnstableApi
 object VideoExporter {
 
+    @Volatile
+    private var activeTransformer: Transformer? = null
+
+    @Volatile
+    private var cancelRequested: Boolean = false
+
+    fun cancelActiveExport() {
+        cancelRequested = true
+        try {
+            activeTransformer?.cancel()
+        } catch (_: Exception) {}
+        activeTransformer = null
+    }
+
     fun estimateBitrateMbps(is4K: Boolean, quality: Int, fps: Int): Int {
         val q = ((quality.coerceIn(30, 100) - 30) / 70f)
         val base = if (is4K) (16f + q * 28f) else (6f + q * 14f)
@@ -73,6 +87,7 @@ object VideoExporter {
             onError("時間軸尚無鏡頭，請先點「啟動 AI 剪輯大腦」或加入鏡頭")
             return
         }
+        if (!safeMode) cancelRequested = false
 
         val outW = if (is4K) doc.aspectRatio.width4k else doc.aspectRatio.width1080
         val outH = if (is4K) doc.aspectRatio.height4k else doc.aspectRatio.height1080
@@ -321,6 +336,11 @@ object VideoExporter {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     finished = true
+                    activeTransformer = null
+                    if (cancelRequested) {
+                        tempFile.delete()
+                        return
+                    }
                     try {
                         val suffix = if (cleanNoText) "${doc.projectName}_無字純淨版" else doc.projectName
                         val saved = saveToGallery(context, tempFile, suffix, is4K)
@@ -342,7 +362,12 @@ object VideoExporter {
                     exportException: ExportException
                 ) {
                     finished = true
+                    activeTransformer = null
                     tempFile.delete()
+                    if (cancelRequested) {
+                        onError("已取消匯出")
+                        return
+                    }
                     // Automatic 1-shot Safe Compatibility Retry if Muxer/Encoder fails!
                     if (!safeMode) {
                         onProgress(0.05f, "正在切換高相容硬體模式自動重試...")
@@ -368,6 +393,7 @@ object VideoExporter {
             })
             .build()
 
+        activeTransformer = transformer
         onProgress(0.02f, "啟動手機硬體加速算圖（${if (is4K) "4K" else "1080p"}）...")
         transformer.start(composition, tempFile.absolutePath)
 

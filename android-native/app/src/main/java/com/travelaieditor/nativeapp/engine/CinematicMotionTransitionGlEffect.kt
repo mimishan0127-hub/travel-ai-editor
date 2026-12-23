@@ -46,7 +46,7 @@ class CinematicMotionTransitionGlEffect(
             baseZoom = baseZoom.coerceIn(1.0f, 2.2f),
             panX = panX.coerceIn(-0.45f, 0.45f),
             panY = panY.coerceIn(-0.45f, 0.45f),
-            transitionDurSec = transitionDurSec.coerceIn(0.28f, 1.2f)
+            transitionDurSec = kotlin.math.min(transitionDurSec, clipDurationSec.coerceAtLeast(0.5f) * 0.42f).coerceIn(0.22f, 0.85f)
         )
     }
 
@@ -187,6 +187,9 @@ private class MotionTransitionShaderProgram(
             if (prevTexId != 0) {
                 GLES20.glDeleteTextures(1, intArrayOf(prevTexId), 0)
                 prevTexId = 0
+            }
+            if (prevTailBitmap != null && !prevTailBitmap.isRecycled) {
+                prevTailBitmap.recycle()
             }
             glProgram.delete()
         } catch (e: Exception) {

@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1131,6 +1132,7 @@ private fun ColorAndTextStudioScreen(
 
                     val bottomEdgeTarget = if (showSafeZone && isVert) 78f else 92f
                     doc.overlays.filter { it.enabled && it.text.isNotBlank() }.forEach { ov ->
+                        val latestOv by rememberUpdatedState(ov)
                         val boxSz = overlaySizes[ov.id] ?: IntSize(120, 36)
                         val pxX = (stageSize.width * (ov.posXPct / 100f)).roundToInt()
                         val pxY = (stageSize.height * (ov.posYPct / 100f)).roundToInt()
@@ -1149,19 +1151,24 @@ private fun ColorAndTextStudioScreen(
                                 .border(1.dp, if (state.selectedOverlayId == ov.id) TealAccent else Color.Transparent, RoundedCornerShape(6.dp))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                 .pointerInput(ov.id, stageSize, bottomEdgeTarget) {
-                                    var rawX = ov.posXPct
-                                    var rawY = ov.posYPct
-                                    var rawSize = ov.fontSizePct
+                                    var rawX = latestOv.posXPct
+                                    var rawY = latestOv.posYPct
                                     detectTransformGestures { _, pan, zoom, _ ->
                                         vm.selectOverlay(ov.id)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastOverlayGestureMs > 300L) {
+                                            rawX = latestOv.posXPct
+                                            rawY = latestOv.posYPct
+                                        }
                                         if (stageSize.width > 0 && stageSize.height > 0) {
                                             val curSz = overlaySizes[ov.id] ?: IntSize(120, 36)
                                             val halfWPct = (curSz.width / 2f / stageSize.width) * 100f
                                             val halfHPct = (curSz.height / 2f / stageSize.height) * 100f
 
-                                            if (kotlin.math.abs(zoom - 1f) > 0.004f) {
-                                                rawSize = (rawSize * zoom).coerceIn(50f, 220f)
-                                            }
+                                            val nextSize = if (kotlin.math.abs(zoom - 1f) > 0.004f) {
+                                                (latestOv.fontSizePct * zoom).coerceIn(50f, 220f)
+                                            } else latestOv.fontSizePct
+
                                             rawX = (rawX + (pan.x / stageSize.width) * 100f).coerceIn(halfWPct + 2f, 98f - halfWPct)
                                             rawY = (rawY + (pan.y / stageSize.height) * 100f).coerceIn(halfHPct + 2f, 98f - halfHPct)
 
@@ -1188,14 +1195,14 @@ private fun ColorAndTextStudioScreen(
                                             snapLineXPct = newSnapX
                                             snapLineYPct = newSnapY
                                             snapHudText = if (kotlin.math.abs(zoom - 1f) > 0.01f) {
-                                                "✌️ 縮放 ${rawSize.toInt()}%"
+                                                "✌️ 縮放 ${nextSize.toInt()}%"
                                             } else {
                                                 listOf(hudX, hudY).filter { it.isNotBlank() }.joinToString(" · ").let { if (it.isNotBlank()) "🧲 $it" else "" }
                                             }
-                                            lastOverlayGestureMs = System.currentTimeMillis()
+                                            lastOverlayGestureMs = now
                                             vm.updateTimelineSilent { cur ->
                                                 cur.copy(overlays = cur.overlays.map { item ->
-                                                    if (item.id == ov.id) item.copy(posXPct = finalX, posYPct = finalY, fontSizePct = rawSize) else item
+                                                    if (item.id == ov.id) item.copy(posXPct = finalX, posYPct = finalY, fontSizePct = nextSize) else item
                                                 })
                                             }
                                         }
@@ -1363,6 +1370,13 @@ private fun ExportStudioScreen(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)),
                             color = TealAccent,
                             trackColor = BgElev
+                        )
+                        StudioPill(
+                            label = "⏹ 取消硬體匯出",
+                            selected = true,
+                            onClick = { vm.cancelHardwareExport() },
+                            accentColor = DangerRed,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     if (state.exportedUri != null) {

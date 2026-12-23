@@ -772,51 +772,54 @@ object MediaAnalyzer {
                 val fineEnergy = mutableListOf<Pair<Float, Float>>() // (timeSec, rms)
                 val info = MediaCodec.BufferInfo()
                 var sawEos = false
-                val scanLimitUs = min(150_000_000L, (durSec * 1_000_000L).toLong())
+                val scanLimitUs = min(240_000_000L, (durSec * 1_000_000L).toLong())
 
-                while (!sawEos) {
-                    val inIdx = codec.dequeueInputBuffer(5000)
-                    if (inIdx >= 0) {
-                        val buf = codec.getInputBuffer(inIdx)!!
-                        val sampleSize = extractor.readSampleData(buf, 0)
-                        val pts = extractor.sampleTime
-                        if (sampleSize < 0 || pts > scanLimitUs) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            sawEos = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
-                            extractor.advance()
-                        }
-                    }
-                    val outIdx = codec.dequeueOutputBuffer(info, 5000)
-                    if (outIdx >= 0) {
-                        val outBuf = codec.getOutputBuffer(outIdx)
-                        if (outBuf != null && info.size > 0) {
-                            val tSec = info.presentationTimeUs / 1_000_000f
-                            val secIdx = tSec.toInt().coerceIn(0, maxSecSlots - 1)
-                            val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            var sumSq = 0.0
-                            val n = min(shortBuf.remaining(), 2048)
-                            var k = 0
-                            while (k < n) {
-                                val v = shortBuf.get(k) / 32768.0
-                                sumSq += v * v
-                                k += 4
-                            }
-                            if (n > 0) {
-                                val rms = sqrt(sumSq / max(1, n / 4)).toFloat()
-                                bucketRms[secIdx] += rms
-                                bucketCounts[secIdx]++
-                                if (tSec <= 60f) fineEnergy.add(tSec to rms)
+                try {
+                    while (!sawEos) {
+                        val inIdx = codec.dequeueInputBuffer(5000)
+                        if (inIdx >= 0) {
+                            val buf = codec.getInputBuffer(inIdx)!!
+                            val sampleSize = extractor.readSampleData(buf, 0)
+                            val pts = extractor.sampleTime
+                            if (sampleSize < 0 || pts > scanLimitUs) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawEos = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                extractor.advance()
                             }
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        val outIdx = codec.dequeueOutputBuffer(info, 5000)
+                        if (outIdx >= 0) {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0) {
+                                val tSec = info.presentationTimeUs / 1_000_000f
+                                val secIdx = tSec.toInt().coerceIn(0, maxSecSlots - 1)
+                                val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                var sumSq = 0.0
+                                val n = min(shortBuf.remaining(), 2048)
+                                var k = 0
+                                while (k < n) {
+                                    val v = shortBuf.get(k) / 32768.0
+                                    sumSq += v * v
+                                    k += 4
+                                }
+                                if (n > 0) {
+                                    val rms = sqrt(sumSq / max(1, n / 4)).toFloat()
+                                    bucketRms[secIdx] += rms
+                                    bucketCounts[secIdx]++
+                                    if (tSec <= 60f) fineEnergy.add(tSec to rms)
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                        }
                     }
+                } finally {
+                    try { codec.stop() } catch (_: Exception) {}
+                    try { codec.release() } catch (_: Exception) {}
+                    try { extractor.release() } catch (_: Exception) {}
                 }
-                codec.stop()
-                codec.release()
-                extractor.release()
 
                 val rawEnergy = FloatArray(maxSecSlots) { i ->
                     if (bucketCounts[i] > 0) bucketRms[i] / bucketCounts[i] else 0f

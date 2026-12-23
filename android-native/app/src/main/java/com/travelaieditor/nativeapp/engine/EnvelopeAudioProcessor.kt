@@ -45,6 +45,9 @@ class EnvelopeAudioProcessor(
 
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
         val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(1).toFloat()
+        val safeTotal = totalDurationSec.coerceAtLeast(0.2f)
+        val effFadeIn = min(fadeInSec, safeTotal * 0.45f)
+        val effFadeOut = min(fadeOutSec, safeTotal * 0.45f)
         val out = replaceOutputBuffer(size)
 
         var i = pos
@@ -53,13 +56,13 @@ class EnvelopeAudioProcessor(
             val tSec = frameIdx / sampleRate
 
             var env = gain
-            if (fadeInSec > 0.05f && tSec < fadeInSec) {
-                env *= (tSec / fadeInSec).coerceIn(0f, 1f)
+            if (effFadeIn > 0.04f && tSec < effFadeIn) {
+                env *= (tSec / effFadeIn).coerceIn(0f, 1f)
             }
-            if (fadeOutSec > 0.05f && totalDurationSec > fadeOutSec) {
-                val remain = (totalDurationSec - tSec).coerceAtLeast(0f)
-                if (remain < fadeOutSec) {
-                    env *= (remain / fadeOutSec).coerceIn(0f, 1f)
+            if (effFadeOut > 0.04f) {
+                val remain = (safeTotal - tSec).coerceAtLeast(0f)
+                if (remain < effFadeOut) {
+                    env *= (remain / effFadeOut).coerceIn(0f, 1f)
                 }
             }
 

@@ -533,9 +533,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 notify("✨ Gemini 雲端導演已看圖寫好片頭、三行字卡與 IG 文案！")
-            } catch (e: Exception) {
-                _state.update { it.copy(isCloudThinking = false) }
-                notify("雲端 AI 增強失敗：${e.message}")
+            } catch (_: Exception) {
+                val fallback = LocalStoryEngine.generateLocalReelsCopy(st.timeline)
+                val fbOverlays = listOf(
+                    TextOverlayLayer(role = "title", text = fallback.openingTitle, fontId = "jason_handwriting", fontSizePct = 115f, colorHex = 0xFFFFFFFF, posXPct = 50f, posYPct = 16f, bold = true),
+                    TextOverlayLayer(role = "subtitle", text = fallback.subtitleLine, fontId = "montserrat", fontSizePct = 88f, colorHex = 0xFFF5D08A, posXPct = 50f, posYPct = 23f, bold = false),
+                    TextOverlayLayer(role = "tag", text = fallback.locationTag, fontId = "jf_openhuninn", fontSizePct = 90f, colorHex = 0xFFFFFFFF, bgStyle = "pill_dark", posXPct = 50f, posYPct = 29f, bold = false)
+                )
+                updateTimeline { cur ->
+                    cur.copy(openingTitle = fallback.openingTitle, overlays = fbOverlays)
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        isCloudThinking = false,
+                        generatedIgCaption = fallback.igCaption,
+                        selectedOverlayId = fbOverlays.first().id
+                    )
+                }
+                notify("⚠️ 雲端 Gemini 暫時忙碌，已自動切換本機靈感引擎為您完成文案！")
             }
         }
     }
@@ -614,6 +629,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
         updateTimeline { doc -> doc.copy(overlays = doc.overlays + newOv) }
         _state.update { st -> st.copy(selectedOverlayId = newOv.id) }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun cancelHardwareExport() {
+        VideoExporter.cancelActiveExport()
+        _state.update {
+            it.copy(
+                isExporting = false,
+                exportProgress = 0f,
+                exportStatus = "⏹ 已取消硬體匯出"
+            )
+        }
+        notify("⏹ 已取消匯出")
     }
 
     @OptIn(UnstableApi::class)

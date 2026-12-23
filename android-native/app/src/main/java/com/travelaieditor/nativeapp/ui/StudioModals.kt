@@ -334,13 +334,14 @@ fun ClipTrimBottomSheet(
                         })
                     }
                 }
+                val inMax = max(0.5f, clip.outSec - 0.5f)
                 Slider(
-                    value = clip.inSec,
+                    value = clip.inSec.coerceIn(0f, inMax),
                     onValueChange = { v ->
                         val nextIn = min(clip.outSec - 0.5f, max(0f, v))
                         onUpdateClip(clip.copy(inSec = (nextIn * 10f).toInt() / 10f, locked = true))
                     },
-                    valueRange = 0f..max(0.5f, clip.outSec - 0.5f),
+                    valueRange = 0f..inMax,
                     colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
                 )
 
@@ -361,13 +362,15 @@ fun ClipTrimBottomSheet(
                         })
                     }
                 }
+                val outMin = clip.inSec + 0.5f
+                val outMax = max(outMin + 0.5f, maxDur)
                 Slider(
-                    value = clip.outSec,
+                    value = clip.outSec.coerceIn(outMin, outMax),
                     onValueChange = { v ->
                         val nextOut = max(clip.inSec + 0.5f, min(maxDur, v))
                         onUpdateClip(clip.copy(outSec = (nextOut * 10f).toInt() / 10f, locked = true))
                     },
-                    valueRange = (clip.inSec + 0.5f)..max(clip.inSec + 1f, maxDur),
+                    valueRange = outMin..outMax,
                     colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
                 )
             }
@@ -1013,6 +1016,19 @@ fun FullSequencePreviewDialog(
         }
     }
 
+    val musicPlayer = remember(doc.musicPlan.musicItem?.uri, doc.musicPlan.startOffsetSec) {
+        val m = doc.musicPlan.musicItem
+        if (m == null) null
+        else ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(m.uri))
+            volume = doc.musicPlan.musicGain.coerceIn(0f, 1f)
+            repeatMode = Player.REPEAT_MODE_ONE
+            prepare()
+            seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
+            playWhenReady = true
+        }
+    }
+
     val videoPlayer = remember(doc.clips, doc.muteAllOriginalAudio) {
         ExoPlayer.Builder(context).build().apply {
             val items = doc.clips.map { c ->
@@ -1038,6 +1054,9 @@ fun FullSequencePreviewDialog(
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     val idx = currentMediaItemIndex
                     currentIdx = idx
+                    if (idx == 0) {
+                        musicPlayer?.seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
+                    }
                     val c = doc.clips.getOrNull(idx)
                     val spd = c?.speed ?: 1.0f
                     setPlaybackSpeed(spd)
@@ -1045,19 +1064,6 @@ fun FullSequencePreviewDialog(
                 }
             })
             prepare()
-        }
-    }
-
-    val musicPlayer = remember(doc.musicPlan.musicItem?.uri, doc.musicPlan.startOffsetSec) {
-        val m = doc.musicPlan.musicItem
-        if (m == null) null
-        else ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(m.uri))
-            volume = doc.musicPlan.musicGain.coerceIn(0f, 1f)
-            repeatMode = Player.REPEAT_MODE_ONE
-            prepare()
-            seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
-            playWhenReady = true
         }
     }
 

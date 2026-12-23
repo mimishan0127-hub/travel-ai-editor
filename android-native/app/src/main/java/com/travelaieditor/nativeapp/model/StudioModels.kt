@@ -1,0 +1,370 @@
+package com.travelaieditor.nativeapp.model
+
+import android.graphics.Bitmap
+import android.net.Uri
+import java.util.UUID
+
+enum class ColorTag(val id: String, val label: String, val hex: Long) {
+    RED("red", "紅標・神畫面", 0xFFFF5C72),
+    BLUE("blue", "藍標・大遠景", 0xFF4F8CFF),
+    GREEN("green", "綠標・特寫動作", 0xFF34D399),
+    YELLOW("yellow", "黃標・人物情緒", 0xFFFBBF24)
+}
+
+enum class AspectRatioMode(val label: String, val width1080: Int, val height1080: Int, val width4k: Int, val height4k: Int) {
+    PORTRAIT_9_16("9:16 直式 Reels", 1080, 1920, 2160, 3840),
+    LANDSCAPE_16_9("16:9 橫式電影", 1920, 1080, 3840, 2160)
+}
+
+enum class ContentTheme(val id: String, val label: String, val desc: String, val avgClipSec: Float) {
+    TRAVEL_VLOG("travel_vlog", "✈️ 旅遊 Vlog", "大景建立 → 細節 → 亮點體驗 → 餘韻收尾", 3.4f),
+    FOOD_EXPLORE("food_explore", "🍜 美食探店", "門面氛圍 → 料理特寫 → 入口情緒", 2.6f),
+    ATTRACTION_GUIDE("attraction_guide", "🏯 景點介紹", "地標建立 → 動線探索 → 必拍亮點", 3.2f),
+    EVENT_RECORD("event_record", "🎉 活動紀錄", "快節奏現場高光與互動瞬間", 2.4f),
+    FRIENDS_HANGOUT("friends_hangout", "👯 朋友出遊", "人物互動笑聲與自然生活感", 2.9f)
+}
+
+enum class CoreEmotion(val id: String, val label: String, val defaultLutId: String) {
+    WARM_HEALING("warm_healing", "巷弄探店・溫暖治癒", "japanese_airy"),
+    EPIC_WILDERNESS("epic_wilderness", "壯麗荒野・史詩震撼", "cinematic_teal_orange"),
+    FAST_EXPLORE("fast_explore", "高密度探索・動感旅遊", "tokyo_street"),
+    CINEMATIC_MEMORY("cinematic_memory", "電影感・緩慢餘韻", "fuji_classic_chrome"),
+    NOSTALGIC_FILM("nostalgic_film", "復古底片・懷舊散步", "kodak_portra_gold"),
+    JOYFUL_UPBEAT("joyful_upbeat", "輕快愉悅・陽光活力", "island_aqua"),
+    SERENE_ZEN("serene_zen", "靜謐禪意・古寺漫遊", "kyoto_cyan_film")
+}
+
+data class LutPreset(
+    val id: String,
+    val shaderIdx: Int,
+    val name: String,
+    val category: String,
+    val desc: String
+)
+
+data class FontPreset(
+    val id: String,
+    val name: String,
+    val assetFile: String?, // null = system font
+    val category: String = "手寫文青",
+    val isSerif: Boolean = false
+)
+
+data class TransitionPreset(
+    val id: String,
+    val name: String,
+    val category: String
+)
+
+data class VideoItem(
+    val id: String = UUID.randomUUID().toString(),
+    val uri: Uri,
+    val displayName: String,
+    val durationSec: Float,
+    val width: Int,
+    val height: Int,
+    val dayIndex: Int = 1,
+    val qualityScore: Float = 0.7f,
+    val thumbnail: Bitmap? = null
+)
+
+data class MusicItem(
+    val id: String = UUID.randomUUID().toString(),
+    val uri: Uri,
+    val displayName: String,
+    val durationSec: Float,
+    val bpm: Float = 115f,
+    val dropSec: Float = 20f,
+    val beats: List<Float> = emptyList(),
+    val energyCurve: List<Float> = emptyList()
+)
+
+enum class ShotScale(val label: String) {
+    WIDE("大景"),
+    MEDIUM("中景"),
+    CLOSE_UP("特寫")
+}
+
+enum class LightingMood(val label: String, val icon: String, val order: Int) {
+    DAYLIGHT("日景", "☀️", 1),
+    INDOOR_WARM("室內暖光", "☕", 2),
+    GOLDEN_HOUR("黃金夕陽", "🌇", 3),
+    NIGHT("夜景", "🌙", 4)
+}
+
+data class SelectClip(
+    val id: String = UUID.randomUUID().toString(),
+    val videoId: String,
+    val uri: Uri,
+    val displayName: String,
+    val sourceDurationSec: Float,
+    val inSec: Float,
+    val outSec: Float,
+    val colorTag: ColorTag,
+    val rollType: String, // "A" or "B"
+    val qualityScore: Float,
+    val motionScore: Float = 0.45f,
+    val shotScale: ShotScale = ShotScale.MEDIUM,
+    val lightingMood: LightingMood = LightingMood.DAYLIGHT,
+    val hasPeople: Boolean = false,
+    val hasSpeech: Boolean = false,
+    val sceneGroupId: Int = 0,
+    val colorSig: List<Float> = emptyList(),
+    val summary: String,
+    val thumbnail: Bitmap? = null,
+    val mustInclude: Boolean = false,
+    val excluded: Boolean = false
+) {
+    val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
+}
+
+data class TimelineClip(
+    val clipId: String = UUID.randomUUID().toString(),
+    val selectId: String,
+    val videoId: String,
+    val uri: Uri,
+    val displayName: String,
+    val sourceDurationSec: Float,
+    val inSec: Float,
+    val outSec: Float,
+    val speed: Float = 1.0f,
+    val speedRamp: String = "none", // none | whip_in_out | hero_slowmo
+    val colorTag: ColorTag = ColorTag.BLUE,
+    val rollType: String = "B",
+    val shotScale: ShotScale = ShotScale.MEDIUM,
+    val lightingMood: LightingMood = LightingMood.DAYLIGHT,
+    val hasPeople: Boolean = false,
+    val hasSpeech: Boolean = false,
+    val exposure: Float = 0f,
+    val contrast: Float = 0f,
+    val warmth: Float = 0f,
+    val cropZoom: Float = 1.0f,
+    val cropPanX: Float = 0f, // -0.45..+0.45
+    val cropPanY: Float = 0f, // -0.45..+0.45
+    val sceneGroupId: Int = 0,
+    val motionScore: Float = 0.45f,
+    val actLabel: String = "",
+    val transitionIn: String = "hard_cut",
+    val keepOriginalAudio: Boolean = true,
+    val originalAudioGain: Float = 0.45f,
+    val subtitleText: String = "",
+    val locked: Boolean = false,
+    val thumbnail: Bitmap? = null
+) {
+    val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
+    val playDurationSec: Float get() = rawDurationSec / speed.coerceAtLeast(0.5f)
+}
+
+data class TextOverlayLayer(
+    val id: String = UUID.randomUUID().toString(),
+    val role: String = "title", // title | subtitle | tag | body
+    val text: String,
+    val fontId: String = "jason_handwriting",
+    val fontSizePct: Float = 100f,
+    val colorHex: Long = 0xFFFFFFFF,
+    val bgStyle: String = "shadow", // shadow | pill_dark | pill_light | outline | none
+    val posXPct: Float = 50f,
+    val posYPct: Float = 18f,
+    val bold: Boolean = true,
+    val enabled: Boolean = true
+)
+
+data class MusicPlan(
+    val musicItem: MusicItem? = null,
+    val startOffsetSec: Float = 0f,
+    val musicGain: Float = 0.7f,
+    val fadeInSec: Float = 0.6f,
+    val fadeOutSec: Float = 1.6f,
+    val duckingEnabled: Boolean = true
+)
+
+enum class HookStyle(val id: String, val label: String) {
+    CHRONOLOGICAL("chronological", "自然順敘開場"),
+    ESTABLISHING_WIDE("establishing_wide", "大遠景先交代地點"),
+    VISUAL("visual", "倒敘神畫面開場"),
+    MONTAGE_TEASER("montage_teaser", "快閃精華預告"),
+    STORY("story", "懸念反差開場"),
+    ASMR("asmr", "純粹環境音沉浸")
+}
+
+enum class PacingDensity(val id: String, val label: String, val multiplier: Float) {
+    ULTRA_SLOW("ultra_slow", "極致慢旅（長鏡）", 1.35f),
+    RELAXED("relaxed", "舒緩呼吸感", 1.15f),
+    BALANCED("balanced", "平衡標準", 1.0f),
+    DYNAMIC("dynamic", "動感快剪", 0.78f),
+    MUSIC_DRIVEN("music_driven", "音樂能量驅動", 0.88f)
+}
+
+enum class TransitionStrategy(val id: String, val label: String) {
+    ENERGY_PEAKS("energy_peaks", "音樂重拍轉場"),
+    HARD_CUT_FOCUS("hard_cut_focus", "純粹克制硬切"),
+    CINEMATIC_DISSOLVE("cinematic_dissolve", "柔和電影淡化")
+}
+
+enum class SubtitleMode(val id: String, val label: String) {
+    OFF("off", "關閉字幕（純畫面）"),
+    TITLES_ONLY("titles_only", "僅片頭與標題"),
+    FULL("full", "完整字幕與旁白")
+}
+
+data class TimelineDoc(
+    val projectName: String = "我的旅遊影片",
+    val theme: ContentTheme = ContentTheme.TRAVEL_VLOG,
+    val emotion: CoreEmotion = CoreEmotion.WARM_HEALING,
+    val aspectRatio: AspectRatioMode = AspectRatioMode.PORTRAIT_9_16,
+    val targetDurationSec: Int = 45,
+    val hookStyle: HookStyle = HookStyle.CHRONOLOGICAL,
+    val pacingDensity: PacingDensity = PacingDensity.BALANCED,
+    val transitionStrategy: TransitionStrategy = TransitionStrategy.ENERGY_PEAKS,
+    val kenBurnsEnabled: Boolean = true,
+    val cinemaBookendsEnabled: Boolean = true,
+    val autoColorMatchEnabled: Boolean = true,
+    val jCutEnabled: Boolean = true,
+    val speedRampEnabled: Boolean = true,
+    val lutId: String = "japanese_airy",
+    val lutIntensity: Float = 0.75f,
+    val introTransition: String = "fade_black",
+    val outroTransition: String = "fade_black",
+    val subtitleMode: SubtitleMode = SubtitleMode.TITLES_ONLY,
+    val mainFontId: String = "jason_handwriting",
+    val openingTitle: String = "",
+    val subtitleScale: Float = 1.0f,
+    val subtitlePosYPct: Float = 82f,
+    val exportFps: Int = 30,
+    val exportBitrateQuality: Int = 75, // 30..100
+    val exportCleanCopy: Boolean = false,
+    val exportDualAspect: Boolean = false,
+    val overlays: List<TextOverlayLayer> = emptyList(),
+    val musicPlan: MusicPlan = MusicPlan(),
+    val clips: List<TimelineClip> = emptyList(),
+    val directorNote: String = ""
+) {
+    val totalPlaySec: Float get() = clips.sumOf { it.playDurationSec.toDouble() }.toFloat()
+}
+
+object StudioCatalogs {
+    val LUTS: List<LutPreset> = listOf(
+        LutPreset("japanese_airy", 1, "日系清新空氣", "日系空氣", "柔和提亮、微青高光、通透日常感"),
+        LutPreset("kyoto_cyan_film", 2, "京都微青膠片", "日系空氣", "低飽和青綠調、古都靜謐氛圍"),
+        LutPreset("hokkaido_snow", 3, "北海道冷調雪白", "日系空氣", "乾淨冷白高光、清澈藍灰陰影"),
+        LutPreset("tokyo_street", 4, "東京街頭高對比", "日系空氣", "俐落對比、都會藍青暗部"),
+        LutPreset("island_aqua", 5, "海島透明藍綠", "日系空氣", "強化海洋蒂芬妮藍綠與陽光感"),
+        LutPreset("kodak_portra_gold", 6, "柯達 Portra 暖金", "底片復古", "自然暖膚色、金色午後光澤"),
+        LutPreset("fuji_classic_chrome", 7, "富士 Classic Chrome", "底片復古", "經典紀實低飽和、沉穩層次"),
+        LutPreset("retro_90s_brown", 8, "懷舊 90s 暖棕", "底片復古", "溫暖焦糖棕調、微淡黑位復古感"),
+        LutPreset("old_town_amber", 9, "老城琥珀夕陽", "底片復古", "濃厚黃昏琥珀橘、歐陸古城氛圍"),
+        LutPreset("bw_documentary", 10, "黑白紀實高反差", "底片復古", "經典銀鹽黑白、強烈光影張力"),
+        LutPreset("cinematic_teal_orange", 11, "經典青橙電影", "電影質感", "陰影微青、高光暖橙大片感"),
+        LutPreset("nordic_wilderness", 12, "北歐荒野冷冽", "電影質感", "冷峻深藍灰與墨綠、孤獨史詩感"),
+        LutPreset("morocco_warm_sand", 13, "摩洛哥沙漠暖砂", "電影質感", "大地陶土暖砂色、異國風情"),
+        LutPreset("cyber_neon_night", 14, "賽博霓虹夜景", "電影質感", "強化紫紅與青藍霓虹、都會夜遊"),
+        LutPreset("epic_moody_dark", 15, "低飽和史詩暗調", "電影質感", "壓低高光、沉鬱深邃電影氛圍"),
+        LutPreset("cafe_warm_roast", 16, "咖啡館暖烘焙", "美食探店", "焦糖木質暖調、提升咖啡甜點食慾"),
+        LutPreset("dessert_cream_soft", 17, "甜點奶油柔光", "美食探店", "粉嫩奶油柔和曲線、可愛探店風"),
+        LutPreset("night_market_vivid", 18, "夜市霓虹鮮活", "美食探店", "高活力暖色與清晰暗部、夜市感"),
+        LutPreset("natural_true_color", 0, "自然真實還原", "美食探店", "忠實還原現場色彩、微調通透度"),
+        LutPreset("clean_bright_white", 19, "通透白平衡提亮", "美食探店", "明亮乾淨白平衡、萬用日常 Vlog")
+    )
+
+    val FONTS: List<FontPreset> = listOf(
+        // 手寫文青 (8)
+        FontPreset("jason_handwriting", "清松手寫體（文青首選）", "fonts/JasonHandwriting1-Regular.ttf", "手寫文青"),
+        FontPreset("chenyuluoyan", "辰宇落雁體（細膩手寫）", "fonts/ChenYuluoyan-Thin-Monospaced.ttf", "手寫文青"),
+        FontPreset("iansui", "芫荽體（台灣硬筆楷手寫）", "fonts/Iansui-Regular.ttf", "手寫文青"),
+        FontPreset("lxgw_wenkai", "霞鶩文楷繁中（溫潤手寫）", "fonts/LXGWWenKaiTC-Regular.ttf", "手寫文青"),
+        FontPreset("klee_one", "Klee 教科書手寫體", "fonts/KleeOne-Regular.ttf", "手寫文青"),
+        FontPreset("zen_kurenaido", "紅道鋼筆手寫體", "fonts/ZenKurenaido-Regular.ttf", "手寫文青"),
+        FontPreset("yomogi", "蓬萊手帳可愛手寫", "fonts/Yomogi-Regular.ttf", "手寫文青"),
+        FontPreset("hachi_maru", "蜂丸 POP 少女手寫", "fonts/HachiMaruPop-Regular.ttf", "手寫文青"),
+        // 明體宋體 / 類新細明體 (7)
+        FontPreset("cactus_serif", "仙人掌古典明體（類新細明體）", "fonts/CactusClassicalSerif-Regular.ttf", "明體宋體", isSerif = true),
+        FontPreset("noto_serif_tc", "思源宋體繁中（經典電影明體）", "fonts/NotoSerifTC-Regular.ttf", "明體宋體", isSerif = true),
+        FontPreset("shippori_mincho", "築紫古典明體（日系雜誌）", "fonts/ShipporiMincho-Regular.ttf", "明體宋體", isSerif = true),
+        FontPreset("zen_old_mincho", "禪韻舊明體（文青書卷）", "fonts/ZenOldMincho-Regular.ttf", "明體宋體", isSerif = true),
+        FontPreset("kaisei_opti", "解星現代明體（精緻標題）", "fonts/KaiseiOpti-Regular.ttf", "明體宋體", isSerif = true),
+        FontPreset("kaisei_decol", "解星裝飾明體（柔美筆鋒）", "fonts/KaiseiDecol-Regular.ttf", "明體宋體", isSerif = true),
+        FontPreset("system_serif", "系統襯線明體", null, "明體宋體", isSerif = true),
+        // 黑體圓體 (8)
+        FontPreset("jf_openhuninn", "粉圓體（人氣探店圓體）", "fonts/jf-openhuninn-2.0.ttf", "黑體圓體"),
+        FontPreset("noto_sans_tc", "思源黑體繁中（現代萬用）", "fonts/NotoSansTC-Regular.ttf", "黑體圓體"),
+        FontPreset("chocolate_sans", "朱古力古典黑體（台北質感）", "fonts/ChocolateClassicalSans-Regular.ttf", "黑體圓體"),
+        FontPreset("zen_maru", "禪圓體（柔和 Vlog 字幕）", "fonts/ZenMaruGothic-Regular.ttf", "黑體圓體"),
+        FontPreset("kiwi_maru", "奇異果圓體（清甜可愛）", "fonts/KiwiMaru-Regular.ttf", "黑體圓體"),
+        FontPreset("mplus_rounded", "M+ 日系圓黑體", "fonts/MPLUSRounded1c-Regular.ttf", "黑體圓體"),
+        FontPreset("dela_gothic", "超粗海報黑體（震撼大標）", "fonts/DelaGothicOne-Regular.ttf", "黑體圓體"),
+        FontPreset("system_sans", "系統俐落黑體", null, "黑體圓體"),
+        // 書法與特色風格 (3)
+        FontPreset("yuji_syuku", "佑字書法體（古寺禪意）", "fonts/YujiSyuku-Regular.ttf", "書法風格"),
+        FontPreset("yuji_mai", "佑字毛筆行書（大氣旅拍）", "fonts/YujiMai-Regular.ttf", "書法風格"),
+        FontPreset("cubic_11", "俐方體 11（復古像素點陣）", "fonts/Cubic_11.ttf", "書法風格"),
+        // 歐美英標 (7)
+        FontPreset("montserrat", "Montserrat（極簡英標）", "fonts/Montserrat-Regular.ttf", "歐美英標"),
+        FontPreset("bebas_neue", "Bebas Neue（海報粗體）", "fonts/BebasNeue-Regular.ttf", "歐美英標"),
+        FontPreset("caveat", "Caveat（英文手寫日記）", "fonts/Caveat-Regular.ttf", "歐美英標"),
+        FontPreset("playfair", "Playfair Display（雜誌英標）", "fonts/PlayfairDisplay-Regular.ttf", "歐美英標", isSerif = true),
+        FontPreset("cinzel", "Cinzel（史詩羅馬體）", "fonts/Cinzel-Regular.ttf", "歐美英標", isSerif = true),
+        FontPreset("cormorant", "Cormorant（法式優雅襯線）", "fonts/CormorantGaramond-Regular.ttf", "歐美英標", isSerif = true),
+        FontPreset("pacifico", "Pacifico（海島度假草寫）", "fonts/Pacifico-Regular.ttf", "歐美英標")
+    )
+
+    val TRANSITIONS: List<TransitionPreset> = listOf(
+        // 雙鏡重疊融合 (12) — TRUE Two-Clip GPU Overlap Blending!
+        TransitionPreset("cross_dissolve", "雙鏡絲滑疊化", "雙鏡融合"),
+        TransitionPreset("blend_luma", "雙鏡光影溶合", "雙鏡融合"),
+        TransitionPreset("blend_whip_left", "雙鏡左甩融合", "雙鏡融合"),
+        TransitionPreset("blend_whip_right", "雙鏡右甩融合", "雙鏡融合"),
+        TransitionPreset("blend_zoom_in", "雙鏡穿越推近", "雙鏡融合"),
+        TransitionPreset("blend_zoom_out", "雙鏡穿越拉遠", "雙鏡融合"),
+        TransitionPreset("blend_dream_blur", "雙鏡夢幻柔焦", "雙鏡融合"),
+        TransitionPreset("blend_light_leak", "雙鏡膠片漏光", "雙鏡融合"),
+        TransitionPreset("blend_film_burn", "雙鏡暖橘燒片", "雙鏡融合"),
+        TransitionPreset("blend_prism_split", "雙鏡稜鏡折射", "雙鏡融合"),
+        TransitionPreset("blend_curtain", "雙鏡電影雙開", "雙鏡融合"),
+        TransitionPreset("blend_radial", "雙鏡旋轉光圈", "雙鏡融合"),
+        // 電影基礎 (8)
+        TransitionPreset("hard_cut", "硬切（無轉場）", "電影基礎"),
+        TransitionPreset("fade_black", "淡入黑場", "電影基礎"),
+        TransitionPreset("fade_white", "淡入白場", "電影基礎"),
+        TransitionPreset("dip_warm", "暖灰疊化", "電影基礎"),
+        TransitionPreset("dissolve", "顆粒溶解", "電影基礎"),
+        TransitionPreset("dip_teal", "青藍暗場過渡", "電影基礎"),
+        TransitionPreset("cinema_flash", "電影快門閃白", "電影基礎"),
+        TransitionPreset("soft_vignette_fade", "柔暗角收合", "電影基礎"),
+        // 動感運鏡 (12)
+        TransitionPreset("whip_pan_left", "左甩鏡", "動感運鏡"),
+        TransitionPreset("whip_pan_right", "右甩鏡", "動感運鏡"),
+        TransitionPreset("smooth_up", "柔滑上推", "動感運鏡"),
+        TransitionPreset("smooth_down", "柔滑下推", "動感運鏡"),
+        TransitionPreset("slide_left", "左滑切換", "動感運鏡"),
+        TransitionPreset("slide_right", "右滑切換", "動感運鏡"),
+        TransitionPreset("slide_up", "上推過渡", "動感運鏡"),
+        TransitionPreset("slide_down", "下推過渡", "動感運鏡"),
+        TransitionPreset("zoom_in", "推近縮放", "動感運鏡"),
+        TransitionPreset("zoom_out", "拉遠縮放", "動感運鏡"),
+        TransitionPreset("squeeze_h", "水平擠壓", "動感運鏡"),
+        TransitionPreset("spin_zoom", "旋渦推鏡", "動感運鏡"),
+        // 幾何遮罩 (10)
+        TransitionPreset("smooth_rotate", "左上斜切", "幾何遮罩"),
+        TransitionPreset("diag_tr", "右上斜切", "幾何遮罩"),
+        TransitionPreset("wipe_left", "向左擦拭", "幾何遮罩"),
+        TransitionPreset("wipe_right", "向右擦拭", "幾何遮罩"),
+        TransitionPreset("wipe_up", "向上拉簾", "幾何遮罩"),
+        TransitionPreset("wipe_down", "向下拉簾", "幾何遮罩"),
+        TransitionPreset("circle_open", "圓形展開", "幾何遮罩"),
+        TransitionPreset("circle_close", "圓形收合", "幾何遮罩"),
+        TransitionPreset("rect_crop", "矩形收展", "幾何遮罩"),
+        TransitionPreset("diamond_open", "菱形綻放", "幾何遮罩"),
+        // 風格光效 (8)
+        TransitionPreset("horz_open", "電影雙開門", "風格光效"),
+        TransitionPreset("radial_scan", "徑向掃描", "風格光效"),
+        TransitionPreset("smooth_blur", "柔和模糊", "風格光效"),
+        TransitionPreset("pixelize", "復古像素", "風格光效"),
+        TransitionPreset("glitch_rgb", "故障色散閃切", "風格光效"),
+        TransitionPreset("film_flash", "底片過曝閃光", "風格光效"),
+        TransitionPreset("halftone_fade", "柔光微粒淡入", "風格光效"),
+        TransitionPreset("kaleidoscope", "萬花筒光影", "風格光效")
+    )
+
+    fun lutById(id: String): LutPreset = LUTS.firstOrNull { it.id == id } ?: LUTS.first()
+    fun transitionById(id: String): TransitionPreset = TRANSITIONS.firstOrNull { it.id == id } ?: TRANSITIONS.first()
+}

@@ -30,14 +30,31 @@ def _filter_complex_script_flag() -> str:
     return "-/filter_complex"
 
 
-# 30 curated transitions (default remains Hard Cut 75-85% per Pro-Editor Brain)
+# 50 curated transitions (including 12 Dual-Clip Overlap Blend FFmpeg xfade transitions!)
 TRANSITION_CATALOG: List[Dict[str, str]] = [
+    # 雙鏡融合 (12)
+    {"id": "cross_dissolve", "name": "雙鏡絲滑疊化 (Cross Dissolve)", "category": "雙鏡融合", "xfade": "fade"},
+    {"id": "blend_luma", "name": "雙鏡光影溶合 (Luma Blend)", "category": "雙鏡融合", "xfade": "fadegrays"},
+    {"id": "blend_whip_left", "name": "雙鏡左甩融合 (Whip Left Blend)", "category": "雙鏡融合", "xfade": "smoothleft"},
+    {"id": "blend_whip_right", "name": "雙鏡右甩融合 (Whip Right Blend)", "category": "雙鏡融合", "xfade": "smoothright"},
+    {"id": "blend_zoom_in", "name": "雙鏡穿越推近 (Zoom Through In)", "category": "雙鏡融合", "xfade": "zoomin"},
+    {"id": "blend_zoom_out", "name": "雙鏡穿越拉遠 (Zoom Through Out)", "category": "雙鏡融合", "xfade": "squeezev"},
+    {"id": "blend_dream_blur", "name": "雙鏡夢幻柔焦 (Dream Blur Mix)", "category": "雙鏡融合", "xfade": "hblur"},
+    {"id": "blend_light_leak", "name": "雙鏡膠片漏光 (Light Leak Mix)", "category": "雙鏡融合", "xfade": "fadewhite"},
+    {"id": "blend_film_burn", "name": "雙鏡暖橘燒片 (Film Burn Mix)", "category": "雙鏡融合", "xfade": "fadegrays"},
+    {"id": "blend_prism_split", "name": "雙鏡稜鏡折射 (Prism Split)", "category": "雙鏡融合", "xfade": "squeezeh"},
+    {"id": "blend_curtain", "name": "雙鏡電影雙開 (Dual Curtain)", "category": "雙鏡融合", "xfade": "horzopen"},
+    {"id": "blend_radial", "name": "雙鏡旋轉光圈 (Radial Mix)", "category": "雙鏡融合", "xfade": "radial"},
+    # 電影基礎 (8)
     {"id": "hard_cut", "name": "硬切 (Hard Cut)", "category": "電影基礎", "xfade": ""},
-    {"id": "cross_dissolve", "name": "交叉淡化 (Cross Dissolve)", "category": "電影基礎", "xfade": "fade"},
     {"id": "fade_black", "name": "淡入黑場 (Fade to Black)", "category": "電影基礎", "xfade": "fadeblack"},
     {"id": "fade_white", "name": "淡入白場 (Fade to White)", "category": "電影基礎", "xfade": "fadewhite"},
     {"id": "dip_warm", "name": "暖灰疊化 (Dip to Warm)", "category": "電影基礎", "xfade": "fadegrays"},
     {"id": "dissolve", "name": "顆粒溶解 (Dissolve)", "category": "電影基礎", "xfade": "dissolve"},
+    {"id": "dip_teal", "name": "青藍暗場過渡 (Dip Teal)", "category": "電影基礎", "xfade": "fadeblack"},
+    {"id": "cinema_flash", "name": "電影快門閃白 (Cinema Flash)", "category": "電影基礎", "xfade": "fadewhite"},
+    {"id": "soft_vignette_fade", "name": "柔暗角收合 (Soft Vignette)", "category": "電影基礎", "xfade": "circleclose"},
+    # 動感運鏡 (12)
     {"id": "whip_pan_left", "name": "左甩鏡 (Whip Pan Left)", "category": "動感運鏡", "xfade": "smoothleft"},
     {"id": "whip_pan_right", "name": "右甩鏡 (Whip Pan Right)", "category": "動感運鏡", "xfade": "smoothright"},
     {"id": "smooth_up", "name": "柔滑上推 (Smooth Up)", "category": "動感運鏡", "xfade": "smoothup"},
@@ -47,8 +64,10 @@ TRANSITION_CATALOG: List[Dict[str, str]] = [
     {"id": "slide_up", "name": "上推過渡 (Slide Up)", "category": "動感運鏡", "xfade": "slideup"},
     {"id": "slide_down", "name": "下推過渡 (Slide Down)", "category": "動感運鏡", "xfade": "slidedown"},
     {"id": "zoom_in", "name": "推近縮放 (Zoom In)", "category": "動感運鏡", "xfade": "zoomin"},
-    {"id": "zoom_out", "name": "垂直擠壓 (Squeeze Out)", "category": "動感運鏡", "xfade": "squeezev"},
+    {"id": "zoom_out", "name": "拉遠縮放 (Zoom Out)", "category": "動感運鏡", "xfade": "squeezev"},
     {"id": "squeeze_h", "name": "水平擠壓 (Squeeze H)", "category": "動感運鏡", "xfade": "squeezeh"},
+    {"id": "spin_zoom", "name": "旋渦推鏡 (Spin Zoom)", "category": "動感運鏡", "xfade": "radial"},
+    # 幾何遮罩 (10)
     {"id": "smooth_rotate", "name": "左上斜切 (Diag TL)", "category": "幾何遮罩", "xfade": "diagtl"},
     {"id": "diag_tr", "name": "右上斜切 (Diag TR)", "category": "幾何遮罩", "xfade": "diagtr"},
     {"id": "wipe_left", "name": "向左擦拭 (Wipe Left)", "category": "幾何遮罩", "xfade": "wipeleft"},
@@ -58,10 +77,16 @@ TRANSITION_CATALOG: List[Dict[str, str]] = [
     {"id": "circle_open", "name": "圓形展開 (Circle Open)", "category": "幾何遮罩", "xfade": "circleopen"},
     {"id": "circle_close", "name": "圓形收合 (Circle Close)", "category": "幾何遮罩", "xfade": "circleclose"},
     {"id": "rect_crop", "name": "矩形收展 (Rect Crop)", "category": "幾何遮罩", "xfade": "rectcrop"},
-    {"id": "horz_open", "name": "電影雙開門 (Curtain Open)", "category": "風格點綴", "xfade": "horzopen"},
-    {"id": "radial_scan", "name": "徑向掃描 (Radial)", "category": "風格點綴", "xfade": "radial"},
-    {"id": "smooth_blur", "name": "柔和模糊 (Smooth Blur)", "category": "風格點綴", "xfade": "hblur"},
-    {"id": "pixelize", "name": "復古像素 (Pixelize)", "category": "風格點綴", "xfade": "pixelize"},
+    {"id": "diamond_open", "name": "菱形綻放 (Diamond Open)", "category": "幾何遮罩", "xfade": "diagbl"},
+    # 風格光效 (8)
+    {"id": "horz_open", "name": "電影雙開門 (Curtain Open)", "category": "風格光效", "xfade": "horzopen"},
+    {"id": "radial_scan", "name": "徑向掃描 (Radial)", "category": "風格光效", "xfade": "radial"},
+    {"id": "smooth_blur", "name": "柔和模糊 (Smooth Blur)", "category": "風格光效", "xfade": "hblur"},
+    {"id": "pixelize", "name": "復古像素 (Pixelize)", "category": "風格光效", "xfade": "pixelize"},
+    {"id": "glitch_rgb", "name": "故障色散閃切 (Glitch)", "category": "風格光效", "xfade": "hlslice"},
+    {"id": "film_flash", "name": "底片過曝閃光 (Film Flash)", "category": "風格光效", "xfade": "fadewhite"},
+    {"id": "halftone_fade", "name": "柔光微粒淡入 (Halftone)", "category": "風格光效", "xfade": "dissolve"},
+    {"id": "kaleidoscope", "name": "萬花筒光影 (Kaleidoscope)", "category": "風格光效", "xfade": "vertopen"},
 ]
 
 XFADE_MAP = {t["id"]: t["xfade"] for t in TRANSITION_CATALOG}
@@ -180,10 +205,22 @@ def _render_single_segment(
     - Target 30fps or 60fps, Rec.709 (bt709) tags, 48kHz stereo audio
     """
     speed = max(0.5, min(2.0, float(clip.speed or 1.0)))
+    if getattr(clip, "speed_ramp", "none") == "hero_slowmo":
+        speed = max(0.55, min(0.85, speed * 0.72))
+    elif getattr(clip, "speed_ramp", "none") == "whip_in_out":
+        speed = max(0.85, min(1.5, speed * 1.15))
+    exp = max(-0.5, min(0.5, float(getattr(clip, "exposure", 0.0) or 0.0)))
+    con = max(-0.4, min(0.4, float(getattr(clip, "contrast", 0.0) or 0.0)))
+    wrm = max(-0.4, min(0.4, float(getattr(clip, "warmth", 0.0) or 0.0)))
+    czoom = max(1.0, min(2.2, float(getattr(clip, "crop_zoom", 1.0) or 1.0)))
+    cpan_x = max(-0.45, min(0.45, float(getattr(clip, "crop_pan_x", 0.0) or 0.0)))
+    cpan_y = max(-0.45, min(0.45, float(getattr(clip, "crop_pan_y", 0.0) or 0.0)))
+
     key_raw = (
-        f"v4_slider|{src_video}|{clip.in_sec}|{clip.out_sec}|{speed:.2f}|{lut_path.name}|{lut_intensity:.2f}|"
+        f"v5_pro|{src_video}|{clip.in_sec}|{clip.out_sec}|{speed:.2f}|{lut_path.name}|{lut_intensity:.2f}|"
         f"{width}x{height}@{fps}|{','.join(bitrate_args)}|{clip.original_audio_gain:.2f}|"
-        f"cm={auto_color_match}|kb={ken_burns and clip.is_breathing_shot}"
+        f"cm={auto_color_match}|kb={ken_burns and clip.is_breathing_shot}|"
+        f"ecw={exp:.2f},{con:.2f},{wrm:.2f}|zp={czoom:.2f},{cpan_x:.2f},{cpan_y:.2f}"
     )
     seg_hash = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:16]
     out_seg = cache_dir / f"seg_{seg_hash}.mp4"
@@ -196,15 +233,30 @@ def _render_single_segment(
     src_dur = max(0.5, clip.out_sec - clip.in_sec)
     out_dur = round(src_dur / speed, 3)
 
-    # Gentle Auto Exposure & White-Balance Match across shots before applying 3D LUT
+    # Gentle Auto Exposure & White-Balance Match + Per-Clip Manual Micro-Grading (Exposure/Contrast/Warmth)
+    b_shift, r_shift, bl_shift = (0.0, 0.0, 0.0)
     if auto_color_match:
         b_shift, r_shift, bl_shift = _estimate_clip_color_match(src_video, clip.in_sec, src_dur)
-        match_vf = f"eq=brightness={b_shift:.3f}:contrast=1.02,colorbalance=rm={r_shift:.3f}:bm={bl_shift:.3f},"
+    tot_b = max(-0.45, min(0.45, b_shift + exp * 0.45))
+    tot_c = max(0.55, min(1.55, (1.02 if auto_color_match else 1.0) + con))
+    tot_r = max(-0.35, min(0.35, r_shift + wrm * 0.25))
+    tot_bl = max(-0.35, min(0.35, bl_shift - wrm * 0.25))
+    if auto_color_match or abs(exp) > 0.01 or abs(con) > 0.01 or abs(wrm) > 0.01:
+        match_vf = f"eq=brightness={tot_b:.3f}:contrast={tot_c:.3f},colorbalance=rm={tot_r:.3f}:bm={tot_bl:.3f},"
     else:
         match_vf = ""
 
-    # Subtle Cinema Slider glide (constant w/h crop, smooth x-pan -> 100% FFmpeg-safe, 10x faster than zoompan!)
-    if ken_burns and clip.is_breathing_shot:
+    # Per-Clip Zoom & Pan Framing (1.0x -> 2.0x) + Optional Subtle Cinema Slider glide
+    if czoom > 1.01:
+        sw = int(round(width * czoom))
+        sh = int(round(height * czoom))
+        fx = max(0.0, min(1.0, 0.5 - cpan_x))
+        fy = max(0.0, min(1.0, 0.5 - cpan_y))
+        scale_crop = (
+            f"scale=w={sw}:h={sh}:force_original_aspect_ratio=increase,"
+            f"crop=w={width}:h={height}:x='(iw-ow)*{fx:.3f}':y='(ih-oh)*{fy:.3f}',setsar=1,fps={fps}"
+        )
+    elif ken_burns and clip.is_breathing_shot:
         scale_crop = (
             f"scale=w={int(width*1.06)}:h={int(height*1.06)}:force_original_aspect_ratio=increase,"
             f"crop=w={width}:h={height}:x='(iw-ow)*min(1,t/{max(0.5, out_dur):.3f})':y='(ih-oh)/2',setsar=1,fps={fps}"

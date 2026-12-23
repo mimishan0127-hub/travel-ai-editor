@@ -28,6 +28,14 @@ renders/
 # Portable fonts (auto-downloaded by setup-windows.ps1 or UI button; excluded from git to keep repo fast)
 backend/assets/fonts/*.ttf
 backend/assets/fonts/*.otf
+android-native/app/src/main/assets/fonts/*.ttf
+android-native/app/src/main/assets/fonts/*.otf
+
+# Native Android Build Outputs
+android-native/.gradle/
+android-native/build/
+android-native/app/build/
+android-native/local.properties
 
 # Node / Frontend
 frontend/node_modules/

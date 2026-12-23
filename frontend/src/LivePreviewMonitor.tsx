@@ -66,7 +66,9 @@ export default function LivePreviewMonitor({
   const [draggingTarget, setDraggingTarget] = useState<
     { kind: 'overlay'; id: string } | { kind: 'subtitle' } | null
   >(null);
-  const [snapCenterX, setSnapCenterX] = useState(false);
+  const [snapLineX, setSnapLineX] = useState<number | null>(null);
+  const [snapLineY, setSnapLineY] = useState<number | null>(null);
+  const [snapHud, setSnapHud] = useState<string>('');
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -219,16 +221,47 @@ export default function LivePreviewMonitor({
       let pctX = ((e.clientX - rect.left) / rect.width) * 100;
       let pctY = ((e.clientY - rect.top) / rect.height) * 100;
 
-      if (Math.abs(pctX - 50) <= 1.8) {
-        pctX = 50;
-        setSnapCenterX(true);
-      } else {
-        setSnapCenterX(false);
+      // Precision 6-Edge & Center Magnetic Snapping (using actual text element bounding box!)
+      let halfWPct = 10;
+      let halfHPct = 4;
+      if (draggingTarget.kind === 'overlay') {
+        const el = stage.querySelector(`[data-overlay-id="${draggingTarget.id}"]`) as HTMLElement | null;
+        if (el) {
+          const er = el.getBoundingClientRect();
+          halfWPct = ((er.width / 2) / rect.width) * 100;
+          halfHPct = ((er.height / 2) / rect.height) * 100;
+        }
       }
 
+      const snapTh = 2.2;
+      const bottomTarget = showSafeZone && isVert ? 78 : 92;
+      let sX: number | null = null;
+      let hudX = '';
+      if (Math.abs(pctX - 50) <= snapTh) {
+        pctX = 50; sX = 50; hudX = '水平置中';
+      } else if (Math.abs((pctX - halfWPct) - 6) <= snapTh) {
+        pctX = 6 + halfWPct; sX = 6; hudX = '左緣貼齊';
+      } else if (Math.abs((pctX + halfWPct) - 94) <= snapTh) {
+        pctX = 94 - halfWPct; sX = 94; hudX = '右緣貼齊';
+      }
+
+      let sY: number | null = null;
+      let hudY = '';
+      if (Math.abs(pctY - 50) <= snapTh) {
+        pctY = 50; sY = 50; hudY = '垂直置中';
+      } else if (Math.abs((pctY - halfHPct) - 8) <= snapTh) {
+        pctY = 8 + halfHPct; sY = 8; hudY = '頂緣貼齊';
+      } else if (Math.abs((pctY + halfHPct) - bottomTarget) <= snapTh) {
+        pctY = bottomTarget - halfHPct; sY = bottomTarget; hudY = '底緣貼齊';
+      }
+
+      setSnapLineX(sX);
+      setSnapLineY(sY);
+      setSnapHud([hudX, hudY].filter(Boolean).join(' · '));
+
       if (draggingTarget.kind === 'overlay') {
-        const nx = Math.round(Math.max(5, Math.min(95, pctX)));
-        const ny = Math.round(Math.max(5, Math.min(95, pctY)));
+        const nx = Number(Math.max(halfWPct + 2, Math.min(98 - halfWPct, pctX)).toFixed(1));
+        const ny = Number(Math.max(halfHPct + 2, Math.min(98 - halfHPct, pctY)).toFixed(1));
         const nextOverlays = (tl.text_overlays || []).map((o) =>
           o.id === draggingTarget.id ? { ...o, pos_x_pct: nx, pos_y_pct: ny } : o
         );
@@ -242,7 +275,9 @@ export default function LivePreviewMonitor({
 
     const onUp = () => {
       setDraggingTarget(null);
-      setSnapCenterX(false);
+      setSnapLineX(null);
+      setSnapLineY(null);
+      setSnapHud('');
     };
 
     window.addEventListener('pointermove', onMove);
@@ -395,8 +430,53 @@ export default function LivePreviewMonitor({
                 </div>
               )}
 
-              {draggingTarget && snapCenterX && (
-                <div className="snap-guide-x" style={{ pointerEvents: 'none' }} />
+              {draggingTarget && snapLineX !== null && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: `${snapLineX}%`,
+                    top: 0,
+                    bottom: 0,
+                    width: 1.5,
+                    background: snapLineX === 50 ? 'var(--teal)' : '#38bdf8',
+                    pointerEvents: 'none',
+                    zIndex: 12,
+                  }}
+                />
+              )}
+              {draggingTarget && snapLineY !== null && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: `${snapLineY}%`,
+                    left: 0,
+                    right: 0,
+                    height: 1.5,
+                    background: snapLineY === 50 ? 'var(--teal)' : '#38bdf8',
+                    pointerEvents: 'none',
+                    zIndex: 12,
+                  }}
+                />
+              )}
+              {draggingTarget && snapHud && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 8,
+                    right: 8,
+                    background: 'rgba(6, 19, 24, 0.88)',
+                    border: '1px solid var(--teal)',
+                    color: 'var(--teal)',
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '2px 8px',
+                    borderRadius: 99,
+                    pointerEvents: 'none',
+                    zIndex: 13,
+                  }}
+                >
+                  🧲 {snapHud}
+                </div>
               )}
 
               {showSafeZone && isVert && (
@@ -495,6 +575,7 @@ export default function LivePreviewMonitor({
                 return (
                   <div
                     key={ov.id}
+                    data-overlay-id={ov.id}
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       onSelectOverlay(ov.id);

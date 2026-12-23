@@ -1,0 +1,470 @@
+package com.travelaieditor.nativeapp.engine
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.ColorTag
+import com.travelaieditor.nativeapp.model.ContentTheme
+import com.travelaieditor.nativeapp.model.CoreEmotion
+import com.travelaieditor.nativeapp.model.HookStyle
+import com.travelaieditor.nativeapp.model.LightingMood
+import com.travelaieditor.nativeapp.model.MusicItem
+import com.travelaieditor.nativeapp.model.MusicPlan
+import com.travelaieditor.nativeapp.model.PacingDensity
+import com.travelaieditor.nativeapp.model.SelectClip
+import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.SubtitleMode
+import com.travelaieditor.nativeapp.model.TextOverlayLayer
+import com.travelaieditor.nativeapp.model.TimelineClip
+import com.travelaieditor.nativeapp.model.TimelineDoc
+import com.travelaieditor.nativeapp.model.TransitionStrategy
+import com.travelaieditor.nativeapp.model.VideoItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import kotlin.math.max
+
+data class DraftSummary(
+    val id: String,
+    val name: String,
+    val videoCount: Int,
+    val clipCount: Int,
+    val updatedAtMs: Long
+)
+
+data class LoadedDraft(
+    val id: String,
+    val videos: List<VideoItem>,
+    val musicList: List<MusicItem>,
+    val selects: List<SelectClip>,
+    val timeline: TimelineDoc
+)
+
+/**
+ * Local Multi-Project Draft Auto-Save Store (like CapCut Draft Box):
+ * Stores projects as compact JSON files in app-private storage (filesDir/drafts/).
+ */
+object DraftStore {
+
+    private fun draftsDir(context: Context): File {
+        val dir = File(context.filesDir, "drafts")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun listDrafts(context: Context): List<DraftSummary> {
+        val files = draftsDir(context).listFiles { f -> f.extension == "json" } ?: return emptyList()
+        return files.mapNotNull { file ->
+            try {
+                val obj = JSONObject(file.readText(Charsets.UTF_8))
+                DraftSummary(
+                    id = obj.getString("id"),
+                    name = obj.optString("name", "未命名專案"),
+                    videoCount = obj.optJSONArray("videos")?.length() ?: 0,
+                    clipCount = obj.optJSONObject("timeline")?.optJSONArray("clips")?.length() ?: 0,
+                    updatedAtMs = obj.optLong("updatedAtMs", file.lastModified())
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }.sortedByDescending { it.updatedAtMs }
+    }
+
+    fun deleteDraft(context: Context, draftId: String) {
+        val f = File(draftsDir(context), "$draftId.json")
+        if (f.exists()) f.delete()
+    }
+
+    fun saveDraft(
+        context: Context,
+        draftId: String,
+        videos: List<VideoItem>,
+        musicList: List<MusicItem>,
+        selects: List<SelectClip>,
+        timeline: TimelineDoc
+    ) {
+        try {
+            val root = JSONObject()
+            root.put("id", draftId)
+            root.put("name", timeline.projectName.ifBlank { "我的旅遊影片" })
+            root.put("updatedAtMs", System.currentTimeMillis())
+
+            val vArr = JSONArray()
+            videos.forEach { v ->
+                vArr.put(JSONObject().apply {
+                    put("id", v.id)
+                    put("uri", v.uri.toString())
+                    put("displayName", v.displayName)
+                    put("durationSec", v.durationSec.toDouble())
+                    put("width", v.width)
+                    put("height", v.height)
+                    put("qualityScore", v.qualityScore.toDouble())
+                })
+            }
+            root.put("videos", vArr)
+
+            val mArr = JSONArray()
+            musicList.forEach { m ->
+                mArr.put(JSONObject().apply {
+                    put("id", m.id)
+                    put("uri", m.uri.toString())
+                    put("displayName", m.displayName)
+                    put("durationSec", m.durationSec.toDouble())
+                    put("bpm", m.bpm.toDouble())
+                    put("dropSec", m.dropSec.toDouble())
+                    put("beats", JSONArray(m.beats.take(300).map { it.toDouble() }))
+                    put("energyCurve", JSONArray(m.energyCurve.take(240).map { it.toDouble() }))
+                })
+            }
+            root.put("musicList", mArr)
+
+            val sArr = JSONArray()
+            selects.forEach { s ->
+                sArr.put(JSONObject().apply {
+                    put("id", s.id)
+                    put("videoId", s.videoId)
+                    put("uri", s.uri.toString())
+                    put("displayName", s.displayName)
+                    put("sourceDurationSec", s.sourceDurationSec.toDouble())
+                    put("inSec", s.inSec.toDouble())
+                    put("outSec", s.outSec.toDouble())
+                    put("colorTag", s.colorTag.name)
+                    put("rollType", s.rollType)
+                    put("qualityScore", s.qualityScore.toDouble())
+                    put("motionScore", s.motionScore.toDouble())
+                    put("shotScale", s.shotScale.name)
+                    put("lightingMood", s.lightingMood.name)
+                    put("hasPeople", s.hasPeople)
+                    put("sceneGroupId", s.sceneGroupId)
+                    put("summary", s.summary)
+                    put("mustInclude", s.mustInclude)
+                    put("excluded", s.excluded)
+                })
+            }
+            root.put("selects", sArr)
+
+            val tl = JSONObject().apply {
+                put("projectName", timeline.projectName)
+                put("theme", timeline.theme.name)
+                put("emotion", timeline.emotion.name)
+                put("aspectRatio", timeline.aspectRatio.name)
+                put("targetDurationSec", timeline.targetDurationSec)
+                put("hookStyle", timeline.hookStyle.name)
+                put("pacingDensity", timeline.pacingDensity.name)
+                put("transitionStrategy", timeline.transitionStrategy.name)
+                put("kenBurnsEnabled", timeline.kenBurnsEnabled)
+                put("cinemaBookendsEnabled", timeline.cinemaBookendsEnabled)
+                put("autoColorMatchEnabled", timeline.autoColorMatchEnabled)
+                put("jCutEnabled", timeline.jCutEnabled)
+                put("speedRampEnabled", timeline.speedRampEnabled)
+                put("lutId", timeline.lutId)
+                put("lutIntensity", timeline.lutIntensity.toDouble())
+                put("introTransition", timeline.introTransition)
+                put("outroTransition", timeline.outroTransition)
+                put("subtitleMode", timeline.subtitleMode.name)
+                put("mainFontId", timeline.mainFontId)
+                put("openingTitle", timeline.openingTitle)
+                put("subtitleScale", timeline.subtitleScale.toDouble())
+                put("subtitlePosYPct", timeline.subtitlePosYPct.toDouble())
+                put("exportFps", timeline.exportFps)
+                put("exportBitrateQuality", timeline.exportBitrateQuality)
+                put("exportCleanCopy", timeline.exportCleanCopy)
+                put("exportDualAspect", timeline.exportDualAspect)
+                put("directorNote", timeline.directorNote)
+
+                put("musicPlan", JSONObject().apply {
+                    put("musicId", timeline.musicPlan.musicItem?.id ?: "")
+                    put("startOffsetSec", timeline.musicPlan.startOffsetSec.toDouble())
+                    put("musicGain", timeline.musicPlan.musicGain.toDouble())
+                    put("fadeInSec", timeline.musicPlan.fadeInSec.toDouble())
+                    put("fadeOutSec", timeline.musicPlan.fadeOutSec.toDouble())
+                    put("duckingEnabled", timeline.musicPlan.duckingEnabled)
+                })
+
+                val ovArr = JSONArray()
+                timeline.overlays.forEach { ov ->
+                    ovArr.put(JSONObject().apply {
+                        put("id", ov.id)
+                        put("role", ov.role)
+                        put("text", ov.text)
+                        put("fontId", ov.fontId)
+                        put("fontSizePct", ov.fontSizePct.toDouble())
+                        put("colorHex", ov.colorHex)
+                        put("bgStyle", ov.bgStyle)
+                        put("posXPct", ov.posXPct.toDouble())
+                        put("posYPct", ov.posYPct.toDouble())
+                        put("bold", ov.bold)
+                        put("enabled", ov.enabled)
+                    })
+                }
+                put("overlays", ovArr)
+
+                val cArr = JSONArray()
+                timeline.clips.forEach { c ->
+                    cArr.put(JSONObject().apply {
+                        put("clipId", c.clipId)
+                        put("selectId", c.selectId)
+                        put("videoId", c.videoId)
+                        put("uri", c.uri.toString())
+                        put("displayName", c.displayName)
+                        put("sourceDurationSec", c.sourceDurationSec.toDouble())
+                        put("inSec", c.inSec.toDouble())
+                        put("outSec", c.outSec.toDouble())
+                        put("speed", c.speed.toDouble())
+                        put("speedRamp", c.speedRamp)
+                        put("colorTag", c.colorTag.name)
+                        put("rollType", c.rollType)
+                        put("shotScale", c.shotScale.name)
+                        put("lightingMood", c.lightingMood.name)
+                        put("hasPeople", c.hasPeople)
+                        put("hasSpeech", c.hasSpeech)
+                        put("exposure", c.exposure.toDouble())
+                        put("contrast", c.contrast.toDouble())
+                        put("warmth", c.warmth.toDouble())
+                        put("cropZoom", c.cropZoom.toDouble())
+                        put("cropPanX", c.cropPanX.toDouble())
+                        put("cropPanY", c.cropPanY.toDouble())
+                        put("sceneGroupId", c.sceneGroupId)
+                        put("motionScore", c.motionScore.toDouble())
+                        put("actLabel", c.actLabel)
+                        put("transitionIn", c.transitionIn)
+                        put("keepOriginalAudio", c.keepOriginalAudio)
+                        put("originalAudioGain", c.originalAudioGain.toDouble())
+                        put("subtitleText", c.subtitleText)
+                        put("locked", c.locked)
+                    })
+                }
+                put("clips", cArr)
+            }
+            root.put("timeline", tl)
+
+            File(draftsDir(context), "$draftId.json").writeText(root.toString(), Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun loadDraft(context: Context, draftId: String): LoadedDraft? = withContext(Dispatchers.IO) {
+        val file = File(draftsDir(context), "$draftId.json")
+        if (!file.exists()) return@withContext null
+        try {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val thumbCache = mutableMapOf<String, Bitmap?>()
+
+            fun getThumb(uriStr: String, sec: Float): Bitmap? {
+                val key = "$uriStr|${sec.toInt()}"
+                if (thumbCache.containsKey(key)) return thumbCache[key]
+                val bmp = try {
+                    val mmr = MediaMetadataRetriever()
+                    mmr.setDataSource(context, Uri.parse(uriStr))
+                    val raw = mmr.getFrameAtTime((sec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    mmr.release()
+                    raw?.let {
+                        if (it.width > 300) {
+                            val h = max(1, (it.height * (300f / it.width)).toInt())
+                            val scaled = Bitmap.createScaledBitmap(it, 300, h, true)
+                            if (scaled != it) it.recycle()
+                            scaled
+                        } else it
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                thumbCache[key] = bmp
+                return bmp
+            }
+
+            val videos = mutableListOf<VideoItem>()
+            val vArr = root.optJSONArray("videos") ?: JSONArray()
+            for (i in 0 until vArr.length()) {
+                val o = vArr.getJSONObject(i)
+                val uriStr = o.getString("uri")
+                val dur = o.optDouble("durationSec", 5.0).toFloat()
+                videos.add(
+                    VideoItem(
+                        id = o.getString("id"),
+                        uri = Uri.parse(uriStr),
+                        displayName = o.optString("displayName", "video.mp4"),
+                        durationSec = dur,
+                        width = o.optInt("width", 1920),
+                        height = o.optInt("height", 1080),
+                        qualityScore = o.optDouble("qualityScore", 0.7).toFloat(),
+                        thumbnail = getThumb(uriStr, dur * 0.35f)
+                    )
+                )
+            }
+
+            val musicList = mutableListOf<MusicItem>()
+            val mArr = root.optJSONArray("musicList") ?: JSONArray()
+            for (i in 0 until mArr.length()) {
+                val o = mArr.getJSONObject(i)
+                val beatsArr = o.optJSONArray("beats") ?: JSONArray()
+                val beats = List(beatsArr.length()) { idx -> beatsArr.optDouble(idx, 0.0).toFloat() }
+                val eArr = o.optJSONArray("energyCurve") ?: JSONArray()
+                val curve = List(eArr.length()) { idx -> eArr.optDouble(idx, 0.5).toFloat() }
+                musicList.add(
+                    MusicItem(
+                        id = o.getString("id"),
+                        uri = Uri.parse(o.getString("uri")),
+                        displayName = o.optString("displayName", "music.mp3"),
+                        durationSec = o.optDouble("durationSec", 120.0).toFloat(),
+                        bpm = o.optDouble("bpm", 116.0).toFloat(),
+                        dropSec = o.optDouble("dropSec", 20.0).toFloat(),
+                        beats = beats,
+                        energyCurve = curve
+                    )
+                )
+            }
+
+            val selects = mutableListOf<SelectClip>()
+            val sArr = root.optJSONArray("selects") ?: JSONArray()
+            for (i in 0 until sArr.length()) {
+                val o = sArr.getJSONObject(i)
+                val uriStr = o.getString("uri")
+                val inS = o.optDouble("inSec", 0.0).toFloat()
+                val outS = o.optDouble("outSec", 3.0).toFloat()
+                selects.add(
+                    SelectClip(
+                        id = o.getString("id"),
+                        videoId = o.getString("videoId"),
+                        uri = Uri.parse(uriStr),
+                        displayName = o.optString("displayName", "clip.mp4"),
+                        sourceDurationSec = o.optDouble("sourceDurationSec", 5.0).toFloat(),
+                        inSec = inS,
+                        outSec = outS,
+                        colorTag = runCatching { ColorTag.valueOf(o.getString("colorTag")) }.getOrDefault(ColorTag.BLUE),
+                        rollType = o.optString("rollType", "B"),
+                        qualityScore = o.optDouble("qualityScore", 0.7).toFloat(),
+                        motionScore = o.optDouble("motionScore", 0.45).toFloat(),
+                        shotScale = runCatching { ShotScale.valueOf(o.optString("shotScale", "MEDIUM")) }.getOrDefault(ShotScale.MEDIUM),
+                        lightingMood = runCatching { LightingMood.valueOf(o.optString("lightingMood", "DAYLIGHT")) }.getOrDefault(LightingMood.DAYLIGHT),
+                        hasPeople = o.optBoolean("hasPeople", false),
+                        hasSpeech = o.optBoolean("hasSpeech", false),
+                        sceneGroupId = o.optInt("sceneGroupId", 0),
+                        summary = o.optString("summary", ""),
+                        thumbnail = getThumb(uriStr, (inS + outS) * 0.5f),
+                        mustInclude = o.optBoolean("mustInclude", false),
+                        excluded = o.optBoolean("excluded", false)
+                    )
+                )
+            }
+
+            val tlObj = root.optJSONObject("timeline") ?: JSONObject()
+            val mpObj = tlObj.optJSONObject("musicPlan") ?: JSONObject()
+            val chosenMusicId = mpObj.optString("musicId", "")
+            val musicPlan = MusicPlan(
+                musicItem = musicList.firstOrNull { it.id == chosenMusicId },
+                startOffsetSec = mpObj.optDouble("startOffsetSec", 0.0).toFloat(),
+                musicGain = mpObj.optDouble("musicGain", 0.7).toFloat(),
+                fadeInSec = mpObj.optDouble("fadeInSec", 0.6).toFloat(),
+                fadeOutSec = mpObj.optDouble("fadeOutSec", 1.6).toFloat(),
+                duckingEnabled = mpObj.optBoolean("duckingEnabled", true)
+            )
+
+            val overlays = mutableListOf<TextOverlayLayer>()
+            val ovArr = tlObj.optJSONArray("overlays") ?: JSONArray()
+            for (i in 0 until ovArr.length()) {
+                val o = ovArr.getJSONObject(i)
+                overlays.add(
+                    TextOverlayLayer(
+                        id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                        role = o.optString("role", "title"),
+                        text = o.optString("text", ""),
+                        fontId = o.optString("fontId", "jason_handwriting"),
+                        fontSizePct = o.optDouble("fontSizePct", 100.0).toFloat(),
+                        colorHex = o.optLong("colorHex", 0xFFFFFFFF),
+                        bgStyle = o.optString("bgStyle", "shadow"),
+                        posXPct = o.optDouble("posXPct", 50.0).toFloat(),
+                        posYPct = o.optDouble("posYPct", 18.0).toFloat(),
+                        bold = o.optBoolean("bold", true),
+                        enabled = o.optBoolean("enabled", true)
+                    )
+                )
+            }
+
+            val clips = mutableListOf<TimelineClip>()
+            val cArr = tlObj.optJSONArray("clips") ?: JSONArray()
+            for (i in 0 until cArr.length()) {
+                val o = cArr.getJSONObject(i)
+                val uriStr = o.getString("uri")
+                val inS = o.optDouble("inSec", 0.0).toFloat()
+                val outS = o.optDouble("outSec", 3.0).toFloat()
+                clips.add(
+                    TimelineClip(
+                        clipId = o.optString("clipId", java.util.UUID.randomUUID().toString()),
+                        selectId = o.optString("selectId", ""),
+                        videoId = o.optString("videoId", ""),
+                        uri = Uri.parse(uriStr),
+                        displayName = o.optString("displayName", "clip.mp4"),
+                        sourceDurationSec = o.optDouble("sourceDurationSec", 5.0).toFloat(),
+                        inSec = inS,
+                        outSec = outS,
+                        speed = o.optDouble("speed", 1.0).toFloat(),
+                        speedRamp = o.optString("speedRamp", "none"),
+                        colorTag = runCatching { ColorTag.valueOf(o.optString("colorTag", "BLUE")) }.getOrDefault(ColorTag.BLUE),
+                        rollType = o.optString("rollType", "B"),
+                        shotScale = runCatching { ShotScale.valueOf(o.optString("shotScale", "MEDIUM")) }.getOrDefault(ShotScale.MEDIUM),
+                        lightingMood = runCatching { LightingMood.valueOf(o.optString("lightingMood", "DAYLIGHT")) }.getOrDefault(LightingMood.DAYLIGHT),
+                        hasPeople = o.optBoolean("hasPeople", false),
+                        hasSpeech = o.optBoolean("hasSpeech", false),
+                        exposure = o.optDouble("exposure", 0.0).toFloat(),
+                        contrast = o.optDouble("contrast", 0.0).toFloat(),
+                        warmth = o.optDouble("warmth", 0.0).toFloat(),
+                        cropZoom = o.optDouble("cropZoom", 1.0).toFloat(),
+                        cropPanX = o.optDouble("cropPanX", 0.0).toFloat(),
+                        cropPanY = o.optDouble("cropPanY", 0.0).toFloat(),
+                        sceneGroupId = o.optInt("sceneGroupId", 0),
+                        motionScore = o.optDouble("motionScore", 0.45).toFloat(),
+                        actLabel = o.optString("actLabel", ""),
+                        transitionIn = o.optString("transitionIn", "hard_cut"),
+                        keepOriginalAudio = o.optBoolean("keepOriginalAudio", true),
+                        originalAudioGain = o.optDouble("originalAudioGain", 0.45).toFloat(),
+                        subtitleText = o.optString("subtitleText", ""),
+                        locked = o.optBoolean("locked", false),
+                        thumbnail = getThumb(uriStr, (inS + outS) * 0.5f)
+                    )
+                )
+            }
+
+            val timeline = TimelineDoc(
+                projectName = tlObj.optString("projectName", "我的旅遊影片"),
+                theme = runCatching { ContentTheme.valueOf(tlObj.optString("theme", "TRAVEL_VLOG")) }.getOrDefault(ContentTheme.TRAVEL_VLOG),
+                emotion = runCatching { CoreEmotion.valueOf(tlObj.optString("emotion", "WARM_HEALING")) }.getOrDefault(CoreEmotion.WARM_HEALING),
+                aspectRatio = runCatching { AspectRatioMode.valueOf(tlObj.optString("aspectRatio", "PORTRAIT_9_16")) }.getOrDefault(AspectRatioMode.PORTRAIT_9_16),
+                targetDurationSec = tlObj.optInt("targetDurationSec", 45),
+                hookStyle = runCatching { HookStyle.valueOf(tlObj.optString("hookStyle", "CHRONOLOGICAL")) }.getOrDefault(HookStyle.CHRONOLOGICAL),
+                pacingDensity = runCatching { PacingDensity.valueOf(tlObj.optString("pacingDensity", "BALANCED")) }.getOrDefault(PacingDensity.BALANCED),
+                transitionStrategy = runCatching { TransitionStrategy.valueOf(tlObj.optString("transitionStrategy", "ENERGY_PEAKS")) }.getOrDefault(TransitionStrategy.ENERGY_PEAKS),
+                kenBurnsEnabled = tlObj.optBoolean("kenBurnsEnabled", true),
+                cinemaBookendsEnabled = tlObj.optBoolean("cinemaBookendsEnabled", true),
+                autoColorMatchEnabled = tlObj.optBoolean("autoColorMatchEnabled", true),
+                jCutEnabled = tlObj.optBoolean("jCutEnabled", true),
+                speedRampEnabled = tlObj.optBoolean("speedRampEnabled", true),
+                lutId = tlObj.optString("lutId", "japanese_airy"),
+                lutIntensity = tlObj.optDouble("lutIntensity", 0.75).toFloat(),
+                introTransition = tlObj.optString("introTransition", "fade_black"),
+                outroTransition = tlObj.optString("outroTransition", "fade_black"),
+                subtitleMode = runCatching { SubtitleMode.valueOf(tlObj.optString("subtitleMode", "TITLES_ONLY")) }.getOrDefault(SubtitleMode.TITLES_ONLY),
+                mainFontId = tlObj.optString("mainFontId", "jason_handwriting"),
+                openingTitle = tlObj.optString("openingTitle", ""),
+                subtitleScale = tlObj.optDouble("subtitleScale", 1.0).toFloat(),
+                subtitlePosYPct = tlObj.optDouble("subtitlePosYPct", 82.0).toFloat(),
+                exportFps = tlObj.optInt("exportFps", 30),
+                exportBitrateQuality = tlObj.optInt("exportBitrateQuality", 75),
+                exportCleanCopy = tlObj.optBoolean("exportCleanCopy", false),
+                exportDualAspect = tlObj.optBoolean("exportDualAspect", false),
+                overlays = overlays,
+                musicPlan = musicPlan,
+                clips = clips,
+                directorNote = tlObj.optString("directorNote", "")
+            )
+
+            LoadedDraft(draftId, videos, musicList, selects, timeline)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

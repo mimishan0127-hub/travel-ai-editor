@@ -102,6 +102,13 @@ export default function App() {
   const [exportRes, setExportRes] = useState<'preview_1080p' | 'final_4k'>('preview_1080p');
   const [exportFps, setExportFps] = useState<30 | 60>(30);
   const [bitrateQuality, setBitrateQuality] = useState<number>(70);
+  const [exportDualAspect, setExportDualAspect] = useState<boolean>(false);
+  const [jCutEnabled, setJCutEnabled] = useState<boolean>(true);
+  const [speedRampEnabled, setSpeedRampEnabled] = useState<boolean>(true);
+  const undoStackRef = useRef<TimelineDocument[]>([]);
+  const redoStackRef = useRef<TimelineDocument[]>([]);
+  const [undoCount, setUndoCount] = useState<number>(0);
+  const [redoCount, setRedoCount] = useState<number>(0);
   const [offlineMode, setOfflineMode] = useState<boolean>(true);
   const [dayFilter, setDayFilter] = useState<string>('all');
 
@@ -321,6 +328,8 @@ export default function App() {
           ken_burns_enabled: kenBurns,
           cinema_bookends_enabled: cinemaBookends,
           auto_color_match_enabled: autoColorMatch,
+          j_cut_enabled: jCutEnabled,
+          speed_ramp_enabled: speedRampEnabled,
           use_preference_memory: usePrefMemory,
           offline_privacy_mode: offlineMode,
           lut_id: timeline?.lut_id || 'japanese_airy',
@@ -357,7 +366,14 @@ export default function App() {
   );
 
   const handleSaveTimeline = useCallback(
-    (updated: TimelineDocument) => {
+    (updated: TimelineDocument, skipUndo = false) => {
+      if (!skipUndo && timeline && updated !== timeline) {
+        undoStackRef.current.push(timeline);
+        if (undoStackRef.current.length > 30) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        setUndoCount(undoStackRef.current.length);
+        setRedoCount(0);
+      }
       setTimeline(updated);
       setTimelineDirtySinceRender(true);
       pendingTimelineRef.current = updated;
@@ -373,8 +389,28 @@ export default function App() {
         }
       }, 240);
     },
-    [persistTimelineNow]
+    [persistTimelineNow, timeline]
   );
+
+  const handleUndoTimeline = () => {
+    if (!timeline || undoStackRef.current.length === 0) return;
+    const prev = undoStackRef.current.pop()!;
+    redoStackRef.current.push(timeline);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    handleSaveTimeline(prev, true);
+    notify('↩ 已復原上一步');
+  };
+
+  const handleRedoTimeline = () => {
+    if (!timeline || redoStackRef.current.length === 0) return;
+    const next = redoStackRef.current.pop()!;
+    undoStackRef.current.push(timeline);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    handleSaveTimeline(next, true);
+    notify('↪ 已重做操作');
+  };
 
   const handleRender = async (quality: 'fast_480p' | 'preview_1080p' | 'final_4k') => {
     if (!activeProjectId || !timeline) return;
@@ -392,6 +428,7 @@ export default function App() {
           fps: quality === 'fast_480p' ? 30 : exportFps,
           bitrate_quality: bitrateQuality,
           export_clean_feed: quality !== 'fast_480p',
+          export_dual_aspect: quality !== 'fast_480p' && exportDualAspect,
         }),
       });
       setTimelineDirtySinceRender(false);
@@ -975,6 +1012,24 @@ export default function App() {
                   >
                     🖼️ 挑封面
                   </button>
+                  <button
+                    className={`pill ${exportDualAspect ? 'active' : ''}`}
+                    style={{ fontSize: 12 }}
+                    onClick={() => setExportDualAspect((v) => !v)}
+                    title="匯出成片時自動同步產出 9:16 直式與 16:9 橫式雙版本"
+                  >
+                    {exportDualAspect ? '✓ 9:16+16:9 雙比例' : '雙比例同出'}
+                  </button>
+                  {undoCount > 0 && (
+                    <button className="secondary" style={{ padding: '6px 9px', fontSize: 12 }} onClick={handleUndoTimeline} title="復原上一步">
+                      ↩
+                    </button>
+                  )}
+                  {redoCount > 0 && (
+                    <button className="secondary" style={{ padding: '6px 9px', fontSize: 12 }} onClick={handleRedoTimeline} title="重做">
+                      ↪
+                    </button>
+                  )}
                 </div>
 
                 {/* Direct Download Links for Completed 1080p / 4K Exports */}
@@ -1329,6 +1384,24 @@ export default function App() {
                   const clips = [...timeline.clips];
                   clips[safeClipIdx] = { ...activeClip, ...patch };
                   handleSaveTimeline({ ...timeline, clips });
+                }}
+                onSyncColorToScene={() => {
+                  const gid = activeClip.cluster_id || 0;
+                  let count = 0;
+                  const clips = timeline.clips.map((c) => {
+                    const match = gid > 0 ? c.cluster_id === gid : c.asset_id === activeClip.asset_id;
+                    if (!match) return c;
+                    count += 1;
+                    return {
+                      ...c,
+                      exposure: activeClip.exposure || 0,
+                      contrast: activeClip.contrast || 0,
+                      warmth: activeClip.warmth || 0,
+                      locked: true,
+                    };
+                  });
+                  handleSaveTimeline({ ...timeline, clips });
+                  notify(`✨ 已將本鏡調色同步套用至同景點共 ${count} 顆鏡頭！`);
                 }}
                 onSwapBackup={(nextSel) => {
                   const clips = [...timeline.clips];

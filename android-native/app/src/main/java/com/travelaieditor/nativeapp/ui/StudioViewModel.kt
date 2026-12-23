@@ -1,0 +1,681 @@
+package com.travelaieditor.nativeapp.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
+import com.travelaieditor.nativeapp.engine.AestheticMemory
+import com.travelaieditor.nativeapp.engine.CloudAiDirector
+import com.travelaieditor.nativeapp.engine.DraftStore
+import com.travelaieditor.nativeapp.engine.DraftSummary
+import com.travelaieditor.nativeapp.engine.EditorBrain
+import com.travelaieditor.nativeapp.engine.LocalStoryEngine
+import com.travelaieditor.nativeapp.engine.MediaAnalyzer
+import com.travelaieditor.nativeapp.engine.VideoExporter
+import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.MusicItem
+import com.travelaieditor.nativeapp.model.SelectClip
+import com.travelaieditor.nativeapp.model.TextOverlayLayer
+import com.travelaieditor.nativeapp.model.TimelineClip
+import com.travelaieditor.nativeapp.model.TimelineDoc
+import com.travelaieditor.nativeapp.model.VideoItem
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class StudioUiState(
+    val currentDraftId: String = java.util.UUID.randomUUID().toString(),
+    val drafts: List<DraftSummary> = emptyList(),
+    val videos: List<VideoItem> = emptyList(),
+    val musicList: List<MusicItem> = emptyList(),
+    val selects: List<SelectClip> = emptyList(),
+    val timeline: TimelineDoc = TimelineDoc(),
+    val selectedClipIdx: Int = 0,
+    val selectedOverlayId: String = "",
+    val analyzingMsg: String = "",
+    val isExporting: Boolean = false,
+    val exportProgress: Float = 0f,
+    val exportStatus: String = "",
+    val exportedUri: Uri? = null,
+    val exportedName: String = "",
+    val onlineBoostEnabled: Boolean = false,
+    val geminiApiKey: String = "",
+    val isCloudThinking: Boolean = false,
+    val generatedIgCaption: String = "",
+    val aestheticSummary: String = "",
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val toast: String = ""
+)
+
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+    private val undoStack = ArrayDeque<TimelineDoc>()
+    private val redoStack = ArrayDeque<TimelineDoc>()
+    private val _state = MutableStateFlow(
+        StudioUiState(
+            onlineBoostEnabled = AestheticMemory.isOnlineBoostEnabled(application),
+            geminiApiKey = AestheticMemory.getGeminiApiKey(application),
+            aestheticSummary = AestheticMemory.getSummary(application)
+        )
+    )
+    val state: StateFlow<StudioUiState> = _state.asStateFlow()
+
+    init {
+        val ctx = getApplication<Application>()
+        val existing = DraftStore.listDrafts(ctx)
+        _state.update { it.copy(drafts = existing) }
+        if (existing.isNotEmpty()) {
+            loadDraft(existing.first().id, silent = true)
+        }
+    }
+
+    private fun autoSaveDraft() {
+        val st = _state.value
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            DraftStore.saveDraft(ctx, st.currentDraftId, st.videos, st.musicList, st.selects, st.timeline)
+            val refreshed = DraftStore.listDrafts(ctx)
+            _state.update { it.copy(drafts = refreshed) }
+        }
+    }
+
+    fun createNewDraft(name: String = "新旅遊專案") {
+        val newId = java.util.UUID.randomUUID().toString()
+        _state.update { st ->
+            st.copy(
+                currentDraftId = newId,
+                videos = emptyList(),
+                musicList = emptyList(),
+                selects = emptyList(),
+                timeline = TimelineDoc(projectName = name),
+                selectedClipIdx = 0,
+                selectedOverlayId = "",
+                exportedUri = null,
+                exportStatus = ""
+            )
+        }
+        autoSaveDraft()
+        notify("📂 已建立新草稿：$name")
+    }
+
+    fun loadDraft(draftId: String, silent: Boolean = false) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            if (!silent) _state.update { it.copy(analyzingMsg = "正在載入草稿箱專案...") }
+            val loaded = DraftStore.loadDraft(ctx, draftId)
+            if (loaded != null) {
+                _state.update { st ->
+                    st.copy(
+                        currentDraftId = loaded.id,
+                        videos = loaded.videos,
+                        musicList = loaded.musicList,
+                        selects = loaded.selects,
+                        timeline = loaded.timeline,
+                        selectedClipIdx = 0,
+                        analyzingMsg = ""
+                    )
+                }
+                if (!silent) notify("📂 已載入草稿：${loaded.timeline.projectName}")
+            } else {
+                _state.update { it.copy(analyzingMsg = "") }
+            }
+        }
+    }
+
+    fun deleteDraft(draftId: String) {
+        val ctx = getApplication<Application>()
+        DraftStore.deleteDraft(ctx, draftId)
+        val remaining = DraftStore.listDrafts(ctx)
+        _state.update { it.copy(drafts = remaining) }
+        if (_state.value.currentDraftId == draftId) {
+            if (remaining.isNotEmpty()) loadDraft(remaining.first().id, silent = true)
+            else createNewDraft("我的旅遊影片")
+        }
+        notify("🗑️ 已刪除草稿")
+    }
+
+    fun generateLocalCopywriter() {
+        val res = LocalStoryEngine.generateLocalReelsCopy(_state.value.timeline)
+        val aiOverlays = listOf(
+            TextOverlayLayer(role = "title", text = res.openingTitle, fontId = "jason_handwriting", fontSizePct = 115f, colorHex = 0xFFFFFFFF, posXPct = 50f, posYPct = 16f, bold = true),
+            TextOverlayLayer(role = "subtitle", text = res.subtitleLine, fontId = "montserrat", fontSizePct = 88f, colorHex = 0xFFF5D08A, posXPct = 50f, posYPct = 23f, bold = false),
+            TextOverlayLayer(role = "tag", text = res.locationTag, fontId = "jf_openhuninn", fontSizePct = 90f, colorHex = 0xFFFFFFFF, bgStyle = "pill_dark", posXPct = 50f, posYPct = 29f, bold = false)
+        )
+        _state.update { cur ->
+            cur.copy(
+                generatedIgCaption = res.igCaption,
+                selectedOverlayId = aiOverlays.first().id,
+                timeline = cur.timeline.copy(
+                    openingTitle = res.openingTitle,
+                    overlays = aiOverlays
+                )
+            )
+        }
+        autoSaveDraft()
+        notify("✨ 本機靈感引擎已完成片頭、三行字卡與 IG 文案！（再點一次可換一組）")
+    }
+
+    fun notify(msg: String) {
+        _state.update { it.copy(toast = msg) }
+    }
+
+    fun clearToast() {
+        _state.update { it.copy(toast = "") }
+    }
+
+    fun importVideos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            var addedClips = 0
+            uris.forEachIndexed { idx, uri ->
+                try {
+                    ctx.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+
+                _state.update { it.copy(analyzingMsg = "正在本機分析第 ${idx + 1} / ${uris.size} 支影片...") }
+                try {
+                    val (video, slices) = MediaAnalyzer.analyzeVideo(ctx, uri)
+                    addedClips += slices.size
+                    _state.update { st ->
+                        val clustered = MediaAnalyzer.clusterScenes(st.selects + slices)
+                        st.copy(
+                            videos = st.videos + video,
+                            selects = clustered
+                        )
+                    }
+                } catch (e: Exception) {
+                    notify("影片分析失敗：${e.message}")
+                }
+            }
+            _state.update { it.copy(analyzingMsg = "") }
+            autoSaveDraft()
+            notify("分析完成！新增 ${uris.size} 支影片、共 $addedClips 段四色精選")
+        }
+    }
+
+    fun importMusic(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            uris.forEachIndexed { idx, uri ->
+                try {
+                    ctx.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+
+                _state.update { it.copy(analyzingMsg = "正在分析配樂節拍與高潮 (${idx + 1}/${uris.size})...") }
+                try {
+                    val item = MediaAnalyzer.analyzeMusic(ctx, uri)
+                    _state.update { st ->
+                        val nextMusic = st.musicList + item
+                        val updatedPlan = if (st.timeline.musicPlan.musicItem == null) {
+                            st.timeline.musicPlan.copy(musicItem = item, startOffsetSec = 0f)
+                        } else st.timeline.musicPlan
+                        st.copy(
+                            musicList = nextMusic,
+                            timeline = st.timeline.copy(musicPlan = updatedPlan)
+                        )
+                    }
+                } catch (e: Exception) {
+                    notify("配樂分析失敗：${e.message}")
+                }
+            }
+            _state.update { it.copy(analyzingMsg = "") }
+            autoSaveDraft()
+            notify("配樂分析完成（已偵測 BPM 與副歌高潮點）")
+        }
+    }
+
+    fun removeVideo(videoId: String) {
+        _state.update { st ->
+            st.copy(
+                videos = st.videos.filterNot { it.id == videoId },
+                selects = st.selects.filterNot { it.videoId == videoId },
+                timeline = st.timeline.copy(clips = st.timeline.clips.filterNot { it.videoId == videoId })
+            )
+        }
+    }
+
+    fun toggleSelectMustInclude(selectId: String) {
+        val ctx = getApplication<Application>()
+        val target = _state.value.selects.firstOrNull { it.id == selectId }
+        if (target != null && !target.mustInclude) {
+            AestheticMemory.recordTagPreference(ctx, target.colorTag, +0.05f)
+        }
+        _state.update { st ->
+            st.copy(
+                selects = st.selects.map {
+                    if (it.id == selectId) it.copy(mustInclude = !it.mustInclude, excluded = false) else it
+                },
+                aestheticSummary = AestheticMemory.getSummary(ctx)
+            )
+        }
+    }
+
+    fun toggleSelectExcluded(selectId: String) {
+        val ctx = getApplication<Application>()
+        val target = _state.value.selects.firstOrNull { it.id == selectId }
+        if (target != null && !target.excluded) {
+            AestheticMemory.recordTagPreference(ctx, target.colorTag, -0.04f)
+        }
+        _state.update { st ->
+            st.copy(
+                selects = st.selects.map {
+                    if (it.id == selectId) it.copy(excluded = !it.excluded, mustInclude = false) else it
+                },
+                aestheticSummary = AestheticMemory.getSummary(ctx)
+            )
+        }
+    }
+
+    fun updateTimeline(transform: (TimelineDoc) -> TimelineDoc) {
+        val prev = _state.value.timeline
+        val next = transform(prev)
+        if (next != prev) {
+            undoStack.addLast(prev)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+        }
+        _state.update { st ->
+            st.copy(
+                timeline = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        autoSaveDraft()
+    }
+
+    fun undoTimeline() {
+        if (undoStack.isEmpty()) return
+        val cur = _state.value.timeline
+        val prev = undoStack.removeLast()
+        redoStack.addLast(cur)
+        _state.update { st ->
+            st.copy(
+                timeline = prev,
+                selectedClipIdx = st.selectedClipIdx.coerceIn(0, (prev.clips.size - 1).coerceAtLeast(0)),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        autoSaveDraft()
+        notify("↩ 已復原上一步操作")
+    }
+
+    fun redoTimeline() {
+        if (redoStack.isEmpty()) return
+        val cur = _state.value.timeline
+        val next = redoStack.removeLast()
+        undoStack.addLast(cur)
+        _state.update { st ->
+            st.copy(
+                timeline = next,
+                selectedClipIdx = st.selectedClipIdx.coerceIn(0, (next.clips.size - 1).coerceAtLeast(0)),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        autoSaveDraft()
+        notify("↪ 已重做操作")
+    }
+
+    /**
+     * Updates timeline in memory at 60fps without disk I/O (used during smooth finger dragging).
+     */
+    fun updateTimelineSilent(transform: (TimelineDoc) -> TimelineDoc) {
+        _state.update { st -> st.copy(timeline = transform(st.timeline)) }
+    }
+
+    fun commitDraftSave() {
+        autoSaveDraft()
+    }
+
+    fun selectClip(idx: Int) {
+        _state.update { st ->
+            st.copy(selectedClipIdx = idx.coerceIn(0, (st.timeline.clips.size - 1).coerceAtLeast(0)))
+        }
+    }
+
+    fun selectOverlay(id: String) {
+        _state.update { it.copy(selectedOverlayId = id) }
+    }
+
+    fun runAiDirector() {
+        val st = _state.value
+        if (st.selects.none { !it.excluded }) {
+            notify("請先至「1. 素材匯入」選擇至少 1 支旅遊影片")
+            return
+        }
+        val next = EditorBrain.generateTimeline(getApplication(), st.timeline, st.selects)
+        undoStack.addLast(st.timeline)
+        if (undoStack.size > 30) undoStack.removeFirst()
+        redoStack.clear()
+        _state.update {
+            it.copy(
+                timeline = next,
+                selectedClipIdx = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false
+            )
+        }
+        autoSaveDraft()
+        notify("✨ 真人剪輯大腦完成！共排程 ${next.clips.size} 顆鏡頭")
+    }
+
+    fun getSameSceneAlternates(clip: TimelineClip): List<SelectClip> {
+        if (clip.sceneGroupId <= 0) return emptyList()
+        return _state.value.selects.filter {
+            !it.excluded && it.sceneGroupId == clip.sceneGroupId && it.id != clip.selectId
+        }
+    }
+
+    fun swapClipWithAlternate(clipIdx: Int) {
+        val st = _state.value
+        val curClip = st.timeline.clips.getOrNull(clipIdx) ?: return
+        val alts = getSameSceneAlternates(curClip)
+        if (alts.isEmpty()) {
+            notify("目前這個景點沒有其他備用鏡頭")
+            return
+        }
+        val alt = alts.first()
+        val swapped = curClip.copy(
+            selectId = alt.id,
+            videoId = alt.videoId,
+            uri = alt.uri,
+            displayName = alt.displayName,
+            sourceDurationSec = alt.sourceDurationSec,
+            inSec = alt.inSec,
+            outSec = alt.outSec,
+            colorTag = alt.colorTag,
+            rollType = alt.rollType,
+            sceneGroupId = alt.sceneGroupId,
+            motionScore = alt.motionScore,
+            thumbnail = alt.thumbnail,
+            locked = true
+        )
+        _state.update { s ->
+            s.copy(
+                timeline = s.timeline.copy(
+                    clips = s.timeline.clips.mapIndexed { i, c -> if (i == clipIdx) swapped else c }
+                )
+            )
+        }
+        notify("🔄 已切換同景點備用鏡：${alt.displayName}")
+    }
+
+    fun applyColorToSameScene(clipIdx: Int) {
+        val curClip = _state.value.timeline.clips.getOrNull(clipIdx) ?: return
+        val gid = curClip.sceneGroupId
+        var affected = 0
+        updateTimeline { doc ->
+            doc.copy(clips = doc.clips.map { c ->
+                val match = if (gid > 0) c.sceneGroupId == gid else c.videoId == curClip.videoId
+                if (match) {
+                    affected++
+                    c.copy(
+                        exposure = curClip.exposure,
+                        contrast = curClip.contrast,
+                        warmth = curClip.warmth,
+                        locked = true
+                    )
+                } else c
+            })
+        }
+        notify("✨ 已將本鏡調色同步套用至同景點共 $affected 顆鏡頭！")
+    }
+
+    fun updateOnlineBoost(enabled: Boolean, apiKey: String) {
+        val ctx = getApplication<Application>()
+        AestheticMemory.setOnlineBoostEnabled(ctx, enabled)
+        AestheticMemory.setGeminiApiKey(ctx, apiKey)
+        _state.update { it.copy(onlineBoostEnabled = enabled, geminiApiKey = apiKey.trim()) }
+        notify(if (enabled) "🌐 已啟用聯網 AI 導演增強模式" else "📴 已切換回 100% 純單機離線模式")
+    }
+
+    fun resetAestheticMemory() {
+        val ctx = getApplication<Application>()
+        AestheticMemory.reset(ctx)
+        _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
+        notify("已重置個人審美記憶")
+    }
+
+    fun exportDnaBackup(): String = AestheticMemory.exportDnaJson(getApplication())
+
+    fun importDnaBackup(jsonStr: String) {
+        val ctx = getApplication<Application>()
+        val ok = AestheticMemory.importDnaJson(ctx, jsonStr)
+        if (ok) {
+            _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
+            notify("🧬 已成功還原個人剪輯 DNA 風格包！")
+        } else {
+            notify("DNA 格式無效，請確認剪貼簿內容是否為匯出的 JSON")
+        }
+    }
+
+    fun runCloudAiCopywriter() {
+        val st = _state.value
+        if (st.geminiApiKey.isBlank()) {
+            notify("請先輸入 Gemini API Key 並開啟聯網 AI 增強")
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isCloudThinking = true) }
+            try {
+                val res = CloudAiDirector.generateReelsCopy(st.geminiApiKey, st.timeline)
+                val aiOverlays = listOf(
+                    TextOverlayLayer(role = "title", text = res.openingTitle, fontId = "jason_handwriting", fontSizePct = 115f, colorHex = 0xFFFFFFFF, posXPct = 50f, posYPct = 16f, bold = true),
+                    TextOverlayLayer(role = "subtitle", text = res.subtitleLine, fontId = "montserrat", fontSizePct = 88f, colorHex = 0xFFF5D08A, posXPct = 50f, posYPct = 23f, bold = false),
+                    TextOverlayLayer(role = "tag", text = res.locationTag, fontId = "jf_openhuninn", fontSizePct = 90f, colorHex = 0xFFFFFFFF, bgStyle = "pill_dark", posXPct = 50f, posYPct = 29f, bold = false)
+                )
+                _state.update { cur ->
+                    cur.copy(
+                        isCloudThinking = false,
+                        generatedIgCaption = res.igCaption,
+                        selectedOverlayId = aiOverlays.first().id,
+                        timeline = cur.timeline.copy(
+                            openingTitle = res.openingTitle,
+                            overlays = aiOverlays
+                        )
+                    )
+                }
+                notify("✨ Gemini 雲端導演已看圖寫好片頭、三行字卡與 IG 文案！")
+            } catch (e: Exception) {
+                _state.update { it.copy(isCloudThinking = false) }
+                notify("雲端 AI 增強失敗：${e.message}")
+            }
+        }
+    }
+
+    fun snapToMusicBeats() {
+        val (updated, count) = EditorBrain.snapTimelineToBeats(_state.value.timeline)
+        _state.update { it.copy(timeline = updated) }
+        val bpm = updated.musicPlan.musicItem?.bpm?.toInt() ?: 115
+        notify("🧲 已將 $count 顆鏡頭切點對齊配樂重拍（$bpm BPM）")
+    }
+
+    fun appendSelectToTimeline(sel: SelectClip) {
+        val newClip = TimelineClip(
+            selectId = sel.id,
+            videoId = sel.videoId,
+            uri = sel.uri,
+            displayName = sel.displayName,
+            sourceDurationSec = sel.sourceDurationSec,
+            inSec = sel.inSec,
+            outSec = sel.outSec,
+            colorTag = sel.colorTag,
+            rollType = sel.rollType,
+            locked = true,
+            thumbnail = sel.thumbnail
+        )
+        _state.update { st ->
+            val nextClips = st.timeline.clips + newClip
+            st.copy(
+                timeline = st.timeline.copy(clips = nextClips),
+                selectedClipIdx = nextClips.lastIndex
+            )
+        }
+        notify("已補入鏡頭 #${_state.value.timeline.clips.size}")
+    }
+
+    fun applyOverlayPreset(preset: String) {
+        val name = _state.value.timeline.projectName.ifBlank { "我的旅遊影片" }
+        val created = when (preset) {
+            "cinema" -> listOf(
+                TextOverlayLayer(role = "title", text = name, fontId = "system_serif", fontSizePct = 115f, colorHex = 0xFFFFFFFF, posXPct = 50f, posYPct = 16f, bold = true),
+                TextOverlayLayer(role = "subtitle", text = "TRAVEL DIARY · 2026", fontId = "montserrat", fontSizePct = 88f, colorHex = 0xFFF5D08A, posXPct = 50f, posYPct = 23f, bold = false),
+                TextOverlayLayer(role = "tag", text = "📍 收藏這趟旅程的光影", fontId = "jf_openhuninn", fontSizePct = 90f, colorHex = 0xFFFFFFFF, bgStyle = "pill_dark", posXPct = 50f, posYPct = 29f, bold = false)
+            )
+            "cafe" -> listOf(
+                TextOverlayLayer(role = "title", text = name, fontId = "jason_handwriting", fontSizePct = 112f, colorHex = 0xFFFFF7E6, posXPct = 34f, posYPct = 15f, bold = true),
+                TextOverlayLayer(role = "subtitle", text = "必訪清單 · 值得專程跑一趟", fontId = "jf_openhuninn", fontSizePct = 92f, colorHex = 0xFFF5D08A, posXPct = 38f, posYPct = 22f, bold = false)
+            )
+            else -> listOf(
+                TextOverlayLayer(role = "body", text = "$name\n把喜歡的日子，慢慢拍成電影", fontId = "jason_handwriting", fontSizePct = 105f, colorHex = 0xFFFFFFFF, posXPct = 50f, posYPct = 22f, bold = false)
+            )
+        }
+        _state.update { st ->
+            st.copy(
+                timeline = st.timeline.copy(overlays = created),
+                selectedOverlayId = created.first().id
+            )
+        }
+        notify("已套用字卡範本（可直接在畫面上用手指拖曳位置）")
+    }
+
+    fun generateCovers() {
+        val st = _state.value
+        viewModelScope.launch {
+            try {
+                val srcName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    VideoExporter.generateBestCoversToGallery(getApplication(), st.timeline, st.selects)
+                }
+                notify("🖼️ 已自動挑出最佳 9:16 與 3:4 封面並存入相簿（來源：$srcName）")
+            } catch (e: Exception) {
+                notify("封面產生失敗：${e.message}")
+            }
+        }
+    }
+
+    fun addBlankOverlayLayer() {
+        val cur = _state.value.timeline.overlays
+        val roles = listOf("title", "subtitle", "tag", "body")
+        val nextRole = roles[cur.size % roles.size]
+        val newOv = TextOverlayLayer(
+            role = nextRole,
+            text = when (nextRole) {
+                "title" -> "輸入大標文字"
+                "subtitle" -> "TRAVEL DIARY · 2026"
+                "tag" -> "📍 地點或小標"
+                else -> "第一行內文\n第二行內文"
+            },
+            fontId = if (nextRole == "subtitle") "montserrat" else "jason_handwriting",
+            posXPct = 50f,
+            posYPct = (18f + cur.size * 8f).coerceAtMost(78f),
+            bold = nextRole == "title"
+        )
+        _state.update { st ->
+            st.copy(
+                timeline = st.timeline.copy(overlays = cur + newOv),
+                selectedOverlayId = newOv.id
+            )
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun startHardwareExport(is4K: Boolean) {
+        val st = _state.value
+        if (st.isExporting) return
+        val ctx = getApplication<Application>()
+
+        data class ExportJob(val doc: TimelineDoc, val cleanNoText: Boolean, val label: String)
+        val jobs = mutableListOf<ExportJob>()
+        jobs.add(ExportJob(st.timeline, false, "主成片 (${st.timeline.aspectRatio.label.take(4)})"))
+        if (st.timeline.exportCleanCopy) {
+            jobs.add(ExportJob(st.timeline, true, "無字純淨版"))
+        }
+        if (st.timeline.exportDualAspect) {
+            val altAspect = if (st.timeline.aspectRatio == AspectRatioMode.PORTRAIT_9_16) {
+                AspectRatioMode.LANDSCAPE_16_9
+            } else {
+                AspectRatioMode.PORTRAIT_9_16
+            }
+            val altName = "${st.timeline.projectName}_${if (altAspect == AspectRatioMode.PORTRAIT_9_16) "9x16直式" else "16x9橫式"}"
+            jobs.add(ExportJob(st.timeline.copy(aspectRatio = altAspect, projectName = altName), false, altAspect.label.take(6)))
+        }
+
+        _state.update {
+            it.copy(
+                isExporting = true,
+                exportProgress = 0.01f,
+                exportStatus = "準備手機硬體算圖（共 ${jobs.size} 支成片）...",
+                exportedUri = null
+            )
+        }
+
+        var primaryUri: Uri? = null
+        var primaryName = ""
+
+        fun runJob(idx: Int) {
+            val job = jobs[idx]
+            val baseFrac = idx.toFloat() / jobs.size
+            val sliceFrac = 1f / jobs.size
+            VideoExporter.exportToGallery(
+                context = ctx,
+                doc = job.doc,
+                is4K = is4K,
+                cleanNoText = job.cleanNoText,
+                onProgress = { pct, _ ->
+                    _state.update {
+                        it.copy(
+                            exportProgress = (baseFrac + pct * sliceFrac).coerceIn(0.01f, 0.99f),
+                            exportStatus = "[${idx + 1}/${jobs.size}] ${job.label} 硬體算圖 ${(pct * 100).toInt()}%..."
+                        )
+                    }
+                },
+                onSuccess = { uri, fileName ->
+                    if (idx == 0) {
+                        primaryUri = uri
+                        primaryName = fileName
+                        AestheticMemory.recordExportStyle(ctx, st.timeline.lutId, st.timeline.emotion.id)
+                    }
+                    if (idx + 1 < jobs.size) {
+                        runJob(idx + 1)
+                    } else {
+                        val summary = if (jobs.size > 1) "✅ 已完成全部 ${jobs.size} 支成片並存入相簿！" else "✅ 已存入相簿：$primaryName"
+                        _state.update {
+                            it.copy(
+                                isExporting = false,
+                                exportProgress = 1f,
+                                exportStatus = summary,
+                                exportedUri = primaryUri ?: uri,
+                                exportedName = primaryName.ifBlank { fileName },
+                                aestheticSummary = AestheticMemory.getSummary(ctx)
+                            )
+                        }
+                        notify(summary)
+                    }
+                },
+                onError = { err ->
+                    _state.update {
+                        it.copy(isExporting = false, exportStatus = "❌ ${job.label} 失敗：$err")
+                    }
+                    notify(err)
+                }
+            )
+        }
+
+        runJob(0)
+    }
+}

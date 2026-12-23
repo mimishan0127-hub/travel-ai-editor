@@ -63,6 +63,13 @@ class TimelineClip(BaseModel):
     out_sec: float = Field(gt=0.0)
     duration_sec: float = Field(gt=0.0)
     speed: float = Field(default=1.0, ge=0.5, le=2.5)
+    speed_ramp: str = "none"
+    exposure: float = Field(default=0.0, ge=-0.6, le=0.6)
+    contrast: float = Field(default=0.0, ge=-0.5, le=0.5)
+    warmth: float = Field(default=0.0, ge=-0.5, le=0.5)
+    crop_zoom: float = Field(default=1.0, ge=1.0, le=2.2)
+    crop_pan_x: float = Field(default=0.0, ge=-0.45, le=0.45)
+    crop_pan_y: float = Field(default=0.0, ge=-0.45, le=0.45)
     transition_in: str = "hard_cut"
     transition_duration: float = Field(default=0.35, ge=0.0, le=1.5)
     j_cut_sec: float = Field(default=0.0, ge=0.0, le=1.2)
@@ -128,6 +135,8 @@ class TimelineDocument(BaseModel):
     intro_transition: str = "fade_black"
     outro_transition: str = "fade_black"
     auto_color_match_enabled: bool = True
+    j_cut_enabled: bool = True
+    speed_ramp_enabled: bool = True
     use_preference_memory: bool = True
     opening_title: str = ""
     lut_id: str = "japanese_airy"
@@ -168,6 +177,8 @@ class GenerateTimelineRequest(BaseModel):
     intro_transition: str = "fade_black"
     outro_transition: str = "fade_black"
     auto_color_match_enabled: bool = True
+    j_cut_enabled: bool = True
+    speed_ramp_enabled: bool = True
     use_preference_memory: bool = True
     opening_title: str = ""
     lut_id: str = "japanese_airy"
@@ -190,3 +201,4 @@ class RenderRequest(BaseModel):
     fps: Literal[30, 60] = 30
     bitrate_quality: int = Field(default=70, ge=0, le=100)  # 0-100 位元率精細微調
     export_clean_feed: bool = True  # 同時輸出無字幕乾淨備份版
+    export_dual_aspect: bool = False  # 一鍵同時輸出 9:16 + 16:9 雙比例成片

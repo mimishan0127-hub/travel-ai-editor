@@ -1,0 +1,622 @@
+package com.travelaieditor.nativeapp.engine
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.travelaieditor.nativeapp.model.ColorTag
+import com.travelaieditor.nativeapp.model.LightingMood
+import com.travelaieditor.nativeapp.model.MusicItem
+import com.travelaieditor.nativeapp.model.SelectClip
+import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.VideoItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * 100% On-Device Video & Music Analyzer (Pro Edition):
+ * - Dual-frame motion energy detection (camera/subject movement)
+ * - 18-bin HSV/RGB color signature for automatic same-landmark scene clustering
+ * - Full-track PCM RMS energy curve + onset peak BPM & chorus drop detection
+ */
+object MediaAnalyzer {
+
+    fun queryDisplayName(context: Context, uri: Uri, fallback: String): String {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else fallback
+            } ?: fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    suspend fun analyzeVideo(context: Context, uri: Uri): Pair<VideoItem, List<SelectClip>> = withContext(Dispatchers.IO) {
+        val name = queryDisplayName(context, uri, "clip_${System.currentTimeMillis() % 10000}.mp4")
+        val mmr = MediaMetadataRetriever()
+        var durSec = 5f
+        var width = 1920
+        var height = 1080
+        var bestThumb: Bitmap? = null
+        val scoredSlices = mutableListOf<SelectClip>()
+
+        try {
+            mmr.setDataSource(context, uri)
+            durSec = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L) / 1000f
+            val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
+            val rawH = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1080
+            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rot == 90 || rot == 270) {
+                width = rawH
+                height = rawW
+            } else {
+                width = rawW
+                height = rawH
+            }
+
+            // Sample 1 to 3 candidate slices depending on video duration
+            val sliceCount = when {
+                durSec >= 18f -> 3
+                durSec >= 8f -> 2
+                else -> 1
+            }
+            val videoId = java.util.UUID.randomUUID().toString()
+            val videoHasSpeech = detectSpeechActivity(context, uri)
+            var maxScore = 0f
+
+            for (i in 0 until sliceCount) {
+                val centerFrac = (i + 0.5f) / sliceCount
+                val centerSec = (durSec * centerFrac).coerceIn(0.4f, max(0.4f, durSec - 0.5f))
+                val sliceLen = min(4.6f, max(2.2f, durSec / sliceCount * 0.74f))
+                val inSec = max(0f, centerSec - sliceLen * 0.5f)
+                val outSec = min(durSec, inSec + sliceLen)
+
+                val frameA = mmr.getFrameAtTime((centerSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val scaledA = frameA?.let { scaleThumb(it, 320) }
+                if (frameA != null && frameA != scaledA) frameA.recycle()
+
+                // Second frame 0.5s later to measure true visual motion energy
+                val nextSec = min(max(0.1f, durSec - 0.1f), centerSec + 0.5f)
+                val frameB = if (abs(nextSec - centerSec) >= 0.2f) {
+                    mmr.getFrameAtTime((nextSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } else null
+                val scaledB = frameB?.let { scaleThumb(it, 128) }
+                if (frameB != null && frameB != scaledB) frameB.recycle()
+
+                val metrics = scaledA?.let { evaluateFrameQuality(it) }
+                    ?: FrameMetrics(0.68f, 0f, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
+                val motion = if (scaledA != null && scaledB != null) {
+                    computeMotionEnergy(scaledA, scaledB)
+                } else 0.42f
+                scaledB?.recycle()
+
+                if (metrics.score >= maxScore) {
+                    maxScore = metrics.score
+                    bestThumb = scaledA
+                }
+
+                val tag = classifyColorTag(metrics, motion, durSec)
+                val roll = if (tag == ColorTag.RED || tag == ColorTag.YELLOW || metrics.hasPeople) "A" else "B"
+                val motTag = when {
+                    motion >= 0.62f -> "動感"
+                    motion <= 0.25f -> "沉穩"
+                    else -> "流暢"
+                }
+                val peopleTag = if (metrics.hasPeople) " · 人物" else ""
+                val speechTag = if (videoHasSpeech) " · 🗣️人聲" else ""
+                val summary = "${metrics.lightingMood.icon}${metrics.shotScale.label} · ${(metrics.score * 100).toInt()}分 · $motTag$peopleTag$speechTag"
+
+                scoredSlices.add(
+                    SelectClip(
+                        videoId = videoId,
+                        uri = uri,
+                        displayName = name,
+                        sourceDurationSec = durSec,
+                        inSec = (inSec * 10f).toInt() / 10f,
+                        outSec = (outSec * 10f).toInt() / 10f,
+                        colorTag = tag,
+                        rollType = roll,
+                        qualityScore = metrics.score,
+                        motionScore = motion,
+                        shotScale = metrics.shotScale,
+                        lightingMood = metrics.lightingMood,
+                        hasPeople = metrics.hasPeople,
+                        hasSpeech = videoHasSpeech,
+                        colorSig = metrics.colorSig,
+                        summary = summary,
+                        thumbnail = scaledA
+                    )
+                )
+            }
+
+            val video = VideoItem(
+                id = scoredSlices.firstOrNull()?.videoId ?: java.util.UUID.randomUUID().toString(),
+                uri = uri,
+                displayName = name,
+                durationSec = durSec,
+                width = width,
+                height = height,
+                qualityScore = maxScore.coerceIn(0.4f, 0.99f),
+                thumbnail = bestThumb
+            )
+            video to scoredSlices
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Groups SelectClips from the same landmark / lighting / scene using L1 color signature distance,
+     * enabling same-scene deduplication and 1-tap "換同景點備用鏡" swap!
+     */
+    fun clusterScenes(selects: List<SelectClip>): List<SelectClip> {
+        if (selects.isEmpty()) return selects
+        val centroids = mutableListOf<List<Float>>()
+        val groupIds = IntArray(selects.size)
+
+        for (i in selects.indices) {
+            val sig = selects[i].colorSig
+            if (sig.isEmpty()) {
+                groupIds[i] = i + 1
+                continue
+            }
+            var bestGroup = -1
+            var bestDist = Float.MAX_VALUE
+            for (g in centroids.indices) {
+                val dist = l1Distance(sig, centroids[g])
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestGroup = g
+                }
+            }
+            if (bestGroup >= 0 && bestDist <= 0.34f) {
+                groupIds[i] = bestGroup + 1
+            } else {
+                centroids.add(sig)
+                groupIds[i] = centroids.size
+            }
+        }
+        return selects.mapIndexed { idx, s -> s.copy(sceneGroupId = groupIds[idx]) }
+    }
+
+    private fun l1Distance(a: List<Float>, b: List<Float>): Float {
+        val n = min(a.size, b.size)
+        if (n == 0) return 1f
+        var sum = 0f
+        for (i in 0 until n) sum += abs(a[i] - b[i])
+        return sum * 0.5f
+    }
+
+    private data class FrameMetrics(
+        val score: Float,
+        val warmth: Float,
+        val saturation: Float,
+        val meanLuma: Float,
+        val shotScale: ShotScale,
+        val lightingMood: LightingMood,
+        val hasPeople: Boolean,
+        val colorSig: List<Float>
+    )
+
+    private fun evaluateFrameQuality(bmp: Bitmap): FrameMetrics {
+        val w = bmp.width
+        val h = bmp.height
+        val step = max(1, min(w, h) / 48)
+        var lumaSum = 0.0
+        var lumaSqSum = 0.0
+        var edgeSum = 0.0
+        var centerEdgeSum = 0.0
+        var borderEdgeSum = 0.0
+        var centerCnt = 0
+        var borderCnt = 0
+        var skinCnt = 0
+        var skyBlueCnt = 0
+        var topCnt = 0
+        var satSum = 0.0
+        var warmSum = 0.0
+        var count = 0
+        var prevLuma = 0.5
+        val hist = FloatArray(18)
+
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bmp.getPixel(x, y)
+                val ri = Color.red(px)
+                val gi = Color.green(px)
+                val bi = Color.blue(px)
+                val r = ri / 255.0
+                val g = gi / 255.0
+                val b = bi / 255.0
+                val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                val sat = if (mx > 0.01) (mx - mn) / mx else 0.0
+
+                val d = mx - mn
+                val hueIdx = if (d < 0.02) 0 else {
+                    val hNorm = when (mx) {
+                        r -> ((g - b) / d + 6.0) % 6.0
+                        g -> (b - r) / d + 2.0
+                        else -> (r - g) / d + 4.0
+                    }
+                    hNorm.toInt().coerceIn(0, 5)
+                }
+                hist[hueIdx] += 1f
+                hist[6 + (luma * 5.99).toInt().coerceIn(0, 5)] += 1f
+                hist[12 + (sat * 5.99).toInt().coerceIn(0, 5)] += 1f
+
+                // Fast YCbCr human skin-tone detection in upper-center composition zone
+                val inCenter = x > w * 0.22f && x < w * 0.78f && y > h * 0.12f && y < h * 0.78f
+                if (inCenter) {
+                    val cb = 128 - 0.168736 * ri - 0.331264 * gi + 0.5 * bi
+                    val cr = 128 + 0.5 * ri - 0.418688 * gi - 0.081312 * bi
+                    if (cb in 77.0..127.0 && cr in 133.0..173.0 && luma in 0.22..0.85) {
+                        skinCnt++
+                    }
+                }
+                // Sky / bright wide horizon detection in top 32%
+                if (y < h * 0.32f) {
+                    topCnt++
+                    if (b >= r * 0.95 && luma > 0.48) skyBlueCnt++
+                }
+
+                val edge = if (count > 0) abs(luma - prevLuma) else 0.0
+                if (inCenter) {
+                    centerEdgeSum += edge
+                    centerCnt++
+                } else {
+                    borderEdgeSum += edge
+                    borderCnt++
+                }
+
+                lumaSum += luma
+                lumaSqSum += luma * luma
+                satSum += sat
+                warmSum += (r - b)
+                edgeSum += edge
+                prevLuma = luma
+                count++
+                x += step
+            }
+            y += step
+        }
+        if (count == 0) return FrameMetrics(0.65f, 0f, 0.4f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
+        val inv = 1f / (count * 3f)
+        val normHist = hist.map { it * inv }
+
+        val meanLuma = (lumaSum / count).toFloat()
+        val contrast = sqrt(max(0.0, lumaSqSum / count - meanLuma * meanLuma))
+        val sharpness = min(1.0, (edgeSum / count) * 4.5)
+        val meanSat = (satSum / count).toFloat()
+        val meanWarm = (warmSum / count).toFloat()
+
+        val skinRatio = if (centerCnt > 0) skinCnt.toFloat() / centerCnt else 0f
+        val skyRatio = if (topCnt > 0) skyBlueCnt.toFloat() / topCnt else 0f
+        val centerFocusRatio = if (borderCnt > 0 && borderEdgeSum > 0.001) {
+            (centerEdgeSum / max(1, centerCnt)) / (borderEdgeSum / borderCnt)
+        } else 1.0
+
+        val hasPeople = skinRatio in 0.07f..0.48f
+        val shotScale = when {
+            skyRatio >= 0.42f && !hasPeople -> ShotScale.WIDE
+            centerFocusRatio >= 1.28 || (skinRatio >= 0.16f) -> ShotScale.CLOSE_UP
+            else -> ShotScale.MEDIUM
+        }
+        val lightingMood = when {
+            meanLuma <= 0.30f -> LightingMood.NIGHT
+            meanWarm >= 0.11f && meanLuma in 0.31f..0.64f -> LightingMood.GOLDEN_HOUR
+            meanWarm >= 0.06f && skyRatio < 0.15f -> LightingMood.INDOOR_WARM
+            else -> LightingMood.DAYLIGHT
+        }
+
+        val expoScore = 1.0 - min(1.0, abs(meanLuma - 0.52) * 2.2)
+        val peopleBonus = if (hasPeople) 0.06 else 0.0
+        val rawScore = (0.32 * expoScore + 0.34 * sharpness + 0.18 * min(1.0, contrast * 3.5) + 0.10 * min(1.0, meanSat * 2.0) + peopleBonus)
+        return FrameMetrics(
+            score = rawScore.toFloat().coerceIn(0.35f, 0.98f),
+            warmth = meanWarm,
+            saturation = meanSat,
+            meanLuma = meanLuma,
+            shotScale = shotScale,
+            lightingMood = lightingMood,
+            hasPeople = hasPeople,
+            colorSig = normHist
+        )
+    }
+
+    private fun computeMotionEnergy(a: Bitmap, b: Bitmap): Float {
+        val grid = 16
+        var diffSum = 0.0
+        var n = 0
+        for (gy in 0 until grid) {
+            val ya = (gy * a.height) / grid
+            val yb = (gy * b.height) / grid
+            for (gx in 0 until grid) {
+                val xa = (gx * a.width) / grid
+                val xb = (gx * b.width) / grid
+                val pa = a.getPixel(xa.coerceIn(0, a.width - 1), ya.coerceIn(0, a.height - 1))
+                val pb = b.getPixel(xb.coerceIn(0, b.width - 1), yb.coerceIn(0, b.height - 1))
+                val la = (Color.red(pa) * 3 + Color.green(pa) * 6 + Color.blue(pa)) / 2550.0
+                val lb = (Color.red(pb) * 3 + Color.green(pb) * 6 + Color.blue(pb)) / 2550.0
+                diffSum += abs(la - lb)
+                n++
+            }
+        }
+        val avgDiff = if (n > 0) diffSum / n else 0.1
+        return (avgDiff * 4.2).toFloat().coerceIn(0.08f, 0.98f)
+    }
+
+    private fun classifyColorTag(m: FrameMetrics, motion: Float, durSec: Float): ColorTag {
+        return when {
+            m.score >= 0.76f -> ColorTag.RED
+            m.warmth >= 0.09f -> ColorTag.YELLOW
+            motion >= 0.52f || m.saturation >= 0.34f || durSec <= 5.5f -> ColorTag.GREEN
+            else -> ColorTag.BLUE
+        }
+    }
+
+    private fun scaleThumb(src: Bitmap, maxW: Int): Bitmap {
+        if (src.width <= maxW) return src
+        val ratio = maxW.toFloat() / src.width.toFloat()
+        val dstH = max(1, (src.height * ratio).toInt())
+        return Bitmap.createScaledBitmap(src, maxW, dstH, true)
+    }
+
+    /**
+     * Fast 100% Offline Speech/Dialogue Activity Detector:
+     * Samples the first 4 seconds of the video's audio track and checks for speech-like
+     * RMS dynamic variance (syllabic bursts vs flat wind/silence).
+     */
+    private fun detectSpeechActivity(context: Context, uri: Uri): Boolean {
+        return try {
+            val extractor = MediaExtractor()
+            extractor.setDataSource(context, uri, null)
+            var audioTrack = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrack = i
+                    format = f
+                    break
+                }
+            }
+            if (audioTrack < 0 || format == null) {
+                extractor.release()
+                return false
+            }
+            extractor.selectTrack(audioTrack)
+            val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val rmsFrames = mutableListOf<Double>()
+            val info = MediaCodec.BufferInfo()
+            var sawEos = false
+            val limitUs = 4_000_000L
+
+            while (!sawEos && rmsFrames.size < 80) {
+                val inIdx = codec.dequeueInputBuffer(3000)
+                if (inIdx >= 0) {
+                    val buf = codec.getInputBuffer(inIdx)!!
+                    val sz = extractor.readSampleData(buf, 0)
+                    val pts = extractor.sampleTime
+                    if (sz < 0 || pts > limitUs) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        sawEos = true
+                    } else {
+                        codec.queueInputBuffer(inIdx, 0, sz, pts, 0)
+                        extractor.advance()
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 3000)
+                if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0) {
+                        val sb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        val n = min(sb.remaining(), 1024)
+                        var sumSq = 0.0
+                        var k = 0
+                        while (k < n) {
+                            val v = sb.get(k) / 32768.0
+                            sumSq += v * v
+                            k += 4
+                        }
+                        if (n > 0) rmsFrames.add(sqrt(sumSq / max(1, n / 4)))
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                }
+            }
+            codec.stop()
+            codec.release()
+            extractor.release()
+
+            if (rmsFrames.size < 8) return false
+            val mean = rmsFrames.average()
+            val variance = rmsFrames.map { (it - mean) * (it - mean) }.average()
+            val std = sqrt(variance)
+            // Speech has moderate energy + distinct syllabic bursts (std/mean ratio)
+            mean in 0.025..0.45 && (std / max(0.001, mean)) >= 0.36
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Full-track PCM RMS Energy Curve + Drop/Chorus Peak + True Onset BPM Detector.
+     */
+    suspend fun analyzeMusic(context: Context, uri: Uri): MusicItem = withContext(Dispatchers.IO) {
+        val name = queryDisplayName(context, uri, "music.mp3")
+        val mmr = MediaMetadataRetriever()
+        var durSec = 120f
+        try {
+            mmr.setDataSource(context, uri)
+            durSec = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 120000L) / 1000f
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+
+        var dropSec = (durSec * 0.25f).coerceIn(8f, max(8f, durSec - 15f))
+        val detectedBeats = mutableListOf<Float>()
+        var energyCurve: List<Float> = emptyList()
+        var bpm = 116f
+
+        try {
+            val extractor = MediaExtractor()
+            extractor.setDataSource(context, uri, null)
+            var audioTrack = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrack = i
+                    format = f
+                    break
+                }
+            }
+            if (audioTrack >= 0 && format != null) {
+                extractor.selectTrack(audioTrack)
+                val mime = format.getString(MediaFormat.KEY_MIME)!!
+                val codec = MediaCodec.createDecoderByType(mime)
+                codec.configure(format, null, null, 0)
+                codec.start()
+
+                val maxSecSlots = min(240, max(30, durSec.toInt() + 1))
+                val bucketRms = FloatArray(maxSecSlots)
+                val bucketCounts = IntArray(maxSecSlots)
+                val fineEnergy = mutableListOf<Pair<Float, Float>>() // (timeSec, rms)
+                val info = MediaCodec.BufferInfo()
+                var sawEos = false
+                val scanLimitUs = min(150_000_000L, (durSec * 1_000_000L).toLong())
+
+                while (!sawEos) {
+                    val inIdx = codec.dequeueInputBuffer(5000)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)!!
+                        val sampleSize = extractor.readSampleData(buf, 0)
+                        val pts = extractor.sampleTime
+                        if (sampleSize < 0 || pts > scanLimitUs) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            sawEos = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                            extractor.advance()
+                        }
+                    }
+                    val outIdx = codec.dequeueOutputBuffer(info, 5000)
+                    if (outIdx >= 0) {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size > 0) {
+                            val tSec = info.presentationTimeUs / 1_000_000f
+                            val secIdx = tSec.toInt().coerceIn(0, maxSecSlots - 1)
+                            val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                            var sumSq = 0.0
+                            val n = min(shortBuf.remaining(), 2048)
+                            var k = 0
+                            while (k < n) {
+                                val v = shortBuf.get(k) / 32768.0
+                                sumSq += v * v
+                                k += 4
+                            }
+                            if (n > 0) {
+                                val rms = sqrt(sumSq / max(1, n / 4)).toFloat()
+                                bucketRms[secIdx] += rms
+                                bucketCounts[secIdx]++
+                                if (tSec <= 60f) fineEnergy.add(tSec to rms)
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
+                }
+                codec.stop()
+                codec.release()
+                extractor.release()
+
+                val rawEnergy = FloatArray(maxSecSlots) { i ->
+                    if (bucketCounts[i] > 0) bucketRms[i] / bucketCounts[i] else 0f
+                }
+                val peakRms = rawEnergy.maxOrNull()?.coerceAtLeast(0.001f) ?: 1f
+                energyCurve = rawEnergy.map { (it / peakRms).coerceIn(0f, 1f) }
+
+                val limitS = min(maxSecSlots - 1, max(12, durSec.toInt() - 10))
+                var bestIdx = min(15, limitS - 1)
+                var bestVal = -1f
+                for (i in 8 until limitS) {
+                    val prevAvg = (energyCurve[i - 1] + energyCurve[i - 2] + energyCurve[i - 3]) / 3f
+                    val score = energyCurve[i] * 0.65f + max(0f, energyCurve[i] - prevAvg) * 0.90f
+                    if (score > bestVal) {
+                        bestVal = score
+                        bestIdx = i
+                    }
+                }
+                dropSec = bestIdx.toFloat()
+
+                // Estimate true BPM from onset peaks in fineEnergy
+                val onsets = mutableListOf<Float>()
+                for (i in 2 until fineEnergy.size - 2) {
+                    val cur = fineEnergy[i].second
+                    val prev = fineEnergy[i - 1].second
+                    val next = fineEnergy[i + 1].second
+                    if (cur > prev * 1.22f && cur >= next && cur > peakRms * 0.35f) {
+                        val t = fineEnergy[i].first
+                        if (onsets.isEmpty() || t - onsets.last() >= 0.34f) {
+                            onsets.add(t)
+                        }
+                    }
+                }
+                if (onsets.size >= 6) {
+                    val intervals = mutableListOf<Float>()
+                    for (i in 1 until onsets.size) {
+                        val dt = onsets[i] - onsets[i - 1]
+                        if (dt in 0.35f..0.85f) intervals.add(dt)
+                    }
+                    if (intervals.isNotEmpty()) {
+                        intervals.sort()
+                        val medianDt = intervals[intervals.size / 2]
+                        bpm = (60f / medianDt).coerceIn(84f, 152f)
+                    }
+                }
+
+                val beatStep = 60f / bpm
+                var t = dropSec % beatStep
+                while (t < durSec) {
+                    detectedBeats.add((t * 100f).toInt() / 100f)
+                    t += beatStep
+                }
+            }
+        } catch (_: Exception) {
+            val beatStep = 60f / bpm
+            var t = 0f
+            while (t < durSec) {
+                detectedBeats.add((t * 100f).toInt() / 100f)
+                t += beatStep
+            }
+        }
+
+        MusicItem(
+            uri = uri,
+            displayName = name,
+            durationSec = durSec,
+            bpm = bpm,
+            dropSec = dropSec,
+            beats = detectedBeats,
+            energyCurve = energyCurve
+        )
+    }
+}

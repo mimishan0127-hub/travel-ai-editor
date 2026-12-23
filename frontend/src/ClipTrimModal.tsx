@@ -10,6 +10,7 @@ interface ClipTrimModalProps {
   catalogs: Catalogs | null;
   onClose: () => void;
   onUpdateClip: (patch: Partial<TimelineClip>) => void;
+  onSyncColorToScene?: () => void;
   onSwapBackup: (nextSel: SelectClip) => void;
   onMovePrev: () => void;
   onMoveNext: () => void;
@@ -25,6 +26,7 @@ export default function ClipTrimModal({
   catalogs,
   onClose,
   onUpdateClip,
+  onSyncColorToScene,
   onSwapBackup,
   onMovePrev,
   onMoveNext,
@@ -32,10 +34,25 @@ export default function ClipTrimModal({
   onRemove,
 }: ClipTrimModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const initialClipRef = useRef<TimelineClip>({ ...clip });
+  const panStartRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const [showColorTuner, setShowColorTuner] = useState(false);
   const [videoDuration, setVideoDuration] = useState<number>(
     Math.max(clip.source_duration_sec || 0, clip.out_sec + 2)
   );
   const [curTime, setCurTime] = useState<number>(clip.in_sec);
+  const cropZoom = Math.max(1, Math.min(2, Number(clip.crop_zoom || 1)));
+  const cropPanX = Number(clip.crop_pan_x || 0);
+  const cropPanY = Number(clip.crop_pan_y || 0);
+  const hasClipChanges =
+    clip.in_sec !== initialClipRef.current.in_sec ||
+    clip.out_sec !== initialClipRef.current.out_sec ||
+    clip.speed !== initialClipRef.current.speed ||
+    (clip.crop_zoom || 1) !== (initialClipRef.current.crop_zoom || 1) ||
+    (clip.exposure || 0) !== (initialClipRef.current.exposure || 0) ||
+    (clip.contrast || 0) !== (initialClipRef.current.contrast || 0) ||
+    (clip.warmth || 0) !== (initialClipRef.current.warmth || 0) ||
+    (clip.speed_ramp || 'none') !== (initialClipRef.current.speed_ramp || 'none');
 
   const maxDur = Math.max(videoDuration, clip.out_sec, 1);
   const speed = Math.max(0.5, Number(clip.speed || 1));
@@ -109,6 +126,16 @@ export default function ClipTrimModal({
             {clip.ends_with_settle && <span className="badge">定格✓</span>}
           </div>
           <div className="row" style={{ gap: 5 }}>
+            {hasClipChanges && (
+              <button
+                className="secondary"
+                style={{ padding: '4px 9px', fontSize: 12, borderColor: 'var(--yellow)', color: 'var(--yellow)' }}
+                onClick={() => onUpdateClip({ ...initialClipRef.current })}
+                title="復原打開前的原始設定"
+              >
+                ↺ 復原本鏡
+              </button>
+            )}
             <button
               className="secondary"
               style={{ padding: '4px 9px', fontSize: 12 }}
@@ -139,8 +166,25 @@ export default function ClipTrimModal({
           </div>
         )}
 
-        {/* Looping Hardware-Decoded Proxy Video */}
-        <div className="trim-video-wrap">
+        {/* Looping Hardware-Decoded Proxy Video (supports live 1.0x-2.0x Zoom + Drag Pan!) */}
+        <div
+          className="trim-video-wrap"
+          style={{ overflow: 'hidden', position: 'relative', cursor: cropZoom > 1.02 ? 'grab' : 'default' }}
+          onPointerDown={(e) => {
+            if (cropZoom <= 1.02) return;
+            panStartRef.current = { x: e.clientX, y: e.clientY, px: cropPanX, py: cropPanY };
+          }}
+          onPointerMove={(e) => {
+            if (!panStartRef.current || cropZoom <= 1.02) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const maxS = Math.max(0.02, 0.5 - 0.5 / cropZoom);
+            const nx = Math.max(-maxS, Math.min(maxS, panStartRef.current.px + (e.clientX - panStartRef.current.x) / Math.max(1, rect.width)));
+            const ny = Math.max(-maxS, Math.min(maxS, panStartRef.current.py + (e.clientY - panStartRef.current.y) / Math.max(1, rect.height)));
+            onUpdateClip({ crop_pan_x: Number(nx.toFixed(3)), crop_pan_y: Number(ny.toFixed(3)), locked: true });
+          }}
+          onPointerUp={() => { panStartRef.current = null; }}
+          onPointerLeave={() => { panStartRef.current = null; }}
+        >
           <video
             key={clip.asset_id}
             ref={videoRef}
@@ -148,6 +192,10 @@ export default function ClipTrimModal({
             controls
             autoPlay
             playsInline
+            style={{
+              transform: `scale(${cropZoom}) translate(${cropPanX * 100}%, ${cropPanY * 100}%)`,
+              filter: `brightness(${Math.pow(2, clip.exposure || 0).toFixed(2)}) contrast(${(1 + (clip.contrast || 0)).toFixed(2)})`,
+            }}
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
               if (Number.isFinite(v.duration) && v.duration > 0.5) {
@@ -164,7 +212,41 @@ export default function ClipTrimModal({
               }
             }}
           />
+          {cropZoom > 1.02 && (
+            <div style={{ position: 'absolute', top: 8, right: 8, background: 'rgba(6,19,24,0.85)', color: 'var(--teal)', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700, pointerEvents: 'none' }}>
+              🖐️ {cropZoom.toFixed(2)}x（拖曳畫面平移構圖）
+            </div>
+          )}
         </div>
+
+        {/* Single-Clip Zoom Crop (1.0x -> 2.0x) */}
+        <div className="row" style={{ justifyContent: 'space-between', marginTop: 8, marginBottom: 4 }}>
+          <span style={{ fontSize: 12, color: 'var(--teal)', fontWeight: 600 }}>
+            🔍 畫面放大裁切：{cropZoom.toFixed(2)}x（可放大超出畫面框去雜物）
+          </span>
+          {cropZoom > 1.02 && (
+            <button className="secondary" style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => onUpdateClip({ crop_zoom: 1, crop_pan_x: 0, crop_pan_y: 0, locked: true })}>
+              ↺ 重置構圖
+            </button>
+          )}
+        </div>
+        <input
+          type="range"
+          min={1}
+          max={2}
+          step={0.05}
+          value={cropZoom}
+          onChange={(e) => {
+            const nz = Number(e.target.value);
+            const maxS = Math.max(0, 0.5 - 0.5 / nz);
+            onUpdateClip({
+              crop_zoom: nz,
+              crop_pan_x: Math.max(-maxS, Math.min(maxS, cropPanX)),
+              crop_pan_y: Math.max(-maxS, Math.min(maxS, cropPanY)),
+              locked: true,
+            });
+          }}
+        />
 
         {/* Visual In / Out Trim Section */}
         <div className="trim-box">
@@ -224,20 +306,32 @@ export default function ClipTrimModal({
           </div>
         </div>
 
-        {/* Speed & Single-Clip Subtitle (Transitions are edited directly on the timeline!) */}
+        {/* Speed, Speed Ramp & Single-Clip Subtitle */}
         <div className="grid-2" style={{ marginTop: 10 }}>
           <div>
-            <div className="muted">播放速度</div>
-            <select
-              value={String(clip.speed || 1)}
-              onChange={(e) => onUpdateClip({ speed: Number(e.target.value), locked: true })}
-            >
-              <option value="0.5">0.5x 絲滑慢動作</option>
-              <option value="0.75">0.75x 電影微慢</option>
-              <option value="1">1.0x 原速</option>
-              <option value="1.25">1.25x 輕快過渡</option>
-              <option value="1.5">1.5x 快進</option>
-            </select>
+            <div className="muted">播放速度 / 曲線變速</div>
+            <div className="row" style={{ gap: 6 }}>
+              <select
+                style={{ flex: 1 }}
+                value={String(clip.speed || 1)}
+                onChange={(e) => onUpdateClip({ speed: Number(e.target.value), locked: true })}
+              >
+                <option value="0.5">0.5x 絲滑慢動作</option>
+                <option value="0.75">0.75x 電影微慢</option>
+                <option value="1">1.0x 原速</option>
+                <option value="1.25">1.25x 輕快過渡</option>
+                <option value="1.5">1.5x 快進</option>
+              </select>
+              <select
+                style={{ flex: 1 }}
+                value={clip.speed_ramp || 'none'}
+                onChange={(e) => onUpdateClip({ speed_ramp: e.target.value as any, locked: true })}
+              >
+                <option value="none">等速</option>
+                <option value="whip_in_out">⚡ 甩鏡加速</option>
+                <option value="hero_slowmo">🎬 高光慢動作</option>
+              </select>
+            </div>
           </div>
           <div>
             <div className="muted">單句字幕（留空保留呼吸感）</div>
@@ -247,6 +341,45 @@ export default function ClipTrimModal({
               onChange={(e) => onUpdateClip({ subtitle_text: e.target.value })}
             />
           </div>
+        </div>
+
+        {/* Collapsible Per-Clip Exposure / Contrast / Warmth Micro-Grading + Same-Scene Sync */}
+        <div style={{ marginTop: 10 }}>
+          <button
+            className="collapse-trigger"
+            style={{ width: '100%', textAlign: 'left' }}
+            onClick={() => setShowColorTuner((v) => !v)}
+          >
+            ☀️ 本鏡基礎調色微調（曝光 / 對比 / 暖度救片）{showColorTuner ? ' ▲' : ' ▼'}
+          </button>
+          {showColorTuner && (
+            <div className="collapse-box" style={{ marginTop: 6 }}>
+              <div className="grid-2" style={{ gap: 10 }}>
+                <div>
+                  <div className="muted">曝光：{(clip.exposure || 0).toFixed(2)}</div>
+                  <input type="range" min={-0.5} max={0.5} step={0.05} value={clip.exposure || 0} onChange={(e) => onUpdateClip({ exposure: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <div className="muted">對比：{(clip.contrast || 0).toFixed(2)}</div>
+                  <input type="range" min={-0.4} max={0.4} step={0.05} value={clip.contrast || 0} onChange={(e) => onUpdateClip({ contrast: Number(e.target.value) })} />
+                </div>
+                <div>
+                  <div className="muted">暖度：{(clip.warmth || 0).toFixed(2)}</div>
+                  <input type="range" min={-0.4} max={0.4} step={0.05} value={clip.warmth || 0} onChange={(e) => onUpdateClip({ warmth: Number(e.target.value) })} />
+                </div>
+                <div className="row" style={{ alignItems: 'flex-end', gap: 6 }}>
+                  <button className="secondary" style={{ fontSize: 11 }} onClick={() => onUpdateClip({ exposure: 0, contrast: 0, warmth: 0 })}>
+                    ↺ 歸零
+                  </button>
+                  {onSyncColorToScene && (
+                    <button className="teal-btn" style={{ fontSize: 11, padding: '6px 10px' }} onClick={onSyncColorToScene}>
+                      ✨ 同步同景點鏡頭
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer Actions */}

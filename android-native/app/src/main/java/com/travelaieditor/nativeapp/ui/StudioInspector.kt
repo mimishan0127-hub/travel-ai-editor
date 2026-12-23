@@ -1,0 +1,899 @@
+package com.travelaieditor.nativeapp.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.ContentTheme
+import com.travelaieditor.nativeapp.model.CoreEmotion
+import com.travelaieditor.nativeapp.model.HookStyle
+import com.travelaieditor.nativeapp.model.PacingDensity
+import com.travelaieditor.nativeapp.model.StudioCatalogs
+import com.travelaieditor.nativeapp.model.SubtitleMode
+import com.travelaieditor.nativeapp.model.TransitionStrategy
+import kotlin.math.max
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun StudioInspectorPanel(
+    state: StudioUiState,
+    vm: StudioViewModel
+) {
+    val doc = state.timeline
+    val activeClip = doc.clips.getOrNull(state.selectedClipIdx) ?: doc.clips.firstOrNull()
+    var inspectorTab by remember { mutableIntStateOf(0) } // 0: AI Director, 1: 20 LUTs, 2: Music & Text
+    var showAdvancedDirector by remember { mutableStateOf(false) }
+    var lutCategory by remember { mutableStateOf("全部") }
+    var audioSubTab by remember { mutableIntStateOf(0) } // 0: Music, 1: Overlays, 2: Subtitles
+
+    StudioCard {
+        StudioSegmentedTabs(
+            tabs = listOf("🤖 AI 導演", "🎨 20 種濾鏡", "🎵 音樂與字幕"),
+            selectedIndex = inspectorTab,
+            onSelect = { inspectorTab = it }
+        )
+
+        when (inspectorTab) {
+            0 -> {
+                // Core 4 AI Director Controls
+                Text("影片題材公式", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ContentTheme.entries.forEach { th ->
+                        StudioPill(
+                            label = th.label,
+                            selected = doc.theme == th,
+                            onClick = { vm.updateTimeline { it.copy(theme = th) } }
+                        )
+                    }
+                }
+
+                Text("單一核心情緒（自動聯動色調）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CoreEmotion.entries.forEach { em ->
+                        StudioPill(
+                            label = em.label,
+                            selected = doc.emotion == em,
+                            onClick = { vm.updateTimeline { it.copy(emotion = em, lutId = em.defaultLutId) } },
+                            accentColor = TealAccent
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AspectRatioMode.entries.forEach { ar ->
+                        StudioPill(
+                            label = ar.label,
+                            selected = doc.aspectRatio == ar,
+                            onClick = { vm.updateTimeline { it.copy(aspectRatio = ar) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Text("期望成片時長：${doc.targetDurationSec} 秒", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(15, 30, 45, 60, 90, 120, 180).forEach { sec ->
+                        val lbl = if (sec >= 60 && sec % 60 == 0) "${sec / 60}分" else "${sec}s"
+                        StudioPill(
+                            label = lbl,
+                            selected = doc.targetDurationSec == sec,
+                            onClick = { vm.updateTimeline { it.copy(targetDurationSec = sec) } }
+                        )
+                    }
+                }
+
+                // Collapsible Advanced Director Drawer
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BgElev)
+                        .border(1.dp, BorderCol, RoundedCornerShape(10.dp))
+                        .clickable { showAdvancedDirector = !showAdvancedDirector }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "⚙️ 進階導演設定（開場敘事 / 節奏密度 / 轉場策略）",
+                        fontSize = 12.sp,
+                        color = TealAccent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(if (showAdvancedDirector) "▲" else "▼", fontSize = 11.sp, color = MutedText)
+                }
+
+                if (showAdvancedDirector) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(BgElev)
+                            .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("開場敘事方式", fontSize = 11.sp, color = MutedText)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            HookStyle.entries.forEach { hk ->
+                                StudioPill(
+                                    label = hk.label,
+                                    selected = doc.hookStyle == hk,
+                                    onClick = { vm.updateTimeline { it.copy(hookStyle = hk) } }
+                                )
+                            }
+                        }
+
+                        Text("剪輯節奏密度", fontSize = 11.sp, color = MutedText)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PacingDensity.entries.forEach { pd ->
+                                StudioPill(
+                                    label = pd.label,
+                                    selected = doc.pacingDensity == pd,
+                                    onClick = { vm.updateTimeline { it.copy(pacingDensity = pd) } }
+                                )
+                            }
+                        }
+
+                        Text("音樂轉場策略", fontSize = 11.sp, color = MutedText)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TransitionStrategy.entries.forEach { ts ->
+                                StudioPill(
+                                    label = ts.label,
+                                    selected = doc.transitionStrategy == ts,
+                                    onClick = { vm.updateTimeline { it.copy(transitionStrategy = ts) } }
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StudioPill(
+                                label = if (doc.kenBurnsEnabled) "✓ 電影微推進" else "電影微推進",
+                                selected = doc.kenBurnsEnabled,
+                                onClick = { vm.updateTimeline { it.copy(kenBurnsEnabled = !it.kenBurnsEnabled) } },
+                                accentColor = TealAccent
+                            )
+                            StudioPill(
+                                label = if (doc.cinemaBookendsEnabled) "✓ 片頭尾淡出入" else "片頭尾淡出入",
+                                selected = doc.cinemaBookendsEnabled,
+                                onClick = { vm.updateTimeline { it.copy(cinemaBookendsEnabled = !it.cinemaBookendsEnabled) } },
+                                accentColor = TealAccent
+                            )
+                            StudioPill(
+                                label = if (doc.autoColorMatchEnabled) "✓ 跨鏡對色" else "跨鏡對色",
+                                selected = doc.autoColorMatchEnabled,
+                                onClick = { vm.updateTimeline { it.copy(autoColorMatchEnabled = !it.autoColorMatchEnabled) } },
+                                accentColor = TealAccent
+                            )
+                            StudioPill(
+                                label = if (doc.jCutEnabled) "✓ J-Cut 音畫交錯" else "J-Cut 音畫交錯",
+                                selected = doc.jCutEnabled,
+                                onClick = { vm.updateTimeline { it.copy(jCutEnabled = !it.jCutEnabled) } },
+                                accentColor = BlueAccent
+                            )
+                            StudioPill(
+                                label = if (doc.speedRampEnabled) "✓ 曲線變速 Ramp" else "曲線變速 Ramp",
+                                selected = doc.speedRampEnabled,
+                                onClick = { vm.updateTimeline { it.copy(speedRampEnabled = !it.speedRampEnabled) } },
+                                accentColor = AmberAccent
+                            )
+                        }
+                    }
+                }
+
+                StudioGradientButton(
+                    text = "✨ 啟動 AI 專業剪輯大腦（自動初剪）",
+                    onClick = { vm.runAiDirector() },
+                    modifier = Modifier.fillMaxWidth(),
+                    isTeal = true
+                )
+            }
+
+            1 -> {
+                // 20 LUTs Studio Panel with real-time thumbnail preview
+                val categories = listOf("全部", "日系空氣", "底片復古", "電影質感", "美食探店")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        StudioPill(
+                            label = cat,
+                            selected = lutCategory == cat,
+                            onClick = { lutCategory = cat }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "目前套用：${StudioCatalogs.lutById(doc.lutId).name}",
+                        fontSize = 12.sp,
+                        color = TealAccent,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text("強度 ${(doc.lutIntensity * 100).toInt()}%", fontSize = 12.sp, color = MutedText)
+                }
+                Slider(
+                    value = doc.lutIntensity,
+                    onValueChange = { v -> vm.updateTimeline { it.copy(lutIntensity = v) } },
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                )
+
+                val visibleLuts = remember(lutCategory) {
+                    if (lutCategory == "全部") StudioCatalogs.LUTS
+                    else StudioCatalogs.LUTS.filter { it.category == lutCategory }
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.height(270.dp)
+                ) {
+                    items(visibleLuts) { lut ->
+                        val active = doc.lutId == lut.id
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFF132C33) else BgElev)
+                                .border(
+                                    width = if (active) 1.8.dp else 1.dp,
+                                    color = if (active) TealAccent else BorderCol,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { vm.updateTimeline { it.copy(lutId = lut.id) } }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .background(Color(0xFF0A0D14))
+                            ) {
+                                if (activeClip?.thumbnail != null) {
+                                    Image(
+                                        bitmap = activeClip.thumbnail.asImageBitmap(),
+                                        contentDescription = lut.name,
+                                        contentScale = ContentScale.Crop,
+                                        colorFilter = lutPreviewColorFilter(lut.id, 1f),
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.linearGradient(listOf(Color(0xFF1F2937), Color(0xFF0F172A)))
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("🎨", fontSize = 16.sp)
+                                    }
+                                }
+                                if (active) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(3.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(TealAccent)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    ) {
+                                        Text("✓", fontSize = 9.sp, fontWeight = FontWeight.Black, color = Color(0xFF051318))
+                                    }
+                                }
+                            }
+                            Column(Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
+                                Text(
+                                    lut.name,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (active) TealAccent else TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(lut.category, fontSize = 9.sp, color = MutedText, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            2 -> {
+                StudioSegmentedTabs(
+                    tabs = listOf("🎵 配樂微調", "✨ 常駐字卡 (${doc.overlays.size})", "💬 字幕標題"),
+                    selectedIndex = audioSubTab,
+                    onSelect = { audioSubTab = it }
+                )
+
+                when (audioSubTab) {
+                    0 -> MusicFineTunePanel(state = state, vm = vm)
+                    1 -> ReelsOverlaysPanel(state = state, vm = vm)
+                    2 -> SubtitlesTitlePanel(state = state, vm = vm)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
+    val context = LocalContext.current
+    val doc = state.timeline
+    val plan = doc.musicPlan
+    val music = plan.musicItem
+
+    var isAuditioning by remember { mutableStateOf(false) }
+    val auditionPlayer = remember { ExoPlayer.Builder(context).build() }
+
+    DisposableEffect(Unit) {
+        onDispose { auditionPlayer.release() }
+    }
+
+    if (state.musicList.isEmpty()) {
+        Text(
+            "尚未匯入配樂音檔，請先至「1. 素材匯入」選取喜歡的 MP3 / M4A / WAV 配樂。",
+            fontSize = 12.sp,
+            color = MutedText
+        )
+        return
+    }
+
+    // Song Selector
+    Text("選擇本片配樂", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        StudioPill(
+            label = "🔇 無配樂",
+            selected = music == null,
+            onClick = {
+                auditionPlayer.pause()
+                isAuditioning = false
+                vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null)) }
+            }
+        )
+        state.musicList.forEach { m ->
+            StudioPill(
+                label = "🎵 ${m.displayName.take(14)}",
+                selected = music?.id == m.id,
+                onClick = {
+                    auditionPlayer.pause()
+                    isAuditioning = false
+                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = m, startOffsetSec = 0f)) }
+                },
+                accentColor = TealAccent
+            )
+        }
+    }
+
+    if (music == null) return
+
+    // Visual Full-Track Span Bar with Highlighted [start -> end] & Drop marker
+    val totalDur = max(1f, music.durationSec)
+    val startPct = (plan.startOffsetSec / totalDur).coerceIn(0f, 0.96f)
+    val clipSpanSec = max(5f, if (doc.totalPlaySec > 0f) doc.totalPlaySec else doc.targetDurationSec.toFloat())
+    val spanPct = (clipSpanSec / totalDur).coerceIn(0.05f, 1f - startPct)
+    val dropPct = (music.dropSec / totalDur).coerceIn(0.02f, 0.98f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(BgElev)
+            .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "截取區段：${formatSec(plan.startOffsetSec)} → ${formatSec((plan.startOffsetSec + clipSpanSec).coerceAtMost(totalDur))}",
+                fontSize = 12.sp,
+                color = TealAccent,
+                fontWeight = FontWeight.Bold
+            )
+            StudioBadge(text = "${music.bpm.toInt()} BPM · 高潮 ${formatSec(music.dropSec)}", color = AmberAccent)
+        }
+
+        // Visual Track Bar with REAL Music Energy Waveform Bars!
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF0A0E17))
+                .border(1.dp, BorderCol, RoundedCornerShape(8.dp))
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+        ) {
+            val barCount = 44
+            val curve = music.energyCurve
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                for (b in 0 until barCount) {
+                    val frac = b.toFloat() / barCount
+                    val energy = if (curve.isNotEmpty()) {
+                        curve[(frac * curve.lastIndex).toInt().coerceIn(0, curve.lastIndex)]
+                    } else {
+                        0.35f + 0.45f * kotlin.math.abs(kotlin.math.sin(b * 0.45)).toFloat()
+                    }
+                    val inWindow = frac >= startPct && frac <= (startPct + spanPct)
+                    val isDropBar = kotlin.math.abs(frac - dropPct) < (1.2f / barCount)
+                    val barColor = when {
+                        isDropBar -> AmberAccent
+                        inWindow -> TealAccent
+                        else -> Color(0xFF28334A)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(energy.coerceIn(0.16f, 1f))
+                            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                            .background(barColor)
+                    )
+                }
+            }
+        }
+
+        Slider(
+            value = plan.startOffsetSec.coerceIn(0f, max(1f, totalDur - 5f)),
+            onValueChange = { v ->
+                vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(startOffsetSec = v)) }
+                if (isAuditioning) {
+                    auditionPlayer.seekTo((v * 1000f).toLong())
+                }
+            },
+            valueRange = 0f..max(1f, totalDur - 5f),
+            colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+        )
+
+        // Audition & Quick-jump buttons
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioPill(
+                label = if (isAuditioning) "⏹ 停止試聽" else "▶ 從起點試聽",
+                selected = isAuditioning,
+                onClick = {
+                    if (isAuditioning) {
+                        auditionPlayer.pause()
+                        isAuditioning = false
+                    } else {
+                        auditionPlayer.setMediaItem(MediaItem.fromUri(music.uri))
+                        auditionPlayer.prepare()
+                        auditionPlayer.seekTo((plan.startOffsetSec * 1000f).toLong())
+                        auditionPlayer.playWhenReady = true
+                        isAuditioning = true
+                    }
+                },
+                accentColor = TealAccent
+            )
+            StudioPill(
+                label = "↺ 從頭 0:00",
+                selected = false,
+                onClick = {
+                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(startOffsetSec = 0f)) }
+                    if (isAuditioning) auditionPlayer.seekTo(0L)
+                }
+            )
+            StudioPill(
+                label = "🎯 跳至副歌高潮",
+                selected = false,
+                onClick = {
+                    val drop = max(0f, music.dropSec - 2f)
+                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(startOffsetSec = drop)) }
+                    if (isAuditioning) auditionPlayer.seekTo((drop * 1000f).toLong())
+                    vm.notify("已跳至副歌高潮（${formatSec(drop)}）")
+                }
+            )
+            StudioPill(
+                label = "🧲 對齊配樂重拍",
+                selected = false,
+                onClick = { vm.snapToMusicBeats() }
+            )
+        }
+    }
+
+    // Volume, Fade In, Fade Out, Ducking
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("配樂音量：${(plan.musicGain * 100).toInt()}%", fontSize = 12.sp, color = MutedText)
+        StudioPill(
+            label = if (plan.duckingEnabled) "✓ 人聲原音避讓" else "人聲原音避讓",
+            selected = plan.duckingEnabled,
+            onClick = { vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(duckingEnabled = !it.musicPlan.duckingEnabled)) } },
+            accentColor = BlueAccent
+        )
+    }
+    Slider(
+        value = plan.musicGain,
+        onValueChange = { v -> vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicGain = v)) } },
+        valueRange = 0.1f..1.2f,
+        colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
+    )
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("淡入：${"%.1f".format(plan.fadeInSec)}s", fontSize = 11.sp, color = MutedText)
+            Slider(
+                value = plan.fadeInSec,
+                onValueChange = { v -> vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(fadeInSec = v)) } },
+                valueRange = 0f..3f,
+                colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text("淡出：${"%.1f".format(plan.fadeOutSec)}s", fontSize = 11.sp, color = MutedText)
+            Slider(
+                value = plan.fadeOutSec,
+                onValueChange = { v -> vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(fadeOutSec = v)) } },
+                valueRange = 0f..5f,
+                colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
+    val doc = state.timeline
+    val selectedOv = doc.overlays.firstOrNull { it.id == state.selectedOverlayId } ?: doc.overlays.firstOrNull()
+
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        StudioPill(label = "🎲 本機靈感字卡", selected = true, onClick = { vm.generateLocalCopywriter() }, accentColor = AmberAccent)
+        StudioPill(label = "🎬 電影三行標", selected = false, onClick = { vm.applyOverlayPreset("cinema") })
+        StudioPill(label = "☕ 探店卡", selected = false, onClick = { vm.applyOverlayPreset("cafe") })
+        StudioPill(label = "✍️ 語錄", selected = false, onClick = { vm.applyOverlayPreset("quote") })
+        StudioPill(label = "＋ 新增圖層", selected = true, onClick = { vm.addBlankOverlayLayer() }, accentColor = TealAccent)
+    }
+
+    if (doc.overlays.isEmpty()) {
+        Text("點上方範本或「＋ 新增圖層」，即可在預覽畫面上用手指直接拖曳字卡位置！", fontSize = 12.sp, color = MutedText)
+        return
+    }
+
+    // Layer List
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        doc.overlays.forEach { ov ->
+            val isSel = ov.id == selectedOv?.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSel) Color(0xFF172738) else BgElev)
+                    .border(1.dp, if (isSel) TealAccent else BorderCol, RoundedCornerShape(10.dp))
+                    .clickable { vm.selectOverlay(ov.id) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color(ov.colorHex)))
+                    Text(
+                        ov.text.replace("\n", " / "),
+                        fontSize = 12.sp,
+                        color = if (ov.enabled) TextPrimary else MutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (ov.enabled) "👁️" else "🙈",
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable {
+                            vm.updateTimeline { cur ->
+                                cur.copy(overlays = cur.overlays.map { if (it.id == ov.id) it.copy(enabled = !it.enabled) else it })
+                            }
+                        }
+                    )
+                    Text(
+                        "✕",
+                        fontSize = 13.sp,
+                        color = DangerRed,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            vm.updateTimeline { cur -> cur.copy(overlays = cur.overlays.filterNot { it.id == ov.id }) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (selectedOv != null) {
+        OutlinedTextField(
+            value = selectedOv.text,
+            onValueChange = { txt ->
+                vm.updateTimeline { cur ->
+                    cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(text = txt) else it })
+                }
+            },
+            label = { Text("字卡內容（支援換行，畫面上可拖曳位置）", fontSize = 11.sp) },
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // 33-Font Categorized Picker (Handwriting, Ming/Serif, Sans/Rounded, Calligraphy, English)
+        var fontCat by remember { mutableStateOf("手寫文青") }
+        val fontCats = listOf("全部", "手寫文青", "明體宋體", "黑體圓體", "書法風格", "歐美英標")
+        Text("專屬字體庫（內建 ${StudioCatalogs.FONTS.size} 款繁中/歐美字體）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            fontCats.forEach { cat ->
+                StudioPill(label = cat, selected = fontCat == cat, onClick = { fontCat = cat }, accentColor = TealAccent)
+            }
+        }
+        val visibleFonts = remember(fontCat) {
+            if (fontCat == "全部") StudioCatalogs.FONTS else StudioCatalogs.FONTS.filter { it.category == fontCat }
+        }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            visibleFonts.forEach { f ->
+                StudioPill(
+                    label = f.name,
+                    selected = selectedOv.fontId == f.id,
+                    onClick = {
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(fontId = f.id) else it })
+                        }
+                    },
+                    accentColor = BlueAccent
+                )
+            }
+        }
+
+        // Background Style + Bold
+        Text("底色樣式", fontSize = 11.sp, color = MutedText)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "shadow" to "柔影",
+                "pill_dark" to "黑膠囊",
+                "pill_light" to "白膠囊",
+                "outline" to "黑描邊",
+                "none" to "無底"
+            ).forEach { (id, lbl) ->
+                StudioPill(
+                    label = lbl,
+                    selected = selectedOv.bgStyle == id,
+                    onClick = {
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(bgStyle = id) else it })
+                        }
+                    }
+                )
+            }
+            StudioPill(
+                label = if (selectedOv.bold) "B 粗體" else "細體",
+                selected = selectedOv.bold,
+                onClick = {
+                    vm.updateTimeline { cur ->
+                        cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(bold = !it.bold) else it })
+                    }
+                },
+                accentColor = TealAccent
+            )
+        }
+
+        // 7 Color Swatches
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("文字色", fontSize = 11.sp, color = MutedText)
+            listOf(
+                0xFFFFFFFF,
+                0xFFF5D08A,
+                0xFFFFE4E6,
+                0xFF2DD4BF,
+                0xFF60A5FA,
+                0xFFFFB4A2,
+                0xFF111827
+            ).forEach { hex ->
+                val isCol = selectedOv.colorHex == hex
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Color(hex))
+                        .border(if (isCol) 2.5.dp else 1.dp, if (isCol) TealAccent else BorderStrong, CircleShape)
+                        .clickable {
+                            vm.updateTimeline { cur ->
+                                cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(colorHex = hex) else it })
+                            }
+                        }
+                )
+            }
+        }
+
+        Text("字體大小：${selectedOv.fontSizePct.toInt()}%", fontSize = 11.sp, color = MutedText)
+        Slider(
+            value = selectedOv.fontSizePct,
+            onValueChange = { sz ->
+                vm.updateTimeline { cur ->
+                    cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(fontSizePct = sz) else it })
+                }
+            },
+            valueRange = 60f..170f,
+            colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+        )
+    }
+}
+
+@Composable
+private fun SubtitlesTitlePanel(state: StudioUiState, vm: StudioViewModel) {
+    val doc = state.timeline
+
+    Text("字幕顯示模式", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        SubtitleMode.entries.forEach { sm ->
+            StudioPill(
+                label = sm.label,
+                selected = doc.subtitleMode == sm,
+                onClick = { vm.updateTimeline { it.copy(subtitleMode = sm) } },
+                accentColor = BlueAccent
+            )
+        }
+    }
+
+    OutlinedTextField(
+        value = doc.openingTitle,
+        onValueChange = { t -> vm.updateTimeline { it.copy(openingTitle = t) } },
+        label = { Text("片頭大標題（留空則不顯示片頭字）", fontSize = 12.sp) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    var subFontCat by remember { mutableStateOf("手寫文青") }
+    val subFontCats = listOf("全部", "手寫文青", "明體宋體", "黑體圓體", "書法風格", "歐美英標")
+    Text("主字幕字體（${StudioCatalogs.FONTS.size} 款內建字體）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        subFontCats.forEach { cat ->
+            StudioPill(label = cat, selected = subFontCat == cat, onClick = { subFontCat = cat }, accentColor = TealAccent)
+        }
+    }
+    val visibleSubFonts = remember(subFontCat) {
+        if (subFontCat == "全部") StudioCatalogs.FONTS else StudioCatalogs.FONTS.filter { it.category == subFontCat }
+    }
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        visibleSubFonts.forEach { f ->
+            StudioPill(
+                label = f.name,
+                selected = doc.mainFontId == f.id,
+                onClick = { vm.updateTimeline { it.copy(mainFontId = f.id) } }
+            )
+        }
+    }
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("字幕縮放：${(doc.subtitleScale * 100).toInt()}%", fontSize = 11.sp, color = MutedText)
+            Slider(
+                value = doc.subtitleScale,
+                onValueChange = { v -> vm.updateTimeline { it.copy(subtitleScale = v) } },
+                valueRange = 0.7f..1.5f,
+                colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text("垂直位置：${doc.subtitlePosYPct.toInt()}%", fontSize = 11.sp, color = MutedText)
+            Slider(
+                value = doc.subtitlePosYPct,
+                onValueChange = { v -> vm.updateTimeline { it.copy(subtitlePosYPct = v) } },
+                valueRange = 55f..90f,
+                colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
+            )
+        }
+    }
+}
+
+private fun formatSec(sec: Float): String {
+    val s = sec.toInt().coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}

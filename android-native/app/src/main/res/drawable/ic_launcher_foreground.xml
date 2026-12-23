@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cinema Film Frame Rounded Outer Ring -->
+    <path
+        android:pathData="M31,28 L77,28 C80.3,28 83,30.7 83,34 L83,74 C83,77.3 80.3,80 77,80 L31,80 C27.7,80 25,77.3 25,74 L25,34 C25,30.7 27.7,28 31,28 Z"
+        android:strokeWidth="4.2"
+        android:fillColor="#162238">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="25"
+                android:startY="28"
+                android:endX="83"
+                android:endY="80"
+                android:type="linear">
+                <item android:offset="0" android:color="#2DD4BF" />
+                <item android:offset="0.5" android:color="#38BDF8" />
+                <item android:offset="1" android:color="#4F8CFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Film Sprocket Holes Left -->
+    <path android:fillColor="#2DD4BF" android:pathData="M29.5,36h3.5v4h-3.5z" />
+    <path android:fillColor="#2DD4BF" android:pathData="M29.5,45h3.5v4h-3.5z" />
+    <path android:fillColor="#38BDF8" android:pathData="M29.5,59h3.5v4h-3.5z" />
+    <path android:fillColor="#4F8CFF" android:pathData="M29.5,68h3.5v4h-3.5z" />
+
+    <!-- Film Sprocket Holes Right -->
+    <path android:fillColor="#2DD4BF" android:pathData="M75,36h3.5v4h-3.5z" />
+    <path android:fillColor="#2DD4BF" android:pathData="M75,45h3.5v4h-3.5z" />
+    <path android:fillColor="#38BDF8" android:pathData="M75,59h3.5v4h-3.5z" />
+    <path android:fillColor="#4F8CFF" android:pathData="M75,68h3.5v4h-3.5z" />
+
+    <!-- Center 4-Point AI Sparkle Emblem -->
+    <path android:pathData="M54,36 C55.2,46.2 57.8,48.8 68,50 C57.8,51.2 55.2,53.8 54,64 C52.8,53.8 50.2,51.2 40,50 C50.2,48.8 52.8,46.2 54,36 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="40"
+                android:startY="36"
+                android:endX="68"
+                android:endY="64"
+                android:type="linear">
+                <item android:offset="0" android:color="#A7F3D0" />
+                <item android:offset="0.5" android:color="#2DD4BF" />
+                <item android:offset="1" android:color="#38BDF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Accent Mini Star -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M65,61 C65.4,64.2 66.3,65.1 69.5,65.5 C66.3,65.9 65.4,66.8 65,70 C64.6,66.8 63.7,65.9 60.5,65.5 C63.7,65.1 64.6,64.2 65,61 Z" />
+</vector>

@@ -148,13 +148,26 @@ def _bg_render(job_id: str, timeline: TimelineDocument, req: RenderRequest) -> N
             fps=eff_fps,
             bitrate_quality=req.bitrate_quality,
             export_clean_feed=False if req.quality == "fast_480p" else req.export_clean_feed,
-            progress_cb=lambda p, m: db.update_job(job_id, progress=round(p, 2), message=m),
+            progress_cb=lambda p, m: db.update_job(job_id, progress=round(p * (0.5 if req.export_dual_aspect and req.quality != "fast_480p" else 1.0), 2), message=m),
         )
+        if req.export_dual_aspect and req.quality != "fast_480p":
+            alt_ratio = "16:9" if tl.aspect_ratio == "9:16" else "9:16"
+            alt_tl = tl.model_copy(update={"aspect_ratio": alt_ratio})
+            alt_res = render_timeline_video(
+                alt_tl,
+                quality=req.quality,
+                fps=req.fps,
+                bitrate_quality=req.bitrate_quality,
+                export_clean_feed=False,
+                progress_cb=lambda p, m: db.update_job(job_id, progress=round(0.5 + p * 0.5, 2), message=f"[{alt_ratio} 雙比例] {m}"),
+            )
+            result["dual_aspect_ratio"] = alt_ratio
+            result["dual_final_url"] = alt_res.get("final_url", "")
         db.update_job(
             job_id,
             status="completed",
             progress=1.0,
-            message=f"{label} 算圖完成！",
+            message=f"{label} 算圖完成！" + (f"（已同步產出 {result.get('dual_aspect_ratio')} 雙比例版）" if result.get("dual_final_url") else ""),
             result=result,
         )
     except Exception as exc:

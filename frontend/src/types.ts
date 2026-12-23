@@ -59,6 +59,13 @@ export interface TimelineClip {
   out_sec: number;
   duration_sec: number;
   speed: number;
+  speed_ramp?: 'none' | 'whip_in_out' | 'hero_slowmo';
+  exposure?: number;
+  contrast?: number;
+  warmth?: number;
+  crop_zoom?: number;
+  crop_pan_x?: number;
+  crop_pan_y?: number;
   transition_in: string;
   transition_duration: number;
   j_cut_sec: number;
@@ -112,6 +119,8 @@ export interface TimelineDocument {
   intro_transition?: string;
   outro_transition?: string;
   auto_color_match_enabled?: boolean;
+  j_cut_enabled?: boolean;
+  speed_ramp_enabled?: boolean;
   use_preference_memory?: boolean;
   opening_title: string;
   lut_id: string;

@@ -37,6 +37,7 @@ import com.travelaieditor.nativeapp.model.StudioCatalogs
 import com.travelaieditor.nativeapp.model.SubtitleMode
 import com.travelaieditor.nativeapp.model.TextOverlayLayer
 import com.travelaieditor.nativeapp.model.TimelineDoc
+import com.travelaieditor.nativeapp.model.VideoCodecMode
 import java.io.File
 import java.io.FileInputStream
 import java.text.SimpleDateFormat
@@ -67,10 +68,10 @@ object VideoExporter {
 
     fun estimateBitrateMbps(is4K: Boolean, quality: Int, fps: Int): Int {
         val q = ((quality.coerceIn(30, 100) - 30) / 70f)
-        val base = if (is4K) (16f + q * 28f) else (6f + q * 14f)
-        val fpsMul = if (fps >= 60) 1.20f else 1.0f
-        val cap = if (is4K) 48 else 24
-        return (base * fpsMul).toInt().coerceIn(5, cap)
+        val base = if (is4K) (16f + q * 74f) else (6f + q * 38f)
+        val fpsMul = if (fps >= 60) 1.15f else 1.0f
+        val cap = if (is4K) 100 else 50
+        return (base * fpsMul).toInt().coerceIn(6, cap)
     }
 
     fun exportToGallery(
@@ -329,9 +330,14 @@ object VideoExporter {
             .setEnableFallback(true)
             .build()
 
+        val videoMime = if (!safeMode && doc.videoCodec == VideoCodecMode.H265) {
+            MimeTypes.VIDEO_H265
+        } else {
+            MimeTypes.VIDEO_H264
+        }
         val transformer = Transformer.Builder(context)
             .setEncoderFactory(encoderFactory)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setVideoMimeType(videoMime)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {

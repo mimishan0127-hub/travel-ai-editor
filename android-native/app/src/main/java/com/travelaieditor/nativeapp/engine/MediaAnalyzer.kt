@@ -13,6 +13,8 @@ import android.provider.OpenableColumns
 import com.travelaieditor.nativeapp.model.ColorTag
 import com.travelaieditor.nativeapp.model.LightingMood
 import com.travelaieditor.nativeapp.model.MusicItem
+import com.travelaieditor.nativeapp.model.MusicTransient
+import com.travelaieditor.nativeapp.model.RapidBurstZone
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.ShotScale
 import com.travelaieditor.nativeapp.model.VideoItem
@@ -102,12 +104,17 @@ object MediaAnalyzer {
             var maxScore = 0f
             val rawSlices = mutableListOf<SelectClip>()
 
+            // Smart Head/Tail Shake Margin: avoid phone raise/lower shake on clips >= 5.0s
+            val safeHead = if (durSec >= 5.0f) 0.65f else 0.15f
+            val safeTail = if (durSec >= 5.0f) (durSec - 0.65f) else durSec
+            val usableSpan = max(1.2f, safeTail - safeHead)
+
             for (i in 0 until sliceCount) {
                 val centerFrac = (i + 0.5f) / sliceCount
-                val centerSec = (durSec * centerFrac).coerceIn(0.4f, max(0.4f, durSec - 0.5f))
-                val sliceLen = min(4.8f, max(2.2f, durSec / sliceCount * 0.78f))
-                val inSec = max(0f, centerSec - sliceLen * 0.5f)
-                val outSec = min(durSec, inSec + sliceLen)
+                val centerSec = (safeHead + usableSpan * centerFrac).coerceIn(safeHead, max(safeHead, safeTail - 0.4f))
+                val sliceLen = min(4.8f, max(2.2f, usableSpan / sliceCount * 0.80f))
+                val inSec = max(safeHead, centerSec - sliceLen * 0.5f)
+                val outSec = min(safeTail, inSec + sliceLen)
 
                 val frameA = mmr.getFrameAtTime((centerSec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 val scaledA = frameA?.let { scaleThumb(it, 320) }
@@ -424,8 +431,10 @@ object MediaAnalyzer {
         var lumaSqSum = 0.0
         var edgeSum = 0.0
         var centerEdgeSum = 0.0
+        var thirdsEdgeSum = 0.0
         var borderEdgeSum = 0.0
         var centerCnt = 0
+        var thirdsCnt = 0
         var borderCnt = 0
         var botSatSum = 0.0
         var botLumaSum = 0.0
@@ -490,6 +499,14 @@ object MediaAnalyzer {
                 }
 
                 val edge = if (count > 0) abs(luma - prevLuma) else 0.0
+                val nx = x.toFloat() / max(1, w)
+                val ny = y.toFloat() / max(1, h)
+                val nearThirds = (abs(nx - 0.33f) < 0.11f || abs(nx - 0.67f) < 0.11f) &&
+                    (abs(ny - 0.33f) < 0.12f || abs(ny - 0.67f) < 0.12f)
+                if (nearThirds) {
+                    thirdsEdgeSum += edge
+                    thirdsCnt++
+                }
                 if (inCenter) {
                     centerEdgeSum += edge
                     centerCnt++
@@ -528,8 +545,10 @@ object MediaAnalyzer {
         val skinRatio = if (centerCnt > 0) skinCnt.toFloat() / centerCnt else 0f
         val skyRatio = if (topCnt > 0) skyBlueCnt.toFloat() / topCnt else 0f
         val centerEdgeAvg = if (centerCnt > 0) centerEdgeSum / centerCnt else 0.0
+        val thirdsEdgeAvg = if (thirdsCnt > 0) thirdsEdgeSum / thirdsCnt else 0.0
         val borderEdgeAvg = if (borderCnt > 0) borderEdgeSum / borderCnt else 0.001
-        val centerFocusRatio = centerEdgeAvg / max(0.001, borderEdgeAvg)
+        val bestFocalAvg = max(centerEdgeAvg, thirdsEdgeAvg * 1.06) // Rule-of-Thirds Golden Intersection boost!
+        val centerFocusRatio = bestFocalAvg / max(0.001, borderEdgeAvg)
         val centerPop = (centerFocusRatio * 0.48).toFloat().coerceIn(0.05f, 1.0f)
 
         val botSat = if (botCnt > 0) (botSatSum / botCnt).toFloat() else 0.3f
@@ -742,6 +761,8 @@ object MediaAnalyzer {
 
         var dropSec = (durSec * 0.25f).coerceIn(8f, max(8f, durSec - 15f))
         val detectedBeats = mutableListOf<Float>()
+        val detectedTransients = mutableListOf<MusicTransient>()
+        val detectedRapidBursts = mutableListOf<RapidBurstZone>()
         var energyCurve: List<Float> = emptyList()
         var bpm = 116f
 
@@ -769,10 +790,14 @@ object MediaAnalyzer {
                 val maxSecSlots = min(240, max(30, durSec.toInt() + 1))
                 val bucketRms = FloatArray(maxSecSlots)
                 val bucketCounts = IntArray(maxSecSlots)
-                val fineEnergy = mutableListOf<Pair<Float, Float>>() // (timeSec, rms)
+                // 3-Band 25ms Transient Micro-Frames: (timeSec, lowKick, midVocal, highSnareStrum)
+                data class BandFrame(val t: Float, val low: Float, val mid: Float, val high: Float)
+                val bandFrames = mutableListOf<BandFrame>()
                 val info = MediaCodec.BufferInfo()
                 var sawEos = false
                 val scanLimitUs = min(240_000_000L, (durSec * 1_000_000L).toLong())
+                var lpState = 0.0
+                var prevSample = 0.0
 
                 try {
                     while (!sawEos) {
@@ -797,18 +822,37 @@ object MediaAnalyzer {
                                 val secIdx = tSec.toInt().coerceIn(0, maxSecSlots - 1)
                                 val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                                 var sumSq = 0.0
+                                var lowSq = 0.0
+                                var midSq = 0.0
+                                var highSq = 0.0
                                 val n = min(shortBuf.remaining(), 2048)
                                 var k = 0
+                                var cnt = 0
                                 while (k < n) {
                                     val v = shortBuf.get(k) / 32768.0
+                                    // 1st-order Low-Pass (~160Hz at decimated rate) for KICK "咚"
+                                    lpState += 0.14 * (v - lpState)
+                                    val high = v - prevSample // High-pass derivative for SNARE/STRUM "噠/刷琴"
+                                    val mid = v - lpState - high * 0.5
+                                    prevSample = v
                                     sumSq += v * v
+                                    lowSq += lpState * lpState
+                                    midSq += mid * mid
+                                    highSq += high * high
                                     k += 4
+                                    cnt++
                                 }
-                                if (n > 0) {
-                                    val rms = sqrt(sumSq / max(1, n / 4)).toFloat()
+                                if (cnt > 0) {
+                                    val rms = sqrt(sumSq / cnt).toFloat()
+                                    val lowRms = sqrt(lowSq / cnt).toFloat()
+                                    val midRms = sqrt(midSq / cnt).toFloat()
+                                    val highRms = sqrt(highSq / cnt).toFloat()
                                     bucketRms[secIdx] += rms
                                     bucketCounts[secIdx]++
-                                    if (tSec <= 60f) fineEnergy.add(tSec to rms)
+                                    // Sub-sample ~40 frames/sec (25ms resolution) across entire track
+                                    if (bandFrames.isEmpty() || tSec - bandFrames.last().t >= 0.024f) {
+                                        bandFrames.add(BandFrame(tSec, lowRms, midRms, highRms))
+                                    }
                                 }
                             }
                             codec.releaseOutputBuffer(outIdx, false)
@@ -840,37 +884,108 @@ object MediaAnalyzer {
                 }
                 dropSec = bestIdx.toFloat()
 
-                // Estimate true BPM from onset peaks in fineEnergy
-                val onsets = mutableListOf<Float>()
-                for (i in 2 until fineEnergy.size - 2) {
-                    val cur = fineEnergy[i].second
-                    val prev = fineEnergy[i - 1].second
-                    val next = fineEnergy[i + 1].second
-                    if (cur > prev * 1.22f && cur >= next && cur > peakRms * 0.35f) {
-                        val t = fineEnergy[i].first
-                        if (onsets.isEmpty() || t - onsets.last() >= 0.34f) {
-                            onsets.add(t)
+                // Adaptive Local Median Flux Transient Detection (ignores smooth vocal swells!)
+                if (bandFrames.size >= 16) {
+                    val nF = bandFrames.size
+                    val kickFlux = FloatArray(nF)
+                    val snareFlux = FloatArray(nF)
+                    for (i in 1 until nF) {
+                        val dLow = max(0f, bandFrames[i].low - bandFrames[i - 1].low)
+                        val dMid = max(0f, bandFrames[i].mid - bandFrames[i - 1].mid)
+                        val dHigh = max(0f, bandFrames[i].high - bandFrames[i - 1].high)
+                        // Vocal rejection: if mid rises smoothly without sharp high/low attack, attenuate
+                        val vocalMask = if (dMid > dHigh * 1.8f && dMid > dLow * 1.8f) 0.35f else 1.0f
+                        kickFlux[i] = dLow
+                        snareFlux[i] = dHigh * vocalMask
+                    }
+
+                    val maxKick = kickFlux.maxOrNull()?.coerceAtLeast(0.0005f) ?: 1f
+                    val maxSnare = snareFlux.maxOrNull()?.coerceAtLeast(0.0005f) ?: 1f
+                    val winHalf = 12 // ~0.6s adaptive local window
+                    val minGapSec = 0.18f // allows fast "咚咚咚" triplets!
+                    val preCutOffsetSec = 0.035f // -35ms psychoacoustic visual pre-cut compensation!
+
+                    for (i in 2 until nF - 2) {
+                        val kVal = kickFlux[i]
+                        val sVal = snareFlux[i]
+                        val isKickPeak = kVal > kickFlux[i - 1] && kVal >= kickFlux[i + 1] && kVal > maxKick * 0.18f
+                        val isSnarePeak = sVal > snareFlux[i - 1] && sVal >= snareFlux[i + 1] && sVal > maxSnare * 0.22f
+                        if (!isKickPeak && !isSnarePeak) continue
+
+                        val wStart = max(0, i - winHalf)
+                        val wEnd = min(nF - 1, i + winHalf)
+                        var kSum = 0f
+                        var sSum = 0f
+                        val wLen = max(1, wEnd - wStart + 1)
+                        for (j in wStart..wEnd) {
+                            kSum += kickFlux[j]
+                            sSum += snareFlux[j]
+                        }
+                        val kLocalAvg = kSum / wLen
+                        val sLocalAvg = sSum / wLen
+
+                        val kRatio = if (isKickPeak && kLocalAvg > 0f) kVal / kLocalAvg else 0f
+                        val sRatio = if (isSnarePeak && sLocalAvg > 0f) sVal / sLocalAvg else 0f
+
+                        if (kRatio >= 2.25f || sRatio >= 2.45f) {
+                            val tComp = max(0.05f, bandFrames[i].t - preCutOffsetSec)
+                            val band = if (kRatio >= sRatio) "KICK" else "SNARE"
+                            val strength = (max(kVal / maxKick, sVal / maxSnare) * 0.65f +
+                                min(1f, max(kRatio, sRatio) / 5f) * 0.35f).coerceIn(0.30f, 1.0f)
+                            if (detectedTransients.isEmpty() || tComp - detectedTransients.last().timeSec >= minGapSec) {
+                                detectedTransients.add(MusicTransient((tComp * 100f).toInt() / 100f, strength, band))
+                            } else if (strength > detectedTransients.last().strength) {
+                                detectedTransients[detectedTransients.lastIndex] = MusicTransient((tComp * 100f).toInt() / 100f, strength, band)
+                            }
+                        }
+                    }
+
+                    // Detect Rapid-Burst "咚咚咚" Drum-Fill / Triple-Cut Zones (3-4 strong hits within 0.20s..0.58s each!)
+                    var bi = 0
+                    while (bi + 2 < detectedTransients.size) {
+                        val cluster = mutableListOf(detectedTransients[bi])
+                        var bj = bi + 1
+                        while (bj < detectedTransients.size && cluster.size < 4) {
+                            val dt = detectedTransients[bj].timeSec - cluster.last().timeSec
+                            if (dt in 0.20f..0.58f && detectedTransients[bj].strength >= 0.45f) {
+                                cluster.add(detectedTransients[bj])
+                                bj++
+                            } else break
+                        }
+                        if (cluster.size >= 3 && cluster.first().strength >= 0.45f) {
+                            detectedRapidBursts.add(RapidBurstZone(cluster.first().timeSec, cluster.map { it.timeSec }))
+                            bi = bj
+                        } else {
+                            bi++
+                        }
+                    }
+
+                    // Estimate accurate BPM from strong transient inter-onset intervals
+                    val strongHits = detectedTransients.filter { it.strength >= 0.48f && it.timeSec <= 75f }
+                    if (strongHits.size >= 6) {
+                        val intervals = mutableListOf<Float>()
+                        for (i in 1 until strongHits.size) {
+                            val dt = strongHits[i].timeSec - strongHits[i - 1].timeSec
+                            if (dt in 0.34f..0.88f) intervals.add(dt)
+                        }
+                        if (intervals.isNotEmpty()) {
+                            intervals.sort()
+                            bpm = (60f / intervals[intervals.size / 2]).coerceIn(82f, 156f)
                         }
                     }
                 }
-                if (onsets.size >= 6) {
-                    val intervals = mutableListOf<Float>()
-                    for (i in 1 until onsets.size) {
-                        val dt = onsets[i] - onsets[i - 1]
-                        if (dt in 0.35f..0.85f) intervals.add(dt)
-                    }
-                    if (intervals.isNotEmpty()) {
-                        intervals.sort()
-                        val medianDt = intervals[intervals.size / 2]
-                        bpm = (60f / medianDt).coerceIn(84f, 152f)
-                    }
-                }
 
-                val beatStep = 60f / bpm
-                var t = dropSec % beatStep
-                while (t < durSec) {
-                    detectedBeats.add((t * 100f).toInt() / 100f)
-                    t += beatStep
+                // Populate beats with real strong transients (fallback to BPM grid if quiet ambient track)
+                val realBeatTimes = detectedTransients.filter { it.strength >= 0.42f }.map { it.timeSec }
+                if (realBeatTimes.size >= 10) {
+                    detectedBeats.addAll(realBeatTimes)
+                } else {
+                    val beatStep = 60f / bpm
+                    var t = dropSec % beatStep
+                    while (t < durSec) {
+                        detectedBeats.add((t * 100f).toInt() / 100f)
+                        t += beatStep
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -889,7 +1004,9 @@ object MediaAnalyzer {
             bpm = bpm,
             dropSec = dropSec,
             beats = detectedBeats,
-            energyCurve = energyCurve
+            energyCurve = energyCurve,
+            transients = detectedTransients,
+            rapidBursts = detectedRapidBursts
         )
     }
 }

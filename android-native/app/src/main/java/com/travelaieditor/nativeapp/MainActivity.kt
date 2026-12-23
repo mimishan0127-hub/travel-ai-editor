@@ -92,6 +92,7 @@ import com.travelaieditor.nativeapp.model.ColorTag
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.StudioCatalogs
 import com.travelaieditor.nativeapp.model.SubtitleMode
+import com.travelaieditor.nativeapp.model.VideoCodecMode
 import com.travelaieditor.nativeapp.ui.AddClipBottomSheet
 import com.travelaieditor.nativeapp.ui.AmberAccent
 import com.travelaieditor.nativeapp.ui.BgDeep
@@ -756,6 +757,19 @@ private fun DirectorTimelineScreen(
                 }
             }
 
+            if (doc.ratioReport.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0E1B24))
+                        .border(1.dp, Color(0xFF1F4E5F), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(doc.ratioReport, fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
             if (showAiNotes && doc.directorNote.isNotBlank()) {
                 Box(
                     modifier = Modifier
@@ -1326,9 +1340,27 @@ private fun ExportStudioScreen(
                 StudioPill(label = "60 fps（絲滑流暢）", selected = doc.exportFps == 60, onClick = { vm.updateTimeline { it.copy(exportFps = 60) } }, accentColor = BlueAccent, modifier = Modifier.weight(1f))
             }
 
+            Text("影片編碼格式", fontSize = 12.sp, color = MutedText)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VideoCodecMode.entries.forEach { codec ->
+                    StudioPill(
+                        label = codec.label,
+                        selected = doc.videoCodec == codec,
+                        onClick = { vm.updateTimeline { it.copy(videoCodec = codec) } },
+                        accentColor = if (codec == VideoCodecMode.H265) TealAccent else BlueAccent,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            val tierLabel = when {
+                estMbps >= 60 -> "🔥 旗艦母帶"
+                estMbps >= 28 -> "✨ 高畫質"
+                else -> "📱 標準分享"
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("位元率品質微調", fontSize = 12.sp, color = MutedText)
-                Text("約 $estMbps Mbps（${doc.exportBitrateQuality}/100）", fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.Bold)
+                Text("位元率品質微調（4K 最高 100M）", fontSize = 12.sp, color = MutedText)
+                Text("約 $estMbps Mbps · $tierLabel", fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.Bold)
             }
             Slider(
                 value = doc.exportBitrateQuality.toFloat(),

@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ContentTheme
 import com.travelaieditor.nativeapp.model.CoreEmotion
 import com.travelaieditor.nativeapp.model.HookStyle
@@ -239,6 +240,21 @@ private fun AiDirectorSection(
                     }
                 }
 
+                Text("🥁 聽歌卡點模式（三頻瞬態鼓點＋連擊判讀）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    BeatCutMode.entries.forEach { bm ->
+                        StudioPill(
+                            label = bm.label,
+                            selected = doc.beatCutMode == bm,
+                            onClick = { vm.updateTimeline { it.copy(beatCutMode = bm) } },
+                            accentColor = if (bm == BeatCutMode.RAPID_BURST) AmberAccent else TealAccent
+                        )
+                    }
+                }
+
                 // Collapsible Advanced Director Drawer
                 Row(
                     modifier = Modifier
@@ -346,16 +362,58 @@ private fun AiDirectorSection(
                                 onClick = { vm.updateTimeline { it.copy(speedRampEnabled = !it.speedRampEnabled) } },
                                 accentColor = AmberAccent
                             )
+                            StudioPill(
+                                label = if (doc.threeSecShieldEnabled) "✓ ⚡前3秒吸睛護盾" else "⚡前3秒吸睛護盾",
+                                selected = doc.threeSecShieldEnabled,
+                                onClick = { vm.updateTimeline { it.copy(threeSecShieldEnabled = !it.threeSecShieldEnabled) } },
+                                accentColor = TealAccent
+                            )
                         }
+
+                        // Dual-Axis Director Bias Sliders (Scenery<->People, Chronological<->Highlight)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("🏔️ 風景建築", fontSize = 10.sp, color = MutedText)
+                            Text("畫面取向天平（${(doc.peopleFocusBias * 100).toInt()}% 人物）", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                            Text("🥰 人物情緒", fontSize = 10.sp, color = MutedText)
+                        }
+                        Slider(
+                            value = doc.peopleFocusBias,
+                            onValueChange = { v -> vm.updateTimeline { it.copy(peopleFocusBias = v) } },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("🕰️ 嚴格順敘", fontSize = 10.sp, color = MutedText)
+                            Text("敘事結構天平（${(doc.highlightOrderBias * 100).toInt()}% 高光）", fontSize = 10.sp, color = BlueAccent, fontWeight = FontWeight.SemiBold)
+                            Text("🔥 極致神畫面", fontSize = 10.sp, color = MutedText)
+                        }
+                        Slider(
+                            value = doc.highlightOrderBias,
+                            onValueChange = { v -> vm.updateTimeline { it.copy(highlightOrderBias = v) } },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
+                        )
                     }
                 }
 
-                StudioGradientButton(
-                    text = "✨ 啟動 AI 專業剪輯大腦（自動初剪）",
-                    onClick = { vm.runAiDirector() },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    isTeal = true
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StudioGradientButton(
+                        text = "✨ 啟動 AI 專業剪輯大腦",
+                        onClick = { vm.runAiDirector(nextVariation = false) },
+                        modifier = Modifier.weight(1f),
+                        isTeal = true
+                    )
+                    StudioPill(
+                        label = "🎲 換變奏",
+                        selected = true,
+                        onClick = { vm.runAiDirector(nextVariation = true) },
+                        accentColor = BlueAccent
+                    )
+                }
 }
 
 @Composable
@@ -561,10 +619,11 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
                 color = TealAccent,
                 fontWeight = FontWeight.Bold
             )
-            StudioBadge(text = "${music.bpm.toInt()} BPM · 高潮 ${formatSec(music.dropSec)}", color = AmberAccent)
+            val burstNote = if (music.rapidBursts.isNotEmpty()) " · ${music.rapidBursts.size}連擊" else ""
+            StudioBadge(text = "${music.bpm.toInt()} BPM · ${music.transients.size}鼓點$burstNote", color = AmberAccent)
         }
 
-        // Visual Track Bar with REAL Music Energy Waveform Bars!
+        // Visual Track Bar with REAL Music Energy Waveform + Drum Hits + Rapid-Burst "咚咚咚" Zones!
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -583,6 +642,8 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
             ) {
                 for (b in 0 until barCount) {
                     val frac = b.toFloat() / barCount
+                    val barSec = frac * totalDur
+                    val barSpan = totalDur / barCount
                     val energy = if (curve.isNotEmpty()) {
                         curve[(frac * curve.lastIndex).toInt().coerceIn(0, curve.lastIndex)]
                     } else {
@@ -590,8 +651,16 @@ private fun MusicFineTunePanel(state: StudioUiState, vm: StudioViewModel) {
                     }
                     val inWindow = frac >= startPct && frac <= (startPct + spanPct)
                     val isDropBar = kotlin.math.abs(frac - dropPct) < (1.2f / barCount)
+                    val isRapidBurstBar = music.rapidBursts.any { rb ->
+                        rb.startSec >= barSec - barSpan * 0.5f && rb.startSec <= barSec + barSpan * 1.5f
+                    }
+                    val hasStrongDrum = music.transients.any { tr ->
+                        tr.strength >= 0.65f && kotlin.math.abs(tr.timeSec - barSec) <= barSpan * 0.55f
+                    }
                     val barColor = when {
+                        isRapidBurstBar -> DangerRed
                         isDropBar -> AmberAccent
+                        inWindow && hasStrongDrum -> Color(0xFFFDE047)
                         inWindow -> TealAccent
                         else -> Color(0xFF28334A)
                     }

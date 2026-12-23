@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ColorTag
 import com.travelaieditor.nativeapp.model.ContentTheme
 import com.travelaieditor.nativeapp.model.CoreEmotion
@@ -12,7 +13,9 @@ import com.travelaieditor.nativeapp.model.HookStyle
 import com.travelaieditor.nativeapp.model.LightingMood
 import com.travelaieditor.nativeapp.model.MusicItem
 import com.travelaieditor.nativeapp.model.MusicPlan
+import com.travelaieditor.nativeapp.model.MusicTransient
 import com.travelaieditor.nativeapp.model.PacingDensity
+import com.travelaieditor.nativeapp.model.RapidBurstZone
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.ShotScale
 import com.travelaieditor.nativeapp.model.SubtitleMode
@@ -20,6 +23,7 @@ import com.travelaieditor.nativeapp.model.TextOverlayLayer
 import com.travelaieditor.nativeapp.model.TimelineClip
 import com.travelaieditor.nativeapp.model.TimelineDoc
 import com.travelaieditor.nativeapp.model.TransitionStrategy
+import com.travelaieditor.nativeapp.model.VideoCodecMode
 import com.travelaieditor.nativeapp.model.VideoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -122,6 +126,23 @@ object DraftStore {
                     put("dropSec", m.dropSec.toDouble())
                     put("beats", JSONArray(m.beats.take(300).map { it.toDouble() }))
                     put("energyCurve", JSONArray(m.energyCurve.take(240).map { it.toDouble() }))
+                    val tArr = JSONArray()
+                    m.transients.take(400).forEach { tr ->
+                        tArr.put(JSONObject().apply {
+                            put("t", tr.timeSec.toDouble())
+                            put("s", tr.strength.toDouble())
+                            put("b", tr.band)
+                        })
+                    }
+                    put("transients", tArr)
+                    val rbArr = JSONArray()
+                    m.rapidBursts.take(40).forEach { rb ->
+                        rbArr.put(JSONObject().apply {
+                            put("s", rb.startSec.toDouble())
+                            put("h", JSONArray(rb.hits.map { it.toDouble() }))
+                        })
+                    }
+                    put("rapidBursts", rbArr)
                 })
             }
             root.put("musicList", mArr)
@@ -173,6 +194,11 @@ object DraftStore {
                 put("aspectRatio", timeline.aspectRatio.name)
                 put("targetDurationSec", timeline.targetDurationSec)
                 put("dayFilter", timeline.dayFilter)
+                put("beatCutMode", timeline.beatCutMode.name)
+                put("peopleFocusBias", timeline.peopleFocusBias.toDouble())
+                put("highlightOrderBias", timeline.highlightOrderBias.toDouble())
+                put("threeSecShieldEnabled", timeline.threeSecShieldEnabled)
+                put("variationSeed", timeline.variationSeed)
                 put("hookStyle", timeline.hookStyle.name)
                 put("pacingDensity", timeline.pacingDensity.name)
                 put("transitionStrategy", timeline.transitionStrategy.name)
@@ -192,10 +218,12 @@ object DraftStore {
                 put("subtitlePosYPct", timeline.subtitlePosYPct.toDouble())
                 put("exportFps", timeline.exportFps)
                 put("exportBitrateQuality", timeline.exportBitrateQuality)
+                put("videoCodec", timeline.videoCodec.name)
                 put("exportCleanCopy", timeline.exportCleanCopy)
                 put("exportDualAspect", timeline.exportDualAspect)
                 put("muteAllOriginalAudio", timeline.muteAllOriginalAudio)
                 put("directorNote", timeline.directorNote)
+                put("ratioReport", timeline.ratioReport)
 
                 put("musicPlan", JSONObject().apply {
                     put("musicId", timeline.musicPlan.musicItem?.id ?: "")
@@ -333,6 +361,24 @@ object DraftStore {
                 val beats = List(beatsArr.length()) { idx -> beatsArr.optDouble(idx, 0.0).toFloat() }
                 val eArr = o.optJSONArray("energyCurve") ?: JSONArray()
                 val curve = List(eArr.length()) { idx -> eArr.optDouble(idx, 0.5).toFloat() }
+                val tArr = o.optJSONArray("transients") ?: JSONArray()
+                val transients = List(tArr.length()) { idx ->
+                    val to = tArr.getJSONObject(idx)
+                    MusicTransient(
+                        timeSec = to.optDouble("t", 0.0).toFloat(),
+                        strength = to.optDouble("s", 0.5).toFloat(),
+                        band = to.optString("b", "KICK")
+                    )
+                }
+                val rbArr = o.optJSONArray("rapidBursts") ?: JSONArray()
+                val rapidBursts = List(rbArr.length()) { idx ->
+                    val ro = rbArr.getJSONObject(idx)
+                    val hArr = ro.optJSONArray("h") ?: JSONArray()
+                    RapidBurstZone(
+                        startSec = ro.optDouble("s", 0.0).toFloat(),
+                        hits = List(hArr.length()) { hi -> hArr.optDouble(hi, 0.0).toFloat() }
+                    )
+                }
                 musicList.add(
                     MusicItem(
                         id = o.getString("id"),
@@ -342,7 +388,9 @@ object DraftStore {
                         bpm = o.optDouble("bpm", 116.0).toFloat(),
                         dropSec = o.optDouble("dropSec", 20.0).toFloat(),
                         beats = beats,
-                        energyCurve = curve
+                        energyCurve = curve,
+                        transients = transients,
+                        rapidBursts = rapidBursts
                     )
                 )
             }
@@ -481,6 +529,11 @@ object DraftStore {
                 aspectRatio = runCatching { AspectRatioMode.valueOf(tlObj.optString("aspectRatio", "PORTRAIT_9_16")) }.getOrDefault(AspectRatioMode.PORTRAIT_9_16),
                 targetDurationSec = tlObj.optInt("targetDurationSec", 45),
                 dayFilter = tlObj.optInt("dayFilter", 0),
+                beatCutMode = runCatching { BeatCutMode.valueOf(tlObj.optString("beatCutMode", "DRUM_HITS")) }.getOrDefault(BeatCutMode.DRUM_HITS),
+                peopleFocusBias = tlObj.optDouble("peopleFocusBias", 0.5).toFloat(),
+                highlightOrderBias = tlObj.optDouble("highlightOrderBias", 0.2).toFloat(),
+                threeSecShieldEnabled = tlObj.optBoolean("threeSecShieldEnabled", true),
+                variationSeed = tlObj.optInt("variationSeed", 0),
                 hookStyle = runCatching { HookStyle.valueOf(tlObj.optString("hookStyle", "CHRONOLOGICAL")) }.getOrDefault(HookStyle.CHRONOLOGICAL),
                 pacingDensity = runCatching { PacingDensity.valueOf(tlObj.optString("pacingDensity", "BALANCED")) }.getOrDefault(PacingDensity.BALANCED),
                 transitionStrategy = runCatching { TransitionStrategy.valueOf(tlObj.optString("transitionStrategy", "ENERGY_PEAKS")) }.getOrDefault(TransitionStrategy.ENERGY_PEAKS),
@@ -500,13 +553,15 @@ object DraftStore {
                 subtitlePosYPct = tlObj.optDouble("subtitlePosYPct", 82.0).toFloat(),
                 exportFps = tlObj.optInt("exportFps", 30),
                 exportBitrateQuality = tlObj.optInt("exportBitrateQuality", 75),
+                videoCodec = runCatching { VideoCodecMode.valueOf(tlObj.optString("videoCodec", "H264")) }.getOrDefault(VideoCodecMode.H264),
                 exportCleanCopy = tlObj.optBoolean("exportCleanCopy", false),
                 exportDualAspect = tlObj.optBoolean("exportDualAspect", false),
                 muteAllOriginalAudio = tlObj.optBoolean("muteAllOriginalAudio", false),
                 overlays = overlays,
                 musicPlan = musicPlan,
                 clips = clips,
-                directorNote = tlObj.optString("directorNote", "")
+                directorNote = tlObj.optString("directorNote", ""),
+                ratioReport = tlObj.optString("ratioReport", "")
             )
 
             LoadedDraft(draftId, videos, musicList, selects, timeline)

@@ -399,13 +399,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(selectedOverlayId = id) }
     }
 
-    fun runAiDirector() {
+    fun runAiDirector(nextVariation: Boolean = false) {
         val st = _state.value
         if (st.selects.none { !it.excluded }) {
-            notify("請先至「1. 素材匯入」選擇至少 1 支旅遊影片")
+            notify("請先至「素材精選」選擇至少 1 支旅遊影片")
             return
         }
-        val next = EditorBrain.generateTimeline(getApplication(), st.timeline, st.selects)
+        val baseDoc = if (nextVariation) {
+            st.timeline.copy(variationSeed = st.timeline.variationSeed + 1)
+        } else {
+            st.timeline.copy(variationSeed = 0)
+        }
+        val next = EditorBrain.generateTimeline(getApplication(), baseDoc, st.selects)
         undoStack.addLast(st.timeline)
         if (undoStack.size > 30) undoStack.removeFirst()
         redoStack.clear()
@@ -418,7 +423,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         autoSaveDraft()
-        notify("✨ 真人剪輯大腦完成！共排程 ${next.clips.size} 顆鏡頭")
+        val msg = if (nextVariation) {
+            "🎲 已切換導演變奏 #${next.variationSeed}（保留所有鎖定鏡 · 共 ${next.clips.size} 鏡）"
+        } else {
+            "✨ 旅剪大腦 3.0 排程完成！共 ${next.clips.size} 顆鏡頭"
+        }
+        notify(msg)
     }
 
     fun getSameSceneAlternates(clip: TimelineClip): List<SelectClip> {

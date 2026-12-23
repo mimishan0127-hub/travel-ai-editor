@@ -22,13 +22,14 @@ enum class ContentTheme(
     val desc: String,
     val avgClipSec: Float,
     val openingRoll: String,
-    val bodyPattern: List<String>
+    val bodyPattern: List<String>,
+    val fillerCapPct: Float = 0.16f
 ) {
-    TRAVEL_VLOG("travel_vlog", "✈️ 旅遊 Vlog", "大景建立(B) → 沿途細節(B) → 景點亮點體驗(A) → 呼吸空景(B) → 餘韻收尾", 3.4f, "B", listOf("B", "A", "A", "B")),
-    FOOD_EXPLORE("food_explore", "🍜 美食探店", "門面氛圍(B) → 料理特寫(A) → 入口情緒(A) → 環境呼吸(B)", 2.6f, "B", listOf("A", "A", "B", "A")),
-    ATTRACTION_GUIDE("attraction_guide", "🏯 景點介紹", "地標建立(B) → 建築細節(B) → 必做體驗(A) → 標誌性大景收尾", 3.2f, "B", listOf("B", "A", "B", "A")),
-    EVENT_RECORD("event_record", "🎉 活動紀錄", "場地人潮(B) → 高光快剪(A) → 笑臉特寫(A) → 圓滿收尾", 2.4f, "B", listOf("A", "A", "A", "B")),
-    FRIENDS_HANGOUT("friends_hangout", "👯 朋友出遊", "人物聚會(A) → 互動笑聲(A) → 環境美食呼吸(B) → 溫馨道別", 2.9f, "A", listOf("A", "A", "B", "A"))
+    TRAVEL_VLOG("travel_vlog", "✈️ 旅遊 Vlog", "大景建立(B) → 沿途細節(B) → 景點亮點體驗(A) → 呼吸空景(B) → 餘韻收尾", 3.4f, "B", listOf("B", "A", "A", "B"), 0.16f),
+    FOOD_EXPLORE("food_explore", "🍜 美食探店", "門面氛圍(B) → 料理特寫(A) → 入口情緒(A) → 環境呼吸(B)", 2.6f, "B", listOf("A", "A", "B", "A"), 0.12f),
+    ATTRACTION_GUIDE("attraction_guide", "🏯 景點介紹", "地標建立(B) → 建築細節(B) → 必做體驗(A) → 標誌性大景收尾", 3.2f, "B", listOf("B", "A", "B", "A"), 0.20f),
+    EVENT_RECORD("event_record", "🎉 活動紀錄", "場地人潮(B) → 高光快剪(A) → 笑臉特寫(A) → 圓滿收尾", 2.4f, "B", listOf("A", "A", "A", "B"), 0.10f),
+    FRIENDS_HANGOUT("friends_hangout", "👯 朋友出遊", "人物聚會(A) → 互動笑聲(A) → 環境美食呼吸(B) → 溫馨道別", 2.9f, "A", listOf("A", "A", "B", "A"), 0.14f)
 }
 
 enum class CoreEmotion(val id: String, val label: String, val defaultLutId: String, val fastBurst: Int = 3) {
@@ -78,6 +79,17 @@ data class VideoItem(
     val thumbnail: Bitmap? = null
 )
 
+data class MusicTransient(
+    val timeSec: Float,
+    val strength: Float, // 0.3..1.0
+    val band: String     // "KICK" (咚) | "SNARE" (噠/刷琴)
+)
+
+data class RapidBurstZone(
+    val startSec: Float,
+    val hits: List<Float> // 2..4 tightly packed drum/strum hit timestamps
+)
+
 data class MusicItem(
     val id: String = UUID.randomUUID().toString(),
     val uri: Uri,
@@ -86,7 +98,9 @@ data class MusicItem(
     val bpm: Float = 115f,
     val dropSec: Float = 20f,
     val beats: List<Float> = emptyList(),
-    val energyCurve: List<Float> = emptyList()
+    val energyCurve: List<Float> = emptyList(),
+    val transients: List<MusicTransient> = emptyList(),
+    val rapidBursts: List<RapidBurstZone> = emptyList()
 )
 
 enum class ShotScale(val label: String) {
@@ -227,6 +241,17 @@ enum class TransitionStrategy(val id: String, val label: String) {
     CINEMATIC_DISSOLVE("cinematic_dissolve", "柔和電影淡化")
 }
 
+enum class BeatCutMode(val id: String, val label: String) {
+    SMOOTH("smooth", "🌊 柔和順流"),
+    DRUM_HITS("drum_hits", "🥁 真實鼓點卡點"),
+    RAPID_BURST("rapid_burst", "⚡ 咚咚咚連擊快切")
+}
+
+enum class VideoCodecMode(val id: String, val label: String) {
+    H264("h264", "H.264（通用相容）"),
+    H265("h265", "H.265 HEVC（高畫質省空間）")
+}
+
 enum class SubtitleMode(val id: String, val label: String) {
     OFF("off", "關閉字幕（純畫面）"),
     TITLES_ONLY("titles_only", "僅片頭與標題"),
@@ -240,6 +265,11 @@ data class TimelineDoc(
     val aspectRatio: AspectRatioMode = AspectRatioMode.PORTRAIT_9_16,
     val targetDurationSec: Int = 45,
     val dayFilter: Int = 0, // 0 = 全部旅遊素材, 1..N = 只剪指定第 N 天
+    val beatCutMode: BeatCutMode = BeatCutMode.DRUM_HITS,
+    val peopleFocusBias: Float = 0.5f, // 0f = 風景建築優先, 1f = 人物情緒優先
+    val highlightOrderBias: Float = 0.2f, // 0f = 嚴格時間順敘, 1f = 極致高光優先
+    val threeSecShieldEnabled: Boolean = true,
+    val variationSeed: Int = 0,
     val hookStyle: HookStyle = HookStyle.CHRONOLOGICAL,
     val pacingDensity: PacingDensity = PacingDensity.BALANCED,
     val transitionStrategy: TransitionStrategy = TransitionStrategy.ENERGY_PEAKS,
@@ -259,13 +289,15 @@ data class TimelineDoc(
     val subtitlePosYPct: Float = 82f,
     val exportFps: Int = 30,
     val exportBitrateQuality: Int = 75, // 30..100
+    val videoCodec: VideoCodecMode = VideoCodecMode.H264,
     val exportCleanCopy: Boolean = false,
     val exportDualAspect: Boolean = false,
     val muteAllOriginalAudio: Boolean = false,
     val overlays: List<TextOverlayLayer> = emptyList(),
     val musicPlan: MusicPlan = MusicPlan(),
     val clips: List<TimelineClip> = emptyList(),
-    val directorNote: String = ""
+    val directorNote: String = "",
+    val ratioReport: String = ""
 ) {
     val totalPlaySec: Float get() = clips.sumOf { it.playDurationSec.toDouble() }.toFloat()
 }

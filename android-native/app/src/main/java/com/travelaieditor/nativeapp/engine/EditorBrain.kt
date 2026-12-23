@@ -1,9 +1,10 @@
 package com.travelaieditor.nativeapp.engine
 
 import android.content.Context
+import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ColorTag
-import com.travelaieditor.nativeapp.model.ContentTheme
 import com.travelaieditor.nativeapp.model.HookStyle
+import com.travelaieditor.nativeapp.model.LightingMood
 import com.travelaieditor.nativeapp.model.PacingDensity
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.ShotScale
@@ -18,17 +19,13 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 100% Full Parity Port of Travel AI Editor's PC Pro-Editor Brain (All 10 Core Algorithms):
- * 1. Unusable Filter (empty ground, visual clutter, pocket black/blown-out)
- * 2. 45-second Same-Scene Burst Deduplication (keeps single best take per burst)
- * 3. Time + GPS Location Chapter Clustering + Even Chronological Sampling (covers whole day!)
- * 4. Theme-Specific A/B-Roll Body Patterns (TRAVEL_VLOG, FOOD_EXPLORE, FRIENDS_HANGOUT, etc.)
- * 5. Motion Direction Continuity (panX alignment) + Eye-Trace Focus Continuity (focusX/focusY)
- * 6. Audio-Visual Momentum Coupling (Music Energy Curve x Clip Motion Energy)
- * 7. Importance-Weighted Duration Allocation (compress fillers ~1.8s, expand Hero/Final up to 6.5s)
- * 8. Action-to-Settle Payoff Anchoring (anchorToEnd preserves full action completion)
- * 9. Automatic Musical Beat-Grid Snapping right inside AI Director scheduling
- * 10. Cold/Warm Color Temperature Flow Bridging (dip_warm) + Energy-Peak Dual-Blend Transitions
+ * Travel AI Pro-Editor Brain 3.0 (100% On-Device Flagship Engine):
+ * - 3-Band Musical Transient Snapping (-35ms pre-cut compensation) + Coherent "咚咚咚" Rapid-Burst 3-Cut
+ * - Global Cross-Time Visual Deduplication (>=86% similarity blocked, with 3-layer fallback)
+ * - Landmark Fairness Quota (prevents 1 stop from dominating the whole film)
+ * - Theme-Driven Filler Budget Cap (<=10%-20% based on ContentTheme) + Ratio Audit Report
+ * - Dual-Axis Director Bias Sliders (Scenery<->People, Chronological<->Highlight) + Variation Seed
+ * - 3-Second Retention Shield + Shot Scale Alternation + Lighting Flow + Cinema Ending Formula
  */
 object EditorBrain {
 
@@ -41,23 +38,34 @@ object EditorBrain {
     private fun eyeTraceDistance(a: SelectClip, b: SelectClip): Float =
         hypot(a.focusX - b.focusX, a.focusY - b.focusY)
 
+    private fun colorL1Distance(a: List<Float>, b: List<Float>): Float {
+        val n = min(a.size, b.size)
+        if (n == 0) return 1f
+        var sum = 0f
+        for (i in 0 until n) sum += abs(a[i] - b[i])
+        return sum * 0.5f
+    }
+
     /**
-     * PC-Parity 45-Second Burst Deduplication:
-     * If multiple takes were filmed within 45s of each other, keep only the best take (unless mustInclude).
+     * 45-Second Same-Scene Burst Deduplication:
+     * Keeps only the best take per burst (mustInclude is always exempted).
      */
-    private fun dedupSceneBursts(ordered: List<SelectClip>, burstWindowMs: Long = 45_000L): List<SelectClip> {
-        if (ordered.size <= 1) return ordered
+    private fun dedupSceneBursts(ordered: List<SelectClip>, burstWindowMs: Long = 45_000L): Pair<List<SelectClip>, Int> {
+        if (ordered.size <= 1) return ordered to 0
         val deduped = mutableListOf<SelectClip>()
         var group = mutableListOf(ordered.first())
         var lastTs = ordered.first().capturedAtMs
+        var blocked = 0
 
         fun flushGroup(grp: List<SelectClip>) {
             val musts = grp.filter { it.mustInclude }
             if (musts.isNotEmpty()) {
                 deduped.addAll(musts)
+                blocked += (grp.size - musts.size).coerceAtLeast(0)
             } else {
                 val best = grp.maxByOrNull { it.highlightScore + if (it.endsWithSettle) 0.1f else 0f } ?: grp.first()
                 deduped.add(best)
+                blocked += (grp.size - 1).coerceAtLeast(0)
             }
         }
 
@@ -76,22 +84,89 @@ object EditorBrain {
             }
         }
         flushGroup(group)
-        return deduped
+        return deduped to blocked
     }
 
-    private fun snapDurationToBeats(desiredSec: Float, curTime: Float, beatGrid: List<Float>, bpm: Float): Float {
+    /**
+     * Global Cross-Time Visual Deduplication (catches identical shots filmed 5-15 min apart!).
+     * Uses 3-layer safety fallback: if strict dedup leaves too few clips, relaxes smoothly.
+     */
+    private fun globalVisualDedup(
+        pool: List<SelectClip>,
+        minNeeded: Int,
+        simCutoff: Float = 0.14f // L1 distance <= 0.14 (~>=86% visual similarity)
+    ): Pair<List<SelectClip>, Int> {
+        if (pool.size <= minNeeded) return pool to 0
+        val kept = mutableListOf<SelectClip>()
+        val skipped = mutableListOf<SelectClip>()
+
+        for (item in pool) {
+            if (item.mustInclude || item.colorSig.isEmpty()) {
+                kept.add(item)
+                continue
+            }
+            val dupIdx = kept.indexOfFirst { prev ->
+                prev.colorSig.isNotEmpty() &&
+                    prev.shotScale == item.shotScale &&
+                    colorL1Distance(prev.colorSig, item.colorSig) <= simCutoff
+            }
+            if (dupIdx < 0) {
+                kept.add(item)
+            } else {
+                val existing = kept[dupIdx]
+                if (!existing.mustInclude && item.highlightScore > existing.highlightScore + 0.05f) {
+                    skipped.add(existing)
+                    kept[dupIdx] = item
+                } else {
+                    skipped.add(item)
+                }
+            }
+        }
+        // Layer 2 Safety Fallback: if footage is scarce, restore highest-scoring skipped clips
+        if (kept.size < minNeeded && skipped.isNotEmpty()) {
+            val restore = skipped.sortedByDescending { it.highlightScore }.take(minNeeded - kept.size)
+            kept.addAll(restore)
+            kept.sortWith(chronoComparator())
+            return kept to (skipped.size - restore.size).coerceAtLeast(0)
+        }
+        return kept to skipped.size
+    }
+
+    /**
+     * Snaps a clip's desired duration to real 3-band musical transients (DRUM_HITS / RAPID_BURST)
+     * or relaxed downbeat grid (SMOOTH). Returns (snappedDuration, hitRealTransient).
+     */
+    private fun snapDurationToMusic(
+        desiredSec: Float,
+        curTime: Float,
+        transientTimes: List<Float>,
+        beatGrid: List<Float>,
+        bpm: Float,
+        mode: BeatCutMode
+    ): Pair<Float, Boolean> {
         val beatLen = 60f / bpm.coerceIn(70f, 170f)
+        val targetEnd = curTime + desiredSec
+
+        if (mode != BeatCutMode.SMOOTH && transientTimes.isNotEmpty()) {
+            val tolerance = if (mode == BeatCutMode.RAPID_BURST) 0.65f else 0.78f
+            val valid = transientTimes.filter { it > curTime + 0.78f }
+            val nearest = valid.minByOrNull { abs(it - targetEnd) }
+            if (nearest != null && abs(nearest - targetEnd) <= tolerance) {
+                val len = ((max(0.80f, nearest - curTime)) * 100f).roundToInt() / 100f
+                return len to true
+            }
+        }
         if (beatGrid.isNotEmpty()) {
-            val targetEnd = curTime + desiredSec
             val valid = beatGrid.filter { it > curTime + 0.85f }
             val nearest = valid.minByOrNull { abs(it - targetEnd) }
             if (nearest != null && abs(nearest - targetEnd) <= 0.72f) {
-                return ((max(0.95f, nearest - curTime)) * 100f).roundToInt() / 100f
+                val len = ((max(0.90f, nearest - curTime)) * 100f).roundToInt() / 100f
+                return len to true
             }
         }
         val twoBeats = beatLen * 2f
         val snapped = max(twoBeats, (desiredSec / twoBeats).roundToInt() * twoBeats)
-        return (snapped * 100f).roundToInt() / 100f
+        return (((snapped * 100f).roundToInt() / 100f) to false)
     }
 
     fun generateTimeline(
@@ -102,15 +177,19 @@ object EditorBrain {
         val rawUsable = selects.filter { !it.excluded || it.mustInclude }
         if (rawUsable.isEmpty()) return current
 
-        // Stage 1: Chronological Time + GPS + Multi-Day Chapter Clustering + Daily Filter + 45s Burst Deduplication
+        val targetSec = current.targetDurationSec.coerceIn(10, 300).toFloat()
+        val flexBudget = targetSec * 1.06f
+
+        // Stage 1: Multi-Day + Time + GPS Clustering -> Day Filter -> 45s Burst Dedup -> Global Visual Dedup
         val allClustered = MediaAnalyzer.clusterScenes(rawUsable)
         val dayScoped = if (current.dayFilter > 0) {
             allClustered.filter { it.dayIndex == current.dayFilter }.ifEmpty { allClustered }
         } else allClustered
-        val deduped = dedupSceneBursts(dayScoped)
 
-        val targetSec = current.targetDurationSec.coerceIn(10, 300).toFloat()
-        val flexBudget = targetSec * 1.06f // +6% flexible budget so ending payoff is NEVER cut short!
+        val (burstDeduped, burstBlocked) = dedupSceneBursts(dayScoped)
+        val estMinClips = max(5, (targetSec / 4.2f).roundToInt())
+        val (deduped, visualBlocked) = globalVisualDedup(burstDeduped, estMinClips)
+        var totalIntercepted = burstBlocked + visualBlocked + selects.count { it.excluded && !it.mustInclude }
 
         val lockedByPos = mutableMapOf<Int, TimelineClip>()
         current.clips.forEachIndexed { idx, c -> if (c.locked) lockedByPos[idx] = c }
@@ -125,6 +204,16 @@ object EditorBrain {
         val bpm = music?.bpm ?: 115f
         val beatLen = 60f / bpm.coerceIn(70f, 170f)
         val shiftedBeats = (music?.beats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.3f }
+        val shiftedTransients = (music?.transients ?: emptyList())
+            .filter { it.strength >= 0.44f }
+            .map { it.timeSec - musicOffset }
+            .filter { it >= 0.3f }
+        val shiftedRapidBursts = (music?.rapidBursts ?: emptyList())
+            .mapNotNull { zone ->
+                val hits = zone.hits.map { it - musicOffset }.filter { it >= 1.5f && it <= targetSec - 2.0f }
+                if (hits.size >= 3) hits else null
+            }
+        val shiftedDropSec = music?.let { it.dropSec - musicOffset }?.takeIf { it in 4.0f..(targetSec - 4.0f) }
         val energyCurve = music?.energyCurve ?: emptyList()
 
         fun musicEnergyAt(tSec: Float): Float {
@@ -133,10 +222,16 @@ object EditorBrain {
             return energyCurve[idx]
         }
 
+        // Dual-Axis Director Bias: peopleFocusBias (0=scenery, 1=people) + AestheticMemory
+        val peopleBias = current.peopleFocusBias.coerceIn(0f, 1f)
         fun prefScore(s: SelectClip): Float {
-            val base = s.highlightScore
-            val boost = context?.let { AestheticMemory.getTagBoost(it, s.colorTag) } ?: 0f
-            return (base + boost).coerceIn(0f, 1f)
+            var v = s.highlightScore
+            v += context?.let { AestheticMemory.getTagBoost(it, s.colorTag) } ?: 0f
+            // People vs Scenery Balance
+            val pDelta = (peopleBias - 0.5f) * 2f // -1..+1
+            if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += pDelta * 0.22f
+            if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v -= pDelta * 0.18f
+            return v.coerceIn(0f, 1.25f)
         }
 
         // Group candidates by chronological Time+GPS chapter
@@ -145,42 +240,65 @@ object EditorBrain {
             candidates.filter { it.sceneGroupId == gid }
         }
 
+        val varSeed = current.variationSeed.coerceAtLeast(0)
+
         fun pickFromChapter(
             group: List<SelectClip>,
             desiredRoll: String,
             preferSettle: Boolean,
             targetEnergy: Float,
-            prevSel: SelectClip?
+            prevSel: SelectClip?,
+            allowVariation: Boolean = true
         ): SelectClip {
-            return group.maxByOrNull { g ->
+            val ranked = group.sortedByDescending { g ->
                 var v = prefScore(g)
                 if (g.mustInclude) v += 2.5f
-                if (g.rollType == desiredRoll) v += 0.35f
+                if (g.rollType == desiredRoll) v += 0.32f
                 if (preferSettle && g.endsWithSettle) v += 0.45f
                 // Audio-Visual Momentum Coupling
-                v += 0.25f * (1f - abs(targetEnergy - g.motionScore))
+                v += 0.22f * (1f - abs(targetEnergy - g.motionScore))
                 if (prevSel != null) {
                     // Motion Direction Continuity (panX)
                     if (abs(prevSel.panX) > 0.15f && abs(g.panX) > 0.15f) {
                         v += if (prevSel.panX * g.panX > 0f) 0.18f else -0.18f
                     }
                     // Eye-Trace Focus Continuity
-                    v -= eyeTraceDistance(prevSel, g) * 0.22f
-                    // Shot Scale Variety
-                    if (g.shotScale == prevSel.shotScale) v -= 0.16f
+                    v -= eyeTraceDistance(prevSel, g) * 0.20f
+                    // Shot Scale Rhythm (reward WIDE <-> CLOSE_UP alternation, penalize identical scale)
+                    v += when {
+                        g.shotScale == prevSel.shotScale -> -0.22f
+                        (prevSel.shotScale == ShotScale.WIDE && g.shotScale == ShotScale.CLOSE_UP) ||
+                            (prevSel.shotScale == ShotScale.CLOSE_UP && g.shotScale == ShotScale.WIDE) -> 0.20f
+                        else -> 0.08f
+                    }
+                    // Lighting Flow Continuity within nearby scenes
+                    if (g.lightingMood == prevSel.lightingMood) v += 0.07f
                 }
                 v
-            } ?: group.first()
+            }
+            if (!allowVariation || varSeed == 0 || ranked.size <= 1 || ranked.first().mustInclude) {
+                return ranked.first()
+            }
+            // Director Variation Seed rotates top-2 / top-3 alternates cleanly!
+            val pickIdx = varSeed % min(3, ranked.size)
+            return ranked[pickIdx]
         }
 
-        // Stage 2: Pick Opening Hook (or 3-cut Montage Teaser) according to HookStyle + Theme openingRoll
+        // Stage 2: Pick Opening Hook (honors 3-Second Retention Shield + all 6 HookStyles)
         val theme = current.theme
         val teaserClips = mutableListOf<SelectClip>()
         val hookClip: SelectClip
         val bodyChapters: List<List<SelectClip>>
         when (current.hookStyle) {
             HookStyle.CHRONOLOGICAL -> {
-                hookClip = pickFromChapter(chapters.first(), theme.openingRoll, false, musicEnergyAt(0f), null)
+                val ch0 = chapters.first()
+                hookClip = if (current.threeSecShieldEnabled) {
+                    // 3-Second Retention Shield: pick the sharpest, non-walking, highest-appeal shot in Chapter 1!
+                    val strong = ch0.filter { !it.emptyGround && !it.visualClutter }
+                    (strong.ifEmpty { ch0 }).maxByOrNull { prefScore(it) + it.centerPop * 0.25f } ?: ch0.first()
+                } else {
+                    pickFromChapter(ch0, theme.openingRoll, false, musicEnergyAt(0f), null)
+                }
                 bodyChapters = chapters.drop(1)
             }
             HookStyle.ESTABLISHING_WIDE -> {
@@ -217,47 +335,94 @@ object EditorBrain {
             }
         }
 
-        // Stage 3: Pick 1 best clip per chapter following Theme bodyPattern + Motion/Eye-Trace Continuity
+        // Stage 3: Pick clips across chapters with Landmark Fairness Quota & Far+Near Micro-Montage
         var bodyPicks = mutableListOf<SelectClip>()
         var lastPicked = hookClip
         val bodyPattern = theme.bodyPattern
+        val estNeeded = max(4, (targetSec / max(2.2f, beatLen * 5.0f)).roundToInt())
+
         bodyChapters.forEachIndexed { cIdx, grp ->
             val isLast = cIdx == bodyChapters.lastIndex
             val wantRoll = bodyPattern[cIdx % bodyPattern.size]
             val estT = targetSec * ((cIdx + 1f) / max(1, bodyChapters.size + 1))
-            val chosen = pickFromChapter(grp, wantRoll, isLast, musicEnergyAt(estT), lastPicked)
+            val chosen = if (isLast) {
+                // Cinema Ending Formula: prefer endsWithSettle + GoldenHour/Night/Wide closing payoff!
+                grp.maxByOrNull { g ->
+                    prefScore(g) +
+                        (if (g.endsWithSettle) 0.45f else 0f) +
+                        (if (g.lightingMood == LightingMood.GOLDEN_HOUR || g.lightingMood == LightingMood.NIGHT) 0.22f else 0f) +
+                        (if (g.shotScale == ShotScale.WIDE) 0.14f else 0f)
+                } ?: grp.first()
+            } else {
+                pickFromChapter(grp, wantRoll, false, musicEnergyAt(estT), lastPicked)
+            }
             bodyPicks.add(chosen)
             lastPicked = chosen
         }
 
-        // If we have MORE chapters than slots needed, EVENLY SAMPLE across the ENTIRE day while ALWAYS keeping the final stop & mustInclude!
-        val estNeeded = max(4, (targetSec / max(2.2f, beatLen * 5.2f)).roundToInt())
+        // Highlight vs Chronological Balance + Landmark Fairness Quota
         if (bodyPicks.size > estNeeded + 2) {
-            val step = bodyPicks.size.toFloat() / estNeeded
-            val sampledIdx = mutableSetOf<Int>()
-            for (k in 0 until estNeeded) {
-                sampledIdx.add(min(bodyPicks.lastIndex, (k * step).roundToInt()))
+            if (current.highlightOrderBias >= 0.65f) {
+                // Highlight-first sampling: pick top-scoring chapters, keep final stop, then sort chronologically
+                val finalStop = bodyPicks.last()
+                val topPicked = bodyPicks.dropLast(1)
+                    .sortedByDescending { (if (it.mustInclude) 5f else 0f) + prefScore(it) }
+                    .take(estNeeded - 1)
+                bodyPicks = (topPicked + finalStop).sortedWith(chronoComparator()).toMutableList()
+            } else {
+                val step = bodyPicks.size.toFloat() / estNeeded
+                val sampledIdx = mutableSetOf<Int>()
+                for (k in 0 until estNeeded) {
+                    sampledIdx.add(min(bodyPicks.lastIndex, (k * step).roundToInt()))
+                }
+                sampledIdx.add(bodyPicks.lastIndex)
+                bodyPicks.forEachIndexed { idx, s -> if (s.mustInclude) sampledIdx.add(idx) }
+                bodyPicks = sampledIdx.sorted().map { bodyPicks[it] }.toMutableList()
             }
-            sampledIdx.add(bodyPicks.lastIndex) // Always keep final chronological destination!
-            bodyPicks.forEachIndexed { idx, s -> if (s.mustInclude) sampledIdx.add(idx) }
-            bodyPicks = sampledIdx.sorted().map { bodyPicks[it] }.toMutableList()
-        } else if (bodyPicks.size < estNeeded - 2 && candidates.size > bodyPicks.size + 1) {
-            // If few chapters, supplement with additional non-duplicate shots sorted chronologically
+        } else if (bodyPicks.size < estNeeded - 1 && candidates.size > bodyPicks.size + 1) {
+            // Supplement with complementary Far+Near shots respecting Landmark Fairness Quota (<=35% per stop when >=3 stops)
             val usedIds = (listOf(hookClip) + bodyPicks).map { it.id }.toMutableSet()
-            val extras = candidates.filter { it.id !in usedIds }
+            val chapterCounts = bodyPicks.groupingBy { it.sceneGroupId }.eachCount().toMutableMap()
+            val maxPerStop = if (chapterIds.size >= 3) max(2, (estNeeded * 0.35f).roundToInt()) else estNeeded
+            val extras = mutableListOf<SelectClip>()
+            val remainingCands = candidates.filter { it.id !in usedIds }
                 .sortedByDescending { prefScore(it) }
-                .take(estNeeded - bodyPicks.size)
+            for (cand in remainingCands) {
+                if (bodyPicks.size + extras.size >= estNeeded) break
+                val cnt = chapterCounts[cand.sceneGroupId] ?: 0
+                if (cnt < maxPerStop || cand.mustInclude) {
+                    extras.add(cand)
+                    chapterCounts[cand.sceneGroupId] = cnt + 1
+                }
+            }
+            // Layer 3 Fallback: if quota was too tight for scarce footage, fill remaining anyway
+            if (bodyPicks.size + extras.size < estNeeded) {
+                val stillNeed = estNeeded - (bodyPicks.size + extras.size)
+                val extraIds = extras.map { it.id }.toSet()
+                extras.addAll(remainingCands.filter { it.id !in extraIds }.take(stillNeed))
+            }
             bodyPicks.addAll(extras)
             bodyPicks.sortWith(chronoComparator())
         }
 
-        // Stage 4: Build Timeline with Importance-Weighted Pacing, Beat-Snapping, Action-Completion Anchoring, & Color-Temp Bridging!
+        // Stage 4: Build Timeline with Transient Snapping, Coherent "咚咚咚" Rapid-Burst 3-Cut, Filler Cap & Ratio Report!
         val generated = mutableListOf<TimelineClip>()
         var totalTime = lockedDurSec
         var fastCounter = 0
         val fastBurst = current.emotion.fastBurst
         val peakTrans = listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve", "blend_luma")
         val calmTrans = listOf("cross_dissolve", "blend_dream_blur", "blend_luma")
+
+        // Ratio & Telemetry Counters
+        var heroDurSec = 0f
+        var breathDurSec = 0f
+        var fillerDurSec = 0f
+        val fillerMaxSec = targetSec * theme.fillerCapPct
+        var drumSnapCount = 0
+        var rapidBurstCount = 0
+        val usedBurstStarts = mutableSetOf<Float>()
+        val usedIdsAll = mutableSetOf(hookClip.id)
+        teaserClips.forEach { usedIdsAll.add(it.id) }
 
         fun buildClip(
             sel: SelectClip,
@@ -266,21 +431,21 @@ object EditorBrain {
             anchorToEnd: Boolean,
             transIn: String,
             reason: String,
-            audioBoost: Float = 0f
+            audioBoost: Float = 0f,
+            minLenFloor: Float = 0.75f
         ): TimelineClip {
             val avail = sel.durationSec
             val inPt: Float
             val outPt: Float
-            // Action-Completion Expansion: allow Hero/Final/Settle shots to expand into source tail up to 7.2s!
             if (anchorToEnd && desiredLen > avail && sel.sourceDurationSec > sel.inSec + 1.5f) {
                 outPt = min(sel.sourceDurationSec - 0.15f, max(sel.outSec, sel.inSec + desiredLen))
                 inPt = max(0.15f, outPt - min(desiredLen, 7.2f))
             } else if (anchorToEnd && sel.endsWithSettle) {
-                val len = min(avail, max(1.1f, desiredLen))
+                val len = min(avail, max(minLenFloor, desiredLen))
                 outPt = sel.outSec
                 inPt = max(sel.inSec, outPt - len)
             } else {
-                val len = min(avail, max(0.75f, desiredLen))
+                val len = min(avail, max(minLenFloor, desiredLen))
                 inPt = sel.inSec
                 outPt = min(sel.sourceDurationSec, inPt + len)
             }
@@ -320,7 +485,7 @@ object EditorBrain {
             )
         }
 
-        // Slot 0: Opening / Hook (skipped if user locked Slot 0!)
+        // Slot 0: Opening / Hook
         if (!lockedByPos.containsKey(0)) {
             if (current.hookStyle == HookStyle.MONTAGE_TEASER) {
                 val allTeasers = listOf(hookClip) + teaserClips
@@ -335,21 +500,33 @@ object EditorBrain {
                     )
                     generated.add(tClip)
                     totalTime += tClip.playDurationSec
+                    heroDurSec += tClip.playDurationSec
                 }
             } else {
-                val hookDesired = if (current.hookStyle == HookStyle.ASMR) max(3.6f, beatLen * 7f) else beatLen * 6f
-                val hookLen = snapDurationToBeats(hookDesired, totalTime, shiftedBeats, bpm)
+                val hookDesired = when {
+                    current.hookStyle == HookStyle.ASMR -> max(3.6f, beatLen * 7f)
+                    current.threeSecShieldEnabled -> 2.3f
+                    else -> beatLen * 6f
+                }
+                val (hookLen, snapped) = snapDurationToMusic(hookDesired, totalTime, shiftedTransients, shiftedBeats, bpm, current.beatCutMode)
+                if (snapped) drumSnapCount++
                 val hookTc = buildClip(
                     sel = hookClip,
                     desiredLen = hookLen,
                     actLabel = "第1幕 開場",
                     anchorToEnd = hookClip.endsWithSettle,
                     transIn = "hard_cut",
-                    reason = if (current.hookStyle == HookStyle.CHRONOLOGICAL) "自然順敘開場（${theme.label}）" else "黃金開場 Hook（${current.hookStyle.label}）",
+                    reason = if (current.threeSecShieldEnabled && current.hookStyle == HookStyle.CHRONOLOGICAL)
+                        "⚡ 前3秒吸睛護盾開場（${theme.label}）"
+                    else if (current.hookStyle == HookStyle.CHRONOLOGICAL)
+                        "自然順敘開場（${theme.label}）"
+                    else
+                        "黃金開場 Hook（${current.hookStyle.label}）",
                     audioBoost = if (current.hookStyle == HookStyle.ASMR) 0.55f else 0f
                 )
                 generated.add(hookTc)
                 totalTime += hookTc.playDurationSec
+                heroDurSec += hookTc.playDurationSec
             }
         }
 
@@ -358,15 +535,64 @@ object EditorBrain {
 
         bodyPicks.forEachIndexed { idx, sel ->
             val remaining = flexBudget - totalTime
-            if (remaining < 1.0f && !sel.mustInclude) return@forEachIndexed
+            if (remaining < 0.9f && !sel.mustInclude) return@forEachIndexed
 
             val clipsLeft = max(1, bodyPicks.size - idx)
             val isFinal = idx == bodyPicks.lastIndex
             val progress = (totalTime / max(1f, targetSec)).coerceIn(0f, 1f)
             val isIntro = progress < 0.20f
             val isOutro = progress > 0.82f || clipsLeft <= 2
+
+            // ===== COHERENT "咚咚咚" RAPID-BURST 3-CUT TRIGGER =====
+            val activeBurstHits = if (current.beatCutMode == BeatCutMode.RAPID_BURST && !isFinal && remaining >= 3.2f) {
+                shiftedRapidBursts.firstOrNull { hits ->
+                    hits.first() !in usedBurstStarts && abs(hits.first() - totalTime) <= 1.35f
+                } ?: if (shiftedDropSec != null && shiftedDropSec !in usedBurstStarts && totalTime in (shiftedDropSec - 2.6f)..(shiftedDropSec - 0.8f)) {
+                    // Pre-Drop Build-up 3-Cut before Chorus Drop!
+                    listOf(totalTime, totalTime + 0.55f, totalTime + 1.10f)
+                } else null
+            } else null
+
+            if (activeBurstHits != null && rapidBurstCount < 2) {
+                usedBurstStarts.add(activeBurstHits.first())
+                // Pick 2 coherent extra rapid-cut shots from the SAME chapter or matching pan/scale
+                val burstPool = dayScoped.filter { c ->
+                    c.id != sel.id && c.id !in usedIdsAll && !c.emptyGround && !c.visualClutter
+                }.sortedByDescending { c ->
+                    prefScore(c) +
+                        (if (c.sceneGroupId == sel.sceneGroupId) 0.45f else 0f) +
+                        (if (c.shotScale != sel.shotScale) 0.18f else 0f)
+                }.take(2)
+
+                if (burstPool.size == 2) {
+                    val triple = listOf(sel, burstPool[0], burstPool[1])
+                    triple.forEachIndexed { bIdx, bSel ->
+                        val hitSpan = if (bIdx + 1 < activeBurstHits.size) {
+                            (activeBurstHits[bIdx + 1] - activeBurstHits[bIdx]).coerceIn(0.42f, 0.72f)
+                        } else 0.52f
+                        val btc = buildClip(
+                            sel = bSel,
+                            desiredLen = hitSpan,
+                            actLabel = "⚡ 連擊三切",
+                            anchorToEnd = false,
+                            transIn = if (bIdx == 0) "hard_cut" else "hard_cut",
+                            reason = "⚡ 咚咚咚連續鼓點快切（#${bIdx + 1}/3 視覺連貫蒙太奇）",
+                            minLenFloor = 0.42f
+                        )
+                        generated.add(btc)
+                        usedIdsAll.add(bSel.id)
+                        totalTime += btc.playDurationSec
+                        heroDurSec += btc.playDurationSec
+                        drumSnapCount++
+                        prevSel = bSel
+                    }
+                    rapidBurstCount++
+                    return@forEachIndexed
+                }
+            }
+
             val actLabel = when {
-                isFinal -> "第5幕 收尾"
+                isFinal -> "第5幕 餘韻收尾"
                 isOutro -> "第4幕 呼吸"
                 progress >= 0.45f -> "第3幕 高潮"
                 isIntro -> "第1幕 開場"
@@ -374,10 +600,16 @@ object EditorBrain {
             }
 
             val hScore = prefScore(sel)
-            val isHero = hScore >= 0.72f || sel.mustInclude || sel.hasPeople || sel.endsWithSettle
+            val isHero = hScore >= 0.70f || sel.mustInclude || sel.hasPeople || sel.endsWithSettle
             val isFiller = !isHero && !isFinal && !isIntro && hScore < 0.62f
-            val needBreath = isIntro || isOutro || (sel.rollType == "B" && fastCounter >= fastBurst)
 
+            // Theme-Driven Filler Budget Cap: if filler quota is full & we still have plenty of clips, intercept!
+            if (isFiller && fillerDurSec >= fillerMaxSec && clipsLeft >= 3 && !sel.mustInclude) {
+                totalIntercepted++
+                return@forEachIndexed
+            }
+
+            val needBreath = isIntro || isOutro || (sel.rollType == "B" && fastCounter >= fastBurst)
             val curEnergy = musicEnergyAt(totalTime)
             val energyPace = if (current.pacingDensity == PacingDensity.MUSIC_DRIVEN) {
                 when { curEnergy < 0.35f -> 1.35f; curEnergy > 0.72f -> 0.72f; else -> 1.0f }
@@ -391,46 +623,50 @@ object EditorBrain {
             val reason: String
             when {
                 isFinal -> {
-                    desired = min(remaining, max(avgNeeded, 5.8f))
+                    desired = min(remaining, max(avgNeeded * 1.45f, 5.8f))
                     fastCounter = 0
-                    reason = "結尾成果定格保護（完整保留動作與餘韻）"
+                    reason = "🎬 電影結尾餘韻公式（完整定格＋加長留白收尾）"
                 }
                 isFiller -> {
-                    desired = min(remaining, max(1.4f, beatLen * 3.5f * paceMult))
+                    desired = min(remaining, max(1.3f, beatLen * 3.2f * paceMult))
                     fastCounter++
-                    reason = "精簡過場節奏鏡（壓縮時長把時間留給精華）"
+                    reason = "精簡過場鏡（題材上限 ${(theme.fillerCapPct * 100).toInt()}% 管制內）"
                 }
                 isHero -> {
-                    desired = min(remaining, max(avgNeeded * 1.15f, beatLen * 7.5f * paceMult))
+                    desired = min(remaining, max(avgNeeded * 1.15f, beatLen * 7.2f * paceMult))
                     fastCounter = 0
-                    reason = "高光／完整動作鏡（精彩 ${(hScore * 100).toInt()}分）"
+                    reason = "高光核心鏡（精彩 ${(hScore * 100).toInt()}分 · 九宮格構圖）"
                 }
                 needBreath -> {
-                    desired = min(remaining, max(avgNeeded, beatLen * 6.0f * paceMult))
+                    desired = min(remaining, max(avgNeeded, beatLen * 5.8f * paceMult))
                     fastCounter = 0
-                    reason = "呼吸空景留白（快慢節奏對比）"
+                    reason = "呼吸空景留白（快慢節奏＋景別交替）"
                 }
                 else -> {
                     desired = min(remaining, max(beatLen * 4.0f * paceMult, avgNeeded * 0.92f))
                     fastCounter++
-                    reason = "順敘主軸推進（Day ${sel.dayIndex} · 章節 #${sel.sceneGroupId} · 自動踩拍）"
+                    reason = "順敘主軸推進（Day ${sel.dayIndex} · 章節 #${sel.sceneGroupId}）"
                 }
             }
 
-            val snappedLen = min(max(1.0f, remaining), snapDurationToBeats(desired, totalTime, shiftedBeats, bpm))
+            val (snappedRaw, hitDrum) = snapDurationToMusic(desired, totalTime, shiftedTransients, shiftedBeats, bpm, current.beatCutMode)
+            if (hitDrum) drumSnapCount++
+            val snappedLen = min(max(0.95f, remaining), snappedRaw)
 
-            // Transition selection: Final dissolve + Energy Peak + Cold/Warm Color Temp Flow + Chapter bridge
+            // Transition selection: Final dissolve + Energy Peak + Lighting/Color-Temp Flow + Chapter bridge
             val chapterChanged = sel.sceneGroupId != prevSel.sceneGroupId
+            val lightChanged = sel.lightingMood != prevSel.lightingMood
             val tempJump = abs(sel.colorTemp - prevSel.colorTemp)
             val energyJump = curEnergy - prevEnergy
             val trans = when {
                 isFinal -> "cross_dissolve"
                 current.transitionStrategy == TransitionStrategy.HARD_CUT_FOCUS -> "hard_cut"
                 current.transitionStrategy == TransitionStrategy.CINEMATIC_DISSOLVE ->
-                    if (needBreath || chapterChanged || idx % 2 == 0) calmTrans[idx % calmTrans.size] else "hard_cut"
-                energyJump >= 0.18f -> peakTrans[idx % peakTrans.size]
+                    if (needBreath || chapterChanged || idx % 2 == 0) calmTrans[(idx + varSeed) % calmTrans.size] else "hard_cut"
+                energyJump >= 0.18f -> peakTrans[(idx + varSeed) % peakTrans.size]
+                lightChanged && (sel.lightingMood == LightingMood.NIGHT || sel.lightingMood == LightingMood.INDOOR_WARM) -> "blend_light_leak"
                 tempJump >= 0.14f -> "dip_warm"
-                chapterChanged -> calmTrans[idx % calmTrans.size]
+                chapterChanged -> calmTrans[(idx + varSeed) % calmTrans.size]
                 else -> "hard_cut"
             }
 
@@ -440,15 +676,21 @@ object EditorBrain {
                 actLabel = actLabel,
                 anchorToEnd = isFinal || isHero || sel.endsWithSettle,
                 transIn = trans,
-                reason = reason
+                reason = if (hitDrum) "$reason · 🥁踩鼓點" else reason
             )
             generated.add(tc)
+            usedIdsAll.add(sel.id)
             totalTime += tc.playDurationSec
+            when {
+                isFinal || isHero -> heroDurSec += tc.playDurationSec
+                isFiller -> fillerDurSec += tc.playDurationSec
+                else -> breathDurSec += tc.playDurationSec
+            }
             prevSel = sel
             prevEnergy = curEnergy
         }
 
-        // Re-insert locked clips at their EXACT original timeline positions (PC locked_by_pos parity!)
+        // Re-insert locked clips at their EXACT original timeline positions
         val picked = mutableListOf<TimelineClip>()
         val totalSlots = generated.size + lockedByPos.size
         var genIdx = 0
@@ -460,32 +702,45 @@ object EditorBrain {
                 picked.add(generated[genIdx++])
             }
         }
-        // Append any locked clips whose original index exceeded totalSlots
         lockedByPos.entries.sortedBy { it.key }.forEach { (pos, c) ->
             if (pos >= totalSlots) picked.add(c)
         }
-        val finalTotalTime = picked.sumOf { it.playDurationSec.toDouble() }.toFloat()
+
+        val finalTotalTime = picked.sumOf { it.playDurationSec.toDouble() }.toFloat().coerceAtLeast(0.1f)
+        val genSum = (heroDurSec + breathDurSec + fillerDurSec).coerceAtLeast(0.1f)
+        val heroPct = ((heroDurSec / genSum) * 100f).roundToInt().coerceIn(0, 100)
+        val fillerPct = ((fillerDurSec / genSum) * 100f).roundToInt().coerceIn(0, 100 - heroPct)
+        val breathPct = (100 - heroPct - fillerPct).coerceAtLeast(0)
 
         val uniqueChapters = picked.map { it.sceneGroupId }.filter { it > 0 }.distinct().size
         val uniqueDays = dayScoped.map { it.dayIndex }.distinct().size
         val dayStr = if (current.dayFilter > 0) "只剪 Day ${current.dayFilter} · " else if (uniqueDays > 1) "${uniqueDays} 天行程 · " else ""
-        val note = "完整電腦版 10 大演算法大腦：${theme.label}｜$dayStr${uniqueChapters} 景點章節全程均勻順敘 + 45秒連拍去重 + 空地雜景過濾 + 運鏡/Eye-Trace連貫 + 動作定格保護 + 自動踩拍（${picked.size} 鏡 / ${"%.1f".format(finalTotalTime)}s）"
+        val burstText = if (rapidBurstCount > 0) "（含 $rapidBurstCount 組⚡咚咚咚連擊三切）" else ""
+        val ratioReport = "📊 高光精華 $heroPct% · 呼吸空景 $breathPct% · 過場 $fillerPct%｜攔截 $totalIntercepted 顆重複/低價值鏡｜🥁 鼓點卡點 $drumSnapCount 處$burstText"
+        val note = "旅剪大腦 3.0：${theme.label}｜${current.beatCutMode.label}｜$dayStr${uniqueChapters} 景點均衡排程 + 視覺去重 + 九宮格構圖（${picked.size} 鏡 / ${"%.1f".format(finalTotalTime)}s）"
+
         return current.copy(
             lutId = current.lutId.ifBlank { current.emotion.defaultLutId },
             clips = picked,
-            directorNote = note
+            directorNote = note,
+            ratioReport = ratioReport
         )
     }
 
     /**
-     * Manual 1-click Beat-Snap alignment for user-tweaked timelines.
+     * Manual 1-click Beat-Snap alignment (now prefers real 3-band drum transients when available!).
      */
     fun snapTimelineToBeats(doc: TimelineDoc): Pair<TimelineDoc, Int> {
         val music = doc.musicPlan.musicItem ?: return doc to 0
-        if (doc.clips.isEmpty() || music.beats.isEmpty()) return doc to 0
+        if (doc.clips.isEmpty()) return doc to 0
 
         val offset = doc.musicPlan.startOffsetSec
-        val shiftedBeats = music.beats.map { it - offset }.filter { it >= 0.3f }
+        val rawTargets = if (music.transients.size >= 8) {
+            music.transients.filter { it.strength >= 0.44f }.map { it.timeSec }
+        } else {
+            music.beats
+        }
+        val shiftedBeats = rawTargets.map { it - offset }.filter { it >= 0.3f }
         if (shiftedBeats.isEmpty()) return doc to 0
 
         var cursor = 0f
@@ -495,12 +750,12 @@ object EditorBrain {
             val idealEnd = cursor + clip.playDurationSec
             val nearest = shiftedBeats.minByOrNull { abs(it - idealEnd) } ?: idealEnd
             var newClip = clip
-            if (abs(nearest - idealEnd) <= 0.55f) {
+            if (abs(nearest - idealEnd) <= 0.62f) {
                 val newPlayDur = nearest - cursor
-                if (newPlayDur >= 1.0f) {
+                if (newPlayDur >= 0.85f) {
                     val newOut = min(clip.sourceDurationSec - 0.05f, clip.inSec + newPlayDur * spd)
                     val roundedOut = (newOut * 100f).toInt() / 100f
-                    if (roundedOut >= clip.inSec + 0.8f && abs(roundedOut - clip.outSec) >= 0.05f) {
+                    if (roundedOut >= clip.inSec + 0.7f && abs(roundedOut - clip.outSec) >= 0.05f) {
                         newClip = clip.copy(outSec = roundedOut)
                         snapped++
                     }

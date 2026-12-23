@@ -111,7 +111,11 @@ data class MusicItem(
     val tempoDensityCurve: List<Float> = emptyList(), // 0.0 (慢板溫柔) -> 1.0 (密集快節奏)
     val tensionCurve: List<Float> = emptyList(),      // 0.0 (溫柔和緩) -> 1.0 (激昂熱血)
     val transients: List<MusicTransient> = emptyList(),
-    val rapidBursts: List<RapidBurstZone> = emptyList()
+    val rapidBursts: List<RapidBurstZone> = emptyList(),
+    val phrasePoints: List<Float> = emptyList(),
+    val preDropBreathSec: Float = -1f,
+    val introEndSec: Float = 8f,
+    val outroStartSec: Float = 0f
 )
 
 enum class ShotScale(val label: String) {
@@ -160,6 +164,10 @@ data class SelectClip(
     val hasSpeech: Boolean = false,
     val subjectType: SubjectType = SubjectType.AMBIENT_BROLL,
     val subjectClarity: Float = 0.65f,
+    val aestheticScore: Float = 0.68f,
+    val detectedSignText: String = "",
+    val hasActionPose: Boolean = false,
+    val audioSceneTag: String = "clean",
     val sceneGroupId: Int = 0,
     val colorSig: List<Float> = emptyList(),
     val summary: String,
@@ -190,6 +198,10 @@ data class TimelineClip(
     val hasSpeech: Boolean = false,
     val subjectType: SubjectType = SubjectType.AMBIENT_BROLL,
     val subjectClarity: Float = 0.65f,
+    val aestheticScore: Float = 0.68f,
+    val detectedSignText: String = "",
+    val hasActionPose: Boolean = false,
+    val audioSceneTag: String = "clean",
     val exposure: Float = 0f,
     val contrast: Float = 0f,
     val warmth: Float = 0f,

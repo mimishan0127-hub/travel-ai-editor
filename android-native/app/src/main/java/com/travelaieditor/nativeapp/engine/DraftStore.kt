@@ -185,6 +185,10 @@ object DraftStore {
                     put("hasSpeech", s.hasSpeech)
                     put("subjectType", s.subjectType.name)
                     put("subjectClarity", s.subjectClarity.toDouble())
+                    put("aestheticScore", s.aestheticScore.toDouble())
+                    put("detectedSignText", s.detectedSignText)
+                    put("hasActionPose", s.hasActionPose)
+                    put("audioSceneTag", s.audioSceneTag)
                     put("sceneGroupId", s.sceneGroupId)
                     put("colorSig", JSONArray(s.colorSig.map { it.toDouble() }))
                     put("summary", s.summary)
@@ -458,6 +462,10 @@ object DraftStore {
                         hasSpeech = o.optBoolean("hasSpeech", false),
                         subjectType = runCatching { SubjectType.valueOf(o.optString("subjectType", "AMBIENT_BROLL")) }.getOrDefault(SubjectType.AMBIENT_BROLL),
                         subjectClarity = o.optDouble("subjectClarity", 0.65).toFloat(),
+                        aestheticScore = o.optDouble("aestheticScore", 0.68).toFloat(),
+                        detectedSignText = o.optString("detectedSignText", ""),
+                        hasActionPose = o.optBoolean("hasActionPose", false),
+                        audioSceneTag = o.optString("audioSceneTag", "clean"),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         colorSig = (o.optJSONArray("colorSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
                         summary = o.optString("summary", ""),

@@ -100,7 +100,8 @@ object MediaAnalyzer {
                 else -> 1
             }
             val videoId = java.util.UUID.randomUUID().toString()
-            val videoHasSpeech = detectSpeechActivity(context, uri)
+            val audioScene = OnDeviceAudioAI.classifyVideoAudio(context, uri)
+            val videoHasSpeech = audioScene.hasSpeech
             var maxScore = 0f
             val rawSlices = mutableListOf<SelectClip>()
 
@@ -203,13 +204,16 @@ object MediaAnalyzer {
                 val clutterPenalty = if (metrics.visualClutter && vision.faceCount == 0 && vision.subjectConfidence < 0.65f) 0.10f else 0f
                 val fastPanPenalty = if (isFastPanBlur) 0.25f else 0f
                 val highlightScore = (
-                    metrics.score * 0.42f +
-                        metrics.centerPop * 0.16f +
-                        vision.subjectConfidence * 0.20f +
-                        (if (endsWithSettle) 0.10f else 0f) +
-                        (if (vision.faceCount > 0) 0.12f else 0f) +
-                        (if (vision.isSmiling) 0.08f else 0f) +
-                        (if (isArtisticBokeh) 0.06f else 0f) -
+                    metrics.score * 0.32f +
+                        vision.aestheticScore * 0.24f +
+                        vision.subjectConfidence * 0.16f +
+                        (if (endsWithSettle) 0.09f else 0f) +
+                        (if (vision.faceCount > 0) 0.10f else 0f) +
+                        (if (vision.isSmiling) 0.07f else 0f) +
+                        (if (vision.hasActionPose) 0.06f else 0f) +
+                        (if (vision.detectedSignText.isNotBlank()) 0.05f else 0f) +
+                        (if (audioScene.audioSceneTag == "laughter") 0.07f else if (audioScene.audioSceneTag == "nature") 0.04f else 0f) +
+                        (if (isArtisticBokeh) 0.05f else 0f) -
                         groundPenalty -
                         clutterPenalty -
                         fastPanPenalty
@@ -253,8 +257,8 @@ object MediaAnalyzer {
                     else -> ""
                 }
                 val hintTag = if (vision.tagHint.isNotBlank() && !isAutoUnusable) "(${vision.tagHint})" else ""
-                val speechTag = if (videoHasSpeech) " · 🗣️人聲" else ""
-                val summary = "${subjectType.icon}${subjectType.label}$hintTag · ${(highlightScore * 100).toInt()}分 · $motTag$speechTag$warnTag"
+                val audioTagStr = if (audioScene.displayLabel.isNotBlank()) " · ${audioScene.displayLabel}" else ""
+                val summary = "${subjectType.icon}${subjectType.label}$hintTag · ${(highlightScore * 100).toInt()}分 · $motTag$audioTagStr$warnTag"
 
                 rawSlices.add(
                     SelectClip(
@@ -279,8 +283,8 @@ object MediaAnalyzer {
                         endsWithSettle = endsWithSettle,
                         peakSec = (peakSec * 10f).toInt() / 10f,
                         panX = panX,
-                        focusX = metrics.focusX,
-                        focusY = metrics.focusY,
+                        focusX = vision.focusX,
+                        focusY = vision.focusY,
                         colorTemp = metrics.warmth,
                         shotScale = metrics.shotScale,
                         lightingMood = metrics.lightingMood,
@@ -288,6 +292,10 @@ object MediaAnalyzer {
                         hasSpeech = videoHasSpeech,
                         subjectType = subjectType,
                         subjectClarity = subjectClarity,
+                        aestheticScore = vision.aestheticScore,
+                        detectedSignText = vision.detectedSignText,
+                        hasActionPose = vision.hasActionPose,
+                        audioSceneTag = audioScene.audioSceneTag,
                         colorSig = metrics.colorSig,
                         summary = summary,
                         thumbnail = peakThumb,
@@ -1090,6 +1098,38 @@ object MediaAnalyzer {
             }
         }
 
+        // Compute Musical Breathing Structure: Intro End, Pre-Drop Inhale Silence, Outro Start & 8-Beat Phrase Points!
+        var introEndSec = min(12f, durSec * 0.14f)
+        var outroStartSec = max(durSec * 0.84f, durSec - 16f)
+        var preDropBreathSec = -1f
+        val phrasePoints = mutableListOf<Float>()
+        if (energyCurve.size >= 12) {
+            val peakE = energyCurve.maxOrNull()?.coerceAtLeast(0.2f) ?: 1f
+            val firstHigh = energyCurve.indexOfFirst { it >= peakE * 0.58f }
+            if (firstHigh in 4..20) introEndSec = firstHigh.toFloat()
+
+            // Pre-Drop Quiet Inhale (energy dip 0.4..2.2s before chorus drop!)
+            val dIdx = dropSec.toInt().coerceIn(3, energyCurve.lastIndex)
+            val preStart = (dIdx - 2).coerceAtLeast(1)
+            val preMinIdx = (preStart until dIdx).minByOrNull { energyCurve[it] }
+            if (preMinIdx != null && energyCurve[preMinIdx] <= energyCurve[dIdx] * 0.78f) {
+                preDropBreathSec = preMinIdx.toFloat()
+            }
+
+            // Outro Decay Start
+            val lastHigh = energyCurve.indexOfLast { it >= peakE * 0.50f }
+            if (lastHigh in (energyCurve.size * 0.70).toInt()..(energyCurve.lastIndex - 3)) {
+                outroStartSec = lastHigh.toFloat()
+            }
+        }
+        val phraseStep = (60f / bpm.coerceIn(70f, 170f)) * 8f // 8-beat (2-bar) musical phrase breathing cycle
+        var pCur = phraseStep
+        while (pCur < durSec - 2f) {
+            val snappedP = detectedBeats.minByOrNull { abs(it - pCur) }?.takeIf { abs(it - pCur) <= 0.65f } ?: pCur
+            phrasePoints.add((snappedP * 100f).toInt() / 100f)
+            pCur += phraseStep
+        }
+
         MusicItem(
             uri = uri,
             displayName = name,
@@ -1101,7 +1141,11 @@ object MediaAnalyzer {
             tempoDensityCurve = tempoDensityCurve,
             tensionCurve = tensionCurve,
             transients = detectedTransients,
-            rapidBursts = detectedRapidBursts
+            rapidBursts = detectedRapidBursts,
+            phrasePoints = phrasePoints,
+            preDropBreathSec = preDropBreathSec,
+            introEndSec = introEndSec,
+            outroStartSec = outroStartSec
         )
     }
 }

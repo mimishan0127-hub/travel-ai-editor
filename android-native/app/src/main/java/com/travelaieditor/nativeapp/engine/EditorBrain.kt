@@ -464,6 +464,13 @@ object EditorBrain {
             if (current.beatCutMode == BeatCutMode.RAPID_BURST && s.motionScore >= 0.45f) v += 0.14f
             if (current.beatCutMode == BeatCutMode.SMOOTH && s.motionScore <= 0.38f) v += 0.14f
 
+            // Photographic Aesthetic + Pose Action + Sign OCR + Environmental Audio Boosts!
+            v += (s.aestheticScore - 0.60f) * 0.25f
+            if (s.hasActionPose) v += 0.12f
+            if (s.detectedSignText.isNotBlank()) v += 0.12f
+            if (s.audioSceneTag == "laughter") v += 0.10f
+            if (s.audioSceneTag == "nature") v += 0.05f
+
             return v.coerceIn(0f, 2.5f)
         }
 
@@ -734,7 +741,20 @@ object EditorBrain {
                 transIn.contains("whip") || transIn.contains("zoom") -> "whip_in_out"
                 else -> "none"
             }
-            val baseGain = if (sel.hasSpeech) 0.95f else if (sel.colorTag == ColorTag.YELLOW) 0.78f else 0.35f
+            // Smart Per-Clip Environmental Audio Mixing (auto-mutes ONLY windy clips; boosts laughter & nature!)
+            val isWindy = sel.audioSceneTag == "wind_noise"
+            val baseGain = when {
+                isWindy -> 0.05f
+                sel.audioSceneTag == "laughter" -> 0.94f
+                sel.hasSpeech -> 0.95f
+                sel.audioSceneTag == "nature" -> 0.72f
+                sel.colorTag == ColorTag.YELLOW -> 0.78f
+                else -> 0.38f
+            }
+            // Smart 9:16 Auto-Reframe: centers ML Kit's detected face/subject so it NEVER gets cropped off!
+            val autoPanX = if (current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) {
+                ((0.5f - sel.focusX) * 0.65f).coerceIn(-0.35f, 0.35f)
+            } else 0f
             return TimelineClip(
                 selectId = sel.id,
                 videoId = sel.videoId,
@@ -754,6 +774,11 @@ object EditorBrain {
                 hasSpeech = sel.hasSpeech,
                 subjectType = inferSubject(sel),
                 subjectClarity = sel.subjectClarity,
+                aestheticScore = sel.aestheticScore,
+                detectedSignText = sel.detectedSignText,
+                hasActionPose = sel.hasActionPose,
+                audioSceneTag = sel.audioSceneTag,
+                cropPanX = autoPanX,
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
                 endsWithSettle = sel.endsWithSettle,
@@ -761,8 +786,8 @@ object EditorBrain {
                 actLabel = actLabel,
                 reason = reason,
                 transitionIn = transIn,
-                keepOriginalAudio = true,
-                originalAudioGain = (baseGain + audioBoost).coerceIn(0.15f, 1.0f),
+                keepOriginalAudio = !isWindy,
+                originalAudioGain = (baseGain + audioBoost).coerceIn(0.05f, 1.0f),
                 thumbnail = sel.thumbnail
             )
         }
@@ -1574,8 +1599,11 @@ object EditorBrain {
             .map { it.timeSec - musicOffset }
             .filter { it >= 0.3f }
         val shiftedBeats = (music?.beats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.3f }
-        val shiftedAnchors = current.musicPlan.userAnchors.map { it - musicOffset }.filter { it >= 0.8f }
-        val snapTargets = (shiftedAnchors + (if (shiftedTransients.size >= 8) shiftedTransients else shiftedBeats)).distinct().sorted()
+        val shiftedPhrases = (music?.phrasePoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.0f }
+        val shiftedPreDrop = music?.preDropBreathSec?.let { it - musicOffset }?.takeIf { it in 2.5f..(targetSec - 2.0f) }
+        val shiftedAnchors = (current.musicPlan.userAnchors.map { it - musicOffset }.filter { it >= 0.8f } +
+            listOfNotNull(shiftedPreDrop)).distinct().sorted()
+        val snapTargets = (shiftedAnchors + shiftedPhrases + (if (shiftedTransients.size >= 8) shiftedTransients else shiftedBeats)).distinct().sorted()
 
         // ===== STAGE 1: 初剪排版 (Strict Chronological Backbone + Human-Learned Taste) =====
         val learnTag = if (learned.humanEditsLearned > 0) "（已融入 ${learned.humanEditsLearned} 次你的剪輯習慣）" else ""

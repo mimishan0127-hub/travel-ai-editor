@@ -68,7 +68,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
 
-    // 100% On-Device Offline Neural Network Vision (Google ML Kit Bundled Models — Zero Cloud!)
+    // 100% On-Device Offline Neural Network Vision Suite (Google ML Kit Bundled Models — Zero Cloud!)
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:image-labeling:17.0.9")
+    implementation("com.google.mlkit:object-detection:17.0.2")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
 }

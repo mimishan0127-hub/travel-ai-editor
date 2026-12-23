@@ -186,10 +186,30 @@ object EditorBrain {
             allClustered.filter { it.dayIndex == current.dayFilter }.ifEmpty { allClustered }
         } else allClustered
 
-        val (burstDeduped, burstBlocked) = dedupSceneBursts(dayScoped)
-        val estMinClips = max(5, (targetSec / 4.2f).roundToInt())
-        val (deduped, visualBlocked) = globalVisualDedup(burstDeduped, estMinClips)
-        var totalIntercepted = burstBlocked + visualBlocked + selects.count { it.excluded && !it.mustInclude }
+        val (burstDeduped, _) = dedupSceneBursts(dayScoped)
+        // Account for pacingDensity & beatCutMode right from clip count estimation!
+        val beatDensityFactor = when (current.beatCutMode) {
+            BeatCutMode.SMOOTH -> 1.18f
+            BeatCutMode.DRUM_HITS -> 0.96f
+            BeatCutMode.RAPID_BURST -> 0.80f
+        }
+        val effectiveAvgClipSec = (current.theme.avgClipSec * current.pacingDensity.multiplier * beatDensityFactor)
+            .coerceIn(1.35f, 5.5f)
+        val estNeeded = max(4, (targetSec / effectiveAvgClipSec).roundToInt())
+
+        val (visualDeduped, _) = globalVisualDedup(burstDeduped, estNeeded)
+        // If user requests a long film (2min-5min) that needs MORE clips than strict 45s-deduped pool,
+        // smoothly unlock best remaining backup takes from dayScoped so 2m/3m/4m/5m scale genuinely!
+        val deduped = if (visualDeduped.size < estNeeded && dayScoped.size > visualDeduped.size) {
+            val existingIds = visualDeduped.map { it.id }.toSet()
+            val backupPool = dayScoped
+                .filter { it.id !in existingIds }
+                .sortedByDescending { it.highlightScore + (if (it.endsWithSettle) 0.1f else 0f) }
+                .take(estNeeded - visualDeduped.size)
+            (visualDeduped + backupPool).sortedWith(chronoComparator())
+        } else visualDeduped
+
+        var totalIntercepted = (dayScoped.size - deduped.size).coerceAtLeast(0) + selects.count { it.excluded && !it.mustInclude }
 
         val lockedByPos = mutableMapOf<Int, TimelineClip>()
         current.clips.forEachIndexed { idx, c -> if (c.locked) lockedByPos[idx] = c }
@@ -222,16 +242,74 @@ object EditorBrain {
             return energyCurve[idx]
         }
 
-        // Dual-Axis Director Bias: peopleFocusBias (0=scenery, 1=people) + AestheticMemory
+        // Dual-Axis Director Bias + Theme + CoreEmotion + PacingDensity + BeatCutMode affinities!
         val peopleBias = current.peopleFocusBias.coerceIn(0f, 1f)
         fun prefScore(s: SelectClip): Float {
             var v = s.highlightScore
             v += context?.let { AestheticMemory.getTagBoost(it, s.colorTag) } ?: 0f
             // People vs Scenery Balance
             val pDelta = (peopleBias - 0.5f) * 2f // -1..+1
-            if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += pDelta * 0.22f
-            if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v -= pDelta * 0.18f
-            return v.coerceIn(0f, 1.25f)
+            if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += pDelta * 0.24f
+            if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v -= pDelta * 0.20f
+
+            // Theme-specific visual affinity (so switching Theme genuinely changes clip selection!)
+            when (current.theme) {
+                com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE -> {
+                    if (s.shotScale == ShotScale.CLOSE_UP) v += 0.24f
+                    if (s.lightingMood == LightingMood.INDOOR_WARM) v += 0.14f
+                }
+                com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE -> {
+                    if (s.shotScale == ShotScale.WIDE || s.colorTag == ColorTag.BLUE) v += 0.24f
+                }
+                com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
+                    if (s.motionScore >= 0.48f) v += 0.20f
+                    if (s.hasPeople) v += 0.16f
+                }
+                com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT -> {
+                    if (s.hasPeople || s.colorTag == ColorTag.YELLOW) v += 0.28f
+                    if (s.hasSpeech) v += 0.12f
+                }
+                com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG -> {
+                    if (s.endsWithSettle) v += 0.10f
+                }
+            }
+
+            // CoreEmotion lighting & energy affinity
+            when (current.emotion) {
+                com.travelaieditor.nativeapp.model.CoreEmotion.EPIC_WILDERNESS -> {
+                    if (s.shotScale == ShotScale.WIDE) v += 0.22f
+                }
+                com.travelaieditor.nativeapp.model.CoreEmotion.FAST_EXPLORE,
+                com.travelaieditor.nativeapp.model.CoreEmotion.JOYFUL_UPBEAT -> {
+                    if (s.motionScore >= 0.46f) v += 0.20f
+                }
+                com.travelaieditor.nativeapp.model.CoreEmotion.CINEMATIC_MEMORY,
+                com.travelaieditor.nativeapp.model.CoreEmotion.SERENE_ZEN -> {
+                    if (s.motionScore <= 0.36f) v += 0.22f
+                    if (s.lightingMood == LightingMood.GOLDEN_HOUR || s.lightingMood == LightingMood.NIGHT) v += 0.12f
+                }
+                com.travelaieditor.nativeapp.model.CoreEmotion.WARM_HEALING,
+                com.travelaieditor.nativeapp.model.CoreEmotion.NOSTALGIC_FILM -> {
+                    if (s.lightingMood == LightingMood.INDOOR_WARM || s.lightingMood == LightingMood.GOLDEN_HOUR) v += 0.16f
+                }
+            }
+
+            // PacingDensity & BeatCutMode motion affinity (so changing Rhythm visibly picks different shots!)
+            when (current.pacingDensity) {
+                PacingDensity.ULTRA_SLOW, PacingDensity.RELAXED -> {
+                    v += (0.5f - s.motionScore) * 0.32f
+                    if (s.sourceDurationSec >= 5.0f) v += 0.12f
+                }
+                PacingDensity.DYNAMIC, PacingDensity.MUSIC_DRIVEN -> {
+                    v += (s.motionScore - 0.35f) * 0.36f
+                    if (s.colorTag == ColorTag.GREEN || s.colorTag == ColorTag.RED) v += 0.10f
+                }
+                PacingDensity.BALANCED -> {}
+            }
+            if (current.beatCutMode == BeatCutMode.RAPID_BURST && s.motionScore >= 0.45f) v += 0.16f
+            if (current.beatCutMode == BeatCutMode.SMOOTH && s.motionScore <= 0.38f) v += 0.16f
+
+            return v.coerceIn(0f, 1.85f)
         }
 
         // Group candidates by chronological Time+GPS chapter
@@ -339,7 +417,6 @@ object EditorBrain {
         var bodyPicks = mutableListOf<SelectClip>()
         var lastPicked = hookClip
         val bodyPattern = theme.bodyPattern
-        val estNeeded = max(4, (targetSec / max(2.2f, beatLen * 5.0f)).roundToInt())
 
         bodyChapters.forEachIndexed { cIdx, grp ->
             val isLast = cIdx == bodyChapters.lastIndex
@@ -361,43 +438,43 @@ object EditorBrain {
         }
 
         // Highlight vs Chronological Balance + Landmark Fairness Quota
-        if (bodyPicks.size > estNeeded + 2) {
+        val targetBodyCount = (estNeeded - 1).coerceAtLeast(3)
+        if (bodyPicks.size > targetBodyCount + 1) {
             if (current.highlightOrderBias >= 0.65f) {
-                // Highlight-first sampling: pick top-scoring chapters, keep final stop, then sort chronologically
                 val finalStop = bodyPicks.last()
                 val topPicked = bodyPicks.dropLast(1)
                     .sortedByDescending { (if (it.mustInclude) 5f else 0f) + prefScore(it) }
-                    .take(estNeeded - 1)
+                    .take((targetBodyCount - 1).coerceAtLeast(2))
                 bodyPicks = (topPicked + finalStop).sortedWith(chronoComparator()).toMutableList()
             } else {
-                val step = bodyPicks.size.toFloat() / estNeeded
+                val step = bodyPicks.size.toFloat() / targetBodyCount
                 val sampledIdx = mutableSetOf<Int>()
-                for (k in 0 until estNeeded) {
+                for (k in 0 until targetBodyCount) {
                     sampledIdx.add(min(bodyPicks.lastIndex, (k * step).roundToInt()))
                 }
                 sampledIdx.add(bodyPicks.lastIndex)
                 bodyPicks.forEachIndexed { idx, s -> if (s.mustInclude) sampledIdx.add(idx) }
                 bodyPicks = sampledIdx.sorted().map { bodyPicks[it] }.toMutableList()
             }
-        } else if (bodyPicks.size < estNeeded - 1 && candidates.size > bodyPicks.size + 1) {
+        } else if (bodyPicks.size < targetBodyCount && candidates.size > bodyPicks.size + 1) {
             // Supplement with complementary Far+Near shots respecting Landmark Fairness Quota (<=35% per stop when >=3 stops)
             val usedIds = (listOf(hookClip) + bodyPicks).map { it.id }.toMutableSet()
             val chapterCounts = bodyPicks.groupingBy { it.sceneGroupId }.eachCount().toMutableMap()
-            val maxPerStop = if (chapterIds.size >= 3) max(2, (estNeeded * 0.35f).roundToInt()) else estNeeded
+            val maxPerStop = if (chapterIds.size >= 3) max(2, (targetBodyCount * 0.38f).roundToInt()) else targetBodyCount
             val extras = mutableListOf<SelectClip>()
             val remainingCands = candidates.filter { it.id !in usedIds }
                 .sortedByDescending { prefScore(it) }
             for (cand in remainingCands) {
-                if (bodyPicks.size + extras.size >= estNeeded) break
+                if (bodyPicks.size + extras.size >= targetBodyCount) break
                 val cnt = chapterCounts[cand.sceneGroupId] ?: 0
                 if (cnt < maxPerStop || cand.mustInclude) {
                     extras.add(cand)
                     chapterCounts[cand.sceneGroupId] = cnt + 1
                 }
             }
-            // Layer 3 Fallback: if quota was too tight for scarce footage, fill remaining anyway
-            if (bodyPicks.size + extras.size < estNeeded) {
-                val stillNeed = estNeeded - (bodyPicks.size + extras.size)
+            // Layer 3 Fallback: if quota was too tight for long 3m-5m videos, fill remaining anyway
+            if (bodyPicks.size + extras.size < targetBodyCount) {
+                val stillNeed = targetBodyCount - (bodyPicks.size + extras.size)
                 val extraIds = extras.map { it.id }.toSet()
                 extras.addAll(remainingCands.filter { it.id !in extraIds }.take(stillNeed))
             }

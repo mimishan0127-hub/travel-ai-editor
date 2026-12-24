@@ -108,6 +108,7 @@ fun ClipTrimBottomSheet(
     onUpdateClip: (TimelineClip) -> Unit,
     onSwapAlternate: () -> Unit = {},
     onPickSpecificAlternate: (SelectClip) -> Unit = {},
+    onSplitClip: (() -> Unit)? = null,
     onSyncColorToScene: () -> Unit = {},
     onMovePrev: () -> Unit,
     onMoveNext: () -> Unit,
@@ -584,13 +585,28 @@ fun ClipTrimBottomSheet(
                                     }
                                 }
                                 Column(Modifier.padding(6.dp)) {
+                                    val diffHint = when {
+                                        alt.shotScale != clip.shotScale -> "景別：${alt.shotScale.label}"
+                                        alt.motionScore < clip.motionScore - 0.12f -> "運鏡更沉穩"
+                                        alt.highlightScore > 0.78f -> "高分神畫面"
+                                        else -> "${alt.subjectType.icon}${alt.subjectType.label}"
+                                    }
                                     Text("${"%.1f".format(alt.inSec)}s–${"%.1f".format(alt.outSec)}s", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                                    Text("${alt.subjectType.icon}${alt.subjectType.label}", fontSize = 9.sp, color = TealAccent, maxLines = 1)
+                                    Text(diffHint, fontSize = 9.sp, color = TealAccent, maxLines = 1)
                                 }
                             }
                         }
                     }
                 }
+            }
+            if (onSplitClip != null && clip.rawDurationSec >= 1.6f) {
+                StudioPill(
+                    label = "✂️ 從黃金點一分為二（分割成 2 顆獨立鏡頭）",
+                    selected = false,
+                    onClick = onSplitClip,
+                    accentColor = AmberAccent,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             if (clip.keepOriginalAudio) {
@@ -1275,12 +1291,19 @@ fun FullSequencePreviewDialog(
             setMediaItems(items)
             val firstClip = doc.clips.firstOrNull()
             setPlaybackSpeed(firstClip?.speed ?: 1.0f)
-            volume = if (doc.muteAllOriginalAudio || firstClip?.keepOriginalAudio == false) 0f else (firstClip?.originalAudioGain ?: 0.5f)
+            fun previewVolFor(c: TimelineClip?): Float {
+                if (c == null || doc.muteAllOriginalAudio || !c.keepOriginalAudio) return 0f
+                val hasM = doc.musicPlan.segments.isNotEmpty() || doc.musicPlan.musicItem != null
+                val duck = if (hasM && doc.musicPlan.duckingEnabled && !c.hasSpeech) 0.55f else 1f
+                val wind = if (doc.windNoiseFilterEnabled && c.audioSceneTag == "wind_noise") 0.28f else 1f
+                val voice = if (c.hasSpeech) 1.30f else 1f
+                return (c.originalAudioGain * c.lufsNormGain.coerceIn(0.6f, 1.4f) * duck * wind * voice).coerceIn(0f, 1f)
+            }
+            volume = previewVolFor(firstClip)
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    // Keep music locked to video: pause music during brief 4K seek buffering so they never drift!
                     if (playbackState == Player.STATE_BUFFERING) {
                         musicPlayer?.playWhenReady = false
                     } else if (playbackState == Player.STATE_READY && isPlaying) {
@@ -1301,7 +1324,7 @@ fun FullSequencePreviewDialog(
                     val c = doc.clips.getOrNull(idx)
                     val spd = c?.speed ?: 1.0f
                     setPlaybackSpeed(spd)
-                    volume = if (doc.muteAllOriginalAudio || c?.keepOriginalAudio == false) 0f else (c?.originalAudioGain ?: 0.5f)
+                    volume = previewVolFor(c)
                 }
             })
             prepare()
@@ -1526,6 +1549,57 @@ fun FullSequencePreviewDialog(
                 }
             }
 
+            // Full-Film Interactive Scrubber Seekbar (jump anywhere in 1m..20m films!)
+            val totalDurPreview = doc.totalPlaySec.coerceAtLeast(1f)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    val curM = globalPlaySec.toInt() / 60
+                    val curS = globalPlaySec.toInt() % 60
+                    val totM = totalDurPreview.toInt() / 60
+                    val totS = totalDurPreview.toInt() % 60
+                    Text("%d:%02d".format(curM, curS), fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.Bold)
+                    Text("%d:%02d".format(totM, totS), fontSize = 11.sp, color = MutedText)
+                }
+                Slider(
+                    value = globalPlaySec.coerceIn(0f, totalDurPreview),
+                    onValueChange = { targetT ->
+                        globalPlaySec = targetT
+                        var targetClipIdx = doc.clips.lastIndex.coerceAtLeast(0)
+                        var localSec = 0f
+                        for (i in doc.clips.indices) {
+                            val st = clipStartOffsets.getOrElse(i) { 0f }
+                            val en = st + doc.clips[i].playDurationSec
+                            if (targetT <= en || i == doc.clips.lastIndex) {
+                                targetClipIdx = i
+                                localSec = (targetT - st).coerceAtLeast(0f) * doc.clips[i].speed.coerceAtLeast(0.5f)
+                                break
+                            }
+                        }
+                        currentIdx = targetClipIdx
+                        videoPlayer.seekTo(targetClipIdx, (localSec * 1000f).toLong())
+                        if (doc.musicPlan.segments.isNotEmpty()) {
+                            var rem = targetT
+                            var sIdx = 0
+                            for (k in doc.musicPlan.segments.indices) {
+                                val sp = doc.musicPlan.segments[k].playDurationSec
+                                if (rem <= sp || k == doc.musicPlan.segments.lastIndex) {
+                                    sIdx = k
+                                    break
+                                }
+                                rem -= sp
+                            }
+                            musicPlayer?.seekTo(sIdx, (rem.coerceAtLeast(0f) * 1000f).toLong())
+                        } else if (doc.musicPlan.musicItem != null) {
+                            val mDur = doc.musicPlan.musicItem.durationSec.coerceAtLeast(1f)
+                            val mPos = (doc.musicPlan.startOffsetSec + targetT) % mDur
+                            musicPlayer?.seekTo((mPos * 1000f).toLong())
+                        }
+                    },
+                    valueRange = 0f..totalDurPreview,
+                    colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1567,6 +1641,7 @@ fun FullSequencePreviewDialog(
 @Composable
 fun QuickOverlayEditBottomSheet(
     overlay: com.travelaieditor.nativeapp.model.TextOverlayLayer,
+    maxFilmSec: Float = 600f,
     onUpdate: (com.travelaieditor.nativeapp.model.TextOverlayLayer) -> Unit,
     onDelete: () -> Unit,
     onOpenLargeCanvas: () -> Unit,
@@ -1690,13 +1765,14 @@ fun QuickOverlayEditBottomSheet(
 
             // Duration & Entrance/Exit Transition Controls
             val durStr = if (overlay.durationSec <= 0.05f) "全片常駐" else "持續 ${"%.1f".format(overlay.durationSec)}s"
+            val safeMaxSec = max(15f, maxFilmSec)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("出現秒數：${"%.1f".format(overlay.startSec)}s", fontSize = 11.sp, color = MutedText)
                     Slider(
-                        value = overlay.startSec.coerceIn(0f, 120f),
+                        value = overlay.startSec.coerceIn(0f, safeMaxSec),
                         onValueChange = { v -> onUpdate(overlay.copy(startSec = (v * 2f).roundToInt() / 2f)) },
-                        valueRange = 0f..120f,
+                        valueRange = 0f..safeMaxSec,
                         colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
                     )
                 }

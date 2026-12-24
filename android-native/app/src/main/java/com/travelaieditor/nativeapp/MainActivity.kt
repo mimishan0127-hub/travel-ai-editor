@@ -140,6 +140,11 @@ private val StudioDarkColors = darkColorScheme(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 5201)
+            }
+        }
         setContent {
             MaterialTheme(colorScheme = StudioDarkColors) {
                 Surface(modifier = Modifier.fillMaxSize(), color = BgDeep) {
@@ -295,6 +300,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     onPickVideos = {
                         videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     },
+                    onImportRecentTrip = vm::importRecentTripFromGallery,
                     onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
                     onRemoveVideo = vm::removeVideo,
                     onRemoveMusic = vm::removeMusic,
@@ -372,6 +378,7 @@ private fun MediaHubScreen(
     subTab: Int,
     onChangeSubTab: (Int) -> Unit,
     onPickVideos: () -> Unit,
+    onImportRecentTrip: () -> Unit,
     onPickMusic: () -> Unit,
     onRemoveVideo: (String) -> Unit,
     onRemoveMusic: (String) -> Unit,
@@ -399,6 +406,7 @@ private fun MediaHubScreen(
             ImportSubScreen(
                 state = state,
                 onPickVideos = onPickVideos,
+                onImportRecentTrip = onImportRecentTrip,
                 onPickMusic = onPickMusic,
                 onRemoveVideo = onRemoveVideo,
                 onRemoveMusic = onRemoveMusic,
@@ -426,6 +434,7 @@ private fun MediaHubScreen(
 private fun ImportSubScreen(
     state: StudioUiState,
     onPickVideos: () -> Unit,
+    onImportRecentTrip: () -> Unit,
     onPickMusic: () -> Unit,
     onRemoveVideo: (String) -> Unit,
     onRemoveMusic: (String) -> Unit,
@@ -527,6 +536,13 @@ private fun ImportSubScreen(
                 StudioGradientButton(text = "＋ 選取相簿影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
                 StudioGradientButton(text = "🎵 選取配樂音檔", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
             }
+            StudioPill(
+                label = "⚡ 一鍵智慧匯入近期旅程影片（自動抓最近72小時連拍）",
+                selected = false,
+                onClick = onImportRecentTrip,
+                accentColor = AmberAccent,
+                modifier = Modifier.fillMaxWidth()
+            )
             if (state.analyzingMsg.isNotBlank()) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)), color = TealAccent, trackColor = BgElev)
                 Text(state.analyzingMsg, fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
@@ -1210,6 +1226,10 @@ private fun DirectorTimelineScreen(
                 vm.swapClipWithSpecificSelect(editingIdx, chosen)
                 trimModalClipIdx = null
             },
+            onSplitClip = {
+                vm.splitClipInTwo(editingIdx)
+                trimModalClipIdx = null
+            },
             onSyncColorToScene = { vm.applyColorToSameScene(editingIdx) },
             onMovePrev = {
                 if (editingIdx > 0) {
@@ -1265,6 +1285,7 @@ private fun DirectorTimelineScreen(
             currentId = currentTransId,
             currentDurSec = currentTransDur,
             onPick = { pickedId, pickedDur ->
+                vm.recordTransitionChoice(pickedId)
                 vm.updateTimeline { cur ->
                     when (target) {
                         "intro" -> cur.copy(introTransition = pickedId, introTransitionDurSec = pickedDur)
@@ -1280,6 +1301,7 @@ private fun DirectorTimelineScreen(
                 transPickerTarget = null
             },
             onApplyToAllSceneChanges = { pickedId, pickedDur ->
+                vm.recordTransitionChoice(pickedId)
                 vm.applyTransitionToAllSceneChanges(pickedId, pickedDur)
                 transPickerTarget = null
             },
@@ -1306,6 +1328,7 @@ private fun DirectorTimelineScreen(
     if (editingOv != null) {
         QuickOverlayEditBottomSheet(
             overlay = editingOv,
+            maxFilmSec = doc.totalPlaySec.coerceAtLeast(15f),
             onUpdate = { updated ->
                 vm.updateTimeline { cur ->
                     cur.copy(overlays = cur.overlays.map { if (it.id == updated.id) updated else it })

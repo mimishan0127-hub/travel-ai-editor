@@ -8,7 +8,6 @@ import com.travelaieditor.nativeapp.model.AspectRatioMode
 import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ColorTag
 import com.travelaieditor.nativeapp.model.ContentTheme
-import com.travelaieditor.nativeapp.model.CoreEmotion
 import com.travelaieditor.nativeapp.model.HookStyle
 import com.travelaieditor.nativeapp.model.LightingMood
 import com.travelaieditor.nativeapp.model.MusicItem
@@ -67,6 +66,34 @@ object DraftStore {
         val dir = File(context.cacheDir, "thumbs")
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    /**
+     * Automatically prunes disk thumbnail cache (>14 days old or >120 MB total) so phone storage stays lean!
+     */
+    fun pruneThumbCache(context: Context) {
+        try {
+            val files = thumbsDir(context).listFiles() ?: return
+            val cutoff = System.currentTimeMillis() - 14L * 24L * 3600L * 1000L
+            var remainingBytes = 0L
+            val kept = mutableListOf<File>()
+            for (f in files) {
+                if (f.lastModified() < cutoff) {
+                    f.delete()
+                } else {
+                    remainingBytes += f.length()
+                    kept.add(f)
+                }
+            }
+            val maxBytes = 120L * 1024L * 1024L
+            if (remainingBytes > maxBytes) {
+                kept.sortedBy { it.lastModified() }.forEach { f ->
+                    if (remainingBytes <= maxBytes * 0.75) return
+                    val len = f.length()
+                    if (f.delete()) remainingBytes -= len
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun thumbCacheFile(context: Context, uriStr: String, secInt: Int): File {
@@ -230,6 +257,8 @@ object DraftStore {
                     put("sourceDurationSec", s.sourceDurationSec.toDouble())
                     put("inSec", s.inSec.toDouble())
                     put("outSec", s.outSec.toDouble())
+                    put("stableInSec", s.stableInSec.toDouble())
+                    put("stableOutSec", s.stableOutSec.toDouble())
                     put("capturedAtMs", s.capturedAtMs)
                     if (s.gpsLat != null) put("gpsLat", s.gpsLat)
                     if (s.gpsLng != null) put("gpsLng", s.gpsLng)
@@ -277,10 +306,8 @@ object DraftStore {
             val tl = JSONObject().apply {
                 put("projectName", timeline.projectName)
                 put("theme", timeline.theme.name)
-                put("emotion", timeline.emotion.name)
                 put("aspectRatio", timeline.aspectRatio.name)
                 put("targetDurationSec", timeline.targetDurationSec)
-                put("dayFilter", timeline.dayFilter)
                 put("beatCutMode", timeline.beatCutMode.name)
                 put("peopleFocusBias", timeline.peopleFocusBias.toDouble())
                 put("highlightOrderBias", timeline.highlightOrderBias.toDouble())
@@ -375,6 +402,8 @@ object DraftStore {
                         put("sourceDurationSec", c.sourceDurationSec.toDouble())
                         put("inSec", c.inSec.toDouble())
                         put("outSec", c.outSec.toDouble())
+                        put("stableInSec", c.stableInSec.toDouble())
+                        put("stableOutSec", c.stableOutSec.toDouble())
                         put("capturedAtMs", c.capturedAtMs)
                         put("speed", c.speed.toDouble())
                         put("speedRamp", c.speedRamp)
@@ -568,15 +597,18 @@ object DraftStore {
                 val uriStr = o.getString("uri")
                 val inS = o.optDouble("inSec", 0.0).toFloat()
                 val outS = o.optDouble("outSec", 3.0).toFloat()
+                val srcDur = o.optDouble("sourceDurationSec", 5.0).toFloat()
                 selects.add(
                     SelectClip(
                         id = o.getString("id"),
                         videoId = o.getString("videoId"),
                         uri = Uri.parse(uriStr),
                         displayName = o.optString("displayName", "clip.mp4"),
-                        sourceDurationSec = o.optDouble("sourceDurationSec", 5.0).toFloat(),
+                        sourceDurationSec = srcDur,
                         inSec = inS,
                         outSec = outS,
+                        stableInSec = o.optDouble("stableInSec", inS.toDouble()).toFloat(),
+                        stableOutSec = o.optDouble("stableOutSec", outS.toDouble()).toFloat(),
                         capturedAtMs = o.optLong("capturedAtMs", 0L),
                         gpsLat = if (o.has("gpsLat")) o.optDouble("gpsLat") else null,
                         gpsLng = if (o.has("gpsLng")) o.optDouble("gpsLng") else null,
@@ -684,6 +716,7 @@ object DraftStore {
                 val uriStr = o.getString("uri")
                 val inS = o.optDouble("inSec", 0.0).toFloat()
                 val outS = o.optDouble("outSec", 3.0).toFloat()
+                val cSrcDur = o.optDouble("sourceDurationSec", 5.0).toFloat()
                 clips.add(
                     TimelineClip(
                         clipId = o.optString("clipId", java.util.UUID.randomUUID().toString()),
@@ -691,9 +724,11 @@ object DraftStore {
                         videoId = o.optString("videoId", ""),
                         uri = Uri.parse(uriStr),
                         displayName = o.optString("displayName", "clip.mp4"),
-                        sourceDurationSec = o.optDouble("sourceDurationSec", 5.0).toFloat(),
+                        sourceDurationSec = cSrcDur,
                         inSec = inS,
                         outSec = outS,
+                        stableInSec = o.optDouble("stableInSec", 0.0).toFloat(),
+                        stableOutSec = o.optDouble("stableOutSec", cSrcDur.toDouble()).toFloat(),
                         capturedAtMs = o.optLong("capturedAtMs", 0L),
                         speed = o.optDouble("speed", 1.0).toFloat(),
                         speedRamp = o.optString("speedRamp", "none"),
@@ -738,10 +773,8 @@ object DraftStore {
             val timeline = TimelineDoc(
                 projectName = tlObj.optString("projectName", "我的旅遊影片"),
                 theme = runCatching { ContentTheme.valueOf(tlObj.optString("theme", "TRAVEL_VLOG")) }.getOrDefault(ContentTheme.TRAVEL_VLOG),
-                emotion = runCatching { CoreEmotion.valueOf(tlObj.optString("emotion", "WARM_HEALING")) }.getOrDefault(CoreEmotion.WARM_HEALING),
                 aspectRatio = runCatching { AspectRatioMode.valueOf(tlObj.optString("aspectRatio", "PORTRAIT_9_16")) }.getOrDefault(AspectRatioMode.PORTRAIT_9_16),
                 targetDurationSec = tlObj.optInt("targetDurationSec", 45),
-                dayFilter = tlObj.optInt("dayFilter", 0),
                 beatCutMode = runCatching { BeatCutMode.valueOf(tlObj.optString("beatCutMode", "DRUM_HITS")) }.getOrDefault(BeatCutMode.DRUM_HITS),
                 peopleFocusBias = tlObj.optDouble("peopleFocusBias", 0.5).toFloat(),
                 highlightOrderBias = tlObj.optDouble("highlightOrderBias", 0.2).toFloat(),

@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.mlkit.vision.objects.ObjectDetection
@@ -39,7 +41,8 @@ data class VisionAnalysisResult(
     val detectedSignText: String = "",
     val hasActionPose: Boolean = false,
     val isDeadUselessSurface: Boolean = false,  // Empty floor/asphalt/ceiling/wall with zero clear subject!
-    val aestheticScore: Float = 0.68f
+    val aestheticScore: Float = 0.68f,
+    val roiBox: Rect? = null                    // Primary subject ROI box for bokeh-safe sharpness evaluation!
 )
 
 /**
@@ -53,10 +56,14 @@ data class VisionAnalysisResult(
  */
 object OnDeviceVisionAI {
 
+    // Protects shared ML Kit native pipelines during 3-4 core parallel video analysis!
+    private val mlMutex = kotlinx.coroutines.sync.Mutex()
+
     private val faceDetector by lazy {
         FaceDetection.getClient(
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .setMinFaceSize(0.06f)
                 .build()
@@ -142,33 +149,81 @@ object OnDeviceVisionAI {
      * Extracts a compact 24-dim normalized appearance signature around a detected face
      * (face skin/hair + upper clothing collar) for cross-video Protagonist Clustering!
      */
-    private fun extractFaceSignature(bmp: Bitmap, box: Rect): List<Float> {
+    /**
+     * Extracts a 24-dim Cross-Day Protagonist Signature:
+     * - Dims 0..15: Clothing-invariant Facial Geometry (eye/nose/mouth landmark ratios + face aspect) & Inner-Face Skin/Hair Structure!
+     * - Dims 16..23: Same-day Upper-Torso Outfit Chroma (used only as same-day bonus)!
+     */
+    private fun extractFaceSignature(bmp: Bitmap, face: Face): List<Float> {
+        val box = face.boundingBox
         val w = bmp.width
         val h = bmp.height
-        val x0 = (box.left - box.width() / 3).coerceIn(0, w - 1)
-        val x1 = (box.right + box.width() / 3).coerceIn(x0 + 1, w)
-        val y0 = (box.top - box.height() / 3).coerceIn(0, h - 1)
-        val y1 = (box.bottom + box.height()).coerceIn(y0 + 1, h) // includes upper torso/jacket/scarf!
+        val fw = box.width().toFloat().coerceAtLeast(8f)
+        val fh = box.height().toFloat().coerceAtLeast(8f)
+        val out = FloatArray(24)
 
-        val bins = FloatArray(24) // 8 R + 8 G + 8 B
-        val stepX = max(1, (x1 - x0) / 16)
-        val stepY = max(1, (y1 - y0) / 16)
-        var cnt = 0
-        var y = y0
-        while (y < y1) {
-            var x = x0
-            while (x < x1) {
-                val c = bmp.getPixel(x, y)
-                bins[(Color.red(c) * 8 / 256).coerceIn(0, 7)] += 1f
-                bins[8 + (Color.green(c) * 8 / 256).coerceIn(0, 7)] += 1f
-                bins[16 + (Color.blue(c) * 8 / 256).coerceIn(0, 7)] += 1f
-                cnt++
-                x += stepX
+        // 0..3: Facial landmark geometry ratios (completely immune to changing clothes across travel days!)
+        val lEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
+        val rEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+        val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
+        val mouth = face.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position
+        out[0] = (fw / fh).coerceIn(0.5f, 1.4f) / 1.4f
+        out[1] = if (lEye != null && rEye != null) (kotlin.math.hypot(rEye.x - lEye.x, rEye.y - lEye.y) / fw).coerceIn(0.15f, 0.75f) else 0.42f
+        out[2] = if (lEye != null && rEye != null && mouth != null) {
+            val eyeY = (lEye.y + rEye.y) * 0.5f
+            ((mouth.y - eyeY) / fh).coerceIn(0.20f, 0.80f)
+        } else 0.48f
+        out[3] = if (nose != null) ((nose.y - box.top) / fh).coerceIn(0.20f, 0.85f) else 0.55f
+
+        // 4..15: Inner-face + hair-crown 12-bin normalized skin/hair chroma & contrast (excludes jacket!)
+        val fx0 = (box.left + (box.width() * 0.12f).toInt()).coerceIn(0, w - 1)
+        val fx1 = (box.right - (box.width() * 0.12f).toInt()).coerceIn(fx0 + 1, w)
+        val fy0 = (box.top - (box.height() * 0.18f).toInt()).coerceIn(0, h - 1)
+        val fy1 = box.bottom.coerceIn(fy0 + 1, h)
+        val fBins = FloatArray(12)
+        val fsx = max(1, (fx1 - fx0) / 12)
+        val fsy = max(1, (fy1 - fy0) / 12)
+        var fCnt = 0
+        var fy = fy0
+        while (fy < fy1) {
+            var fx = fx0
+            while (fx < fx1) {
+                val c = bmp.getPixel(fx, fy)
+                fBins[(Color.red(c) * 4 / 256).coerceIn(0, 3)] += 1f
+                fBins[4 + (Color.green(c) * 4 / 256).coerceIn(0, 3)] += 1f
+                fBins[8 + (Color.blue(c) * 4 / 256).coerceIn(0, 3)] += 1f
+                fCnt++
+                fx += fsx
             }
-            y += stepY
+            fy += fsy
         }
-        val norm = max(1, cnt).toFloat()
-        return bins.map { it / norm }
+        val fNorm = (max(1, fCnt) * 3f)
+        for (i in 0 until 12) out[4 + i] = fBins[i] / fNorm
+
+        // 16..23: Upper-torso outfit 8-bin hue/luma summary (same-day tie-breaker)
+        val tx0 = (box.left - box.width() / 4).coerceIn(0, w - 1)
+        val tx1 = (box.right + box.width() / 4).coerceIn(tx0 + 1, w)
+        val ty0 = box.bottom.coerceIn(0, h - 1)
+        val ty1 = (box.bottom + box.height()).coerceIn(ty0 + 1, h)
+        val tBins = FloatArray(8)
+        val tsx = max(1, (tx1 - tx0) / 10)
+        val tsy = max(1, (ty1 - ty0) / 10)
+        var tCnt = 0
+        var ty = ty0
+        while (ty < ty1) {
+            var tx = tx0
+            while (tx < tx1) {
+                val c = bmp.getPixel(tx, ty)
+                tBins[(Color.red(c) * 4 / 256).coerceIn(0, 3)] += 1f
+                tBins[4 + (Color.blue(c) * 4 / 256).coerceIn(0, 3)] += 1f
+                tCnt++
+                tx += tsx
+            }
+            ty += tsy
+        }
+        val tNorm = (max(1, tCnt) * 2f)
+        for (i in 0 until 8) out[16 + i] = tBins[i] / tNorm
+        return out.toList()
     }
 
     /**
@@ -233,12 +288,20 @@ object OnDeviceVisionAI {
         return try {
             val w = bitmap.width.toFloat().coerceAtLeast(1f)
             val img = InputImage.fromBitmap(bitmap, 0)
-            val faces = runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList())
+            val (faces, objs) = mlMutex.let { mtx ->
+                mtx.lock()
+                try {
+                    val f = runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList())
+                    val o = if (f.isEmpty()) runCatching { objectDetector.process(img).await() }.getOrDefault(emptyList()) else emptyList()
+                    f to o
+                } finally {
+                    mtx.unlock()
+                }
+            }
             val bestFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
             if (bestFace != null) {
                 return (bestFace.boundingBox.exactCenterX() / w).coerceIn(0.10f, 0.90f)
             }
-            val objs = runCatching { objectDetector.process(img).await() }.getOrDefault(emptyList())
             val bestObj = objs.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
             bestObj?.let { (it.boundingBox.exactCenterX() / w).coerceIn(0.10f, 0.90f) } ?: 0.5f
         } catch (_: Exception) {
@@ -255,22 +318,38 @@ object OnDeviceVisionAI {
             val h = bitmap.height.toFloat().coerceAtLeast(1f)
             val frameArea = w * h
             val image = InputImage.fromBitmap(bitmap, 0)
+            val semanticSig = extractSemanticEmbedding(bitmap)
 
-            // 1. Face Detection + Dominant Face Area + 24-dim Appearance Signature
-            val faces = runCatching { faceDetector.process(image).await() }.getOrDefault(emptyList())
+            // Thread-safe ML Kit Neural Inference Block (prevents singleton pipeline contention across 3-4 CPU workers!)
+            mlMutex.lock()
+            val faces: List<Face>
+            val labels: List<com.google.mlkit.vision.label.ImageLabel>
+            val objects: List<com.google.mlkit.vision.objects.DetectedObject>
+            val ocrRaw: String
+            var pose: com.google.mlkit.vision.pose.Pose? = null
+            try {
+                faces = runCatching { faceDetector.process(image).await() }.getOrDefault(emptyList())
+                labels = runCatching { imageLabeler.process(image).await() }.getOrDefault(emptyList())
+                objects = runCatching { objectDetector.process(image).await() }.getOrDefault(emptyList())
+                val ocrCn = runCatching { chineseOcr.process(image).await().text }.getOrDefault("")
+                ocrRaw = if (ocrCn.isNotBlank()) ocrCn else {
+                    runCatching { japaneseOcr.process(image).await().text }.getOrDefault("")
+                }
+                val hasPersonSignal = faces.isNotEmpty() || labels.any { lbl -> PEOPLE_KEYWORDS.any { lbl.text.lowercase(Locale.US).contains(it) } }
+                if (hasPersonSignal) {
+                    pose = runCatching { poseDetector.process(image).await() }.getOrNull()
+                }
+            } finally {
+                mlMutex.unlock()
+            }
+
             val faceCount = faces.size
             val isSmiling = faces.any { (it.smilingProbability ?: 0f) >= 0.45f }
             val domFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
             val faceAreaRatio = domFace?.let { (it.boundingBox.width() * it.boundingBox.height()) / frameArea } ?: 0f
             val isForegroundFace = domFace != null && (faceAreaRatio >= 0.020f || (faceAreaRatio >= 0.012f && abs(domFace.headEulerAngleY) <= 32f))
-            val faceSig = domFace?.let { extractFaceSignature(bitmap, it.boundingBox) } ?: emptyList()
+            val faceSig = domFace?.let { extractFaceSignature(bitmap, it) } ?: emptyList()
 
-            // 2. 400-Class Image Labeling + 32-dim Semantic Embedding
-            val labels = runCatching { imageLabeler.process(image).await() }.getOrDefault(emptyList())
-            val semanticSig = extractSemanticEmbedding(bitmap)
-
-            // 3. Object Detection (Primary Subject Bounding Box)
-            val objects = runCatching { objectDetector.process(image).await() }.getOrDefault(emptyList())
             val primaryBox = when {
                 domFace != null -> domFace.boundingBox
                 objects.isNotEmpty() -> objects.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }?.boundingBox
@@ -279,12 +358,7 @@ object OnDeviceVisionAI {
             val focusX = primaryBox?.let { (it.exactCenterX() / w).coerceIn(0.08f, 0.92f) } ?: 0.5f
             val focusY = primaryBox?.let { (it.exactCenterY() / h).coerceIn(0.08f, 0.92f) } ?: 0.5f
 
-            // 4. Offline Chinese / Japanese / English Sign OCR
             var signText = ""
-            val ocrCn = runCatching { chineseOcr.process(image).await().text }.getOrDefault("")
-            val ocrRaw = if (ocrCn.isNotBlank()) ocrCn else {
-                runCatching { japaneseOcr.process(image).await().text }.getOrDefault("")
-            }
             if (ocrRaw.isNotBlank()) {
                 val cleaned = ocrRaw.lines()
                     .map { it.trim().replace(Regex("[^\\p{L}\\p{N}\\s]"), "") }
@@ -292,21 +366,17 @@ object OnDeviceVisionAI {
                 if (cleaned != null) signText = cleaned.take(8)
             }
 
-            // 5. Offline Human Pose Action Detection
             var hasActionPose = false
-            if (isForegroundFace || labels.any { lbl -> PEOPLE_KEYWORDS.any { lbl.text.lowercase(Locale.US).contains(it) } }) {
-                val pose = runCatching { poseDetector.process(image).await() }.getOrNull()
-                if (pose != null) {
-                    val lSh = pose.getPoseLandmark(PoseLandmark.LEFT_SHOULDER)
-                    val rSh = pose.getPoseLandmark(PoseLandmark.RIGHT_SHOULDER)
-                    val lWr = pose.getPoseLandmark(PoseLandmark.LEFT_WRIST)
-                    val rWr = pose.getPoseLandmark(PoseLandmark.RIGHT_WRIST)
-                    val raisedL = lSh != null && lWr != null && lWr.position.y < lSh.position.y
-                    val raisedR = rSh != null && rWr != null && rWr.position.y < rSh.position.y
-                    val wideArms = lSh != null && rSh != null && lWr != null && rWr != null &&
-                        abs(lWr.position.x - rWr.position.x) > abs(lSh.position.x - rSh.position.x) * 1.9f
-                    hasActionPose = raisedL || raisedR || wideArms
-                }
+            if (pose != null) {
+                val lSh = pose.getPoseLandmark(PoseLandmark.LEFT_SHOULDER)
+                val rSh = pose.getPoseLandmark(PoseLandmark.RIGHT_SHOULDER)
+                val lWr = pose.getPoseLandmark(PoseLandmark.LEFT_WRIST)
+                val rWr = pose.getPoseLandmark(PoseLandmark.RIGHT_WRIST)
+                val raisedL = lSh != null && lWr != null && lWr.position.y < lSh.position.y
+                val raisedR = rSh != null && rWr != null && rWr.position.y < rSh.position.y
+                val wideArms = lSh != null && rSh != null && lWr != null && rWr != null &&
+                    abs(lWr.position.x - rWr.position.x) > abs(lSh.position.x - rSh.position.x) * 1.9f
+                hasActionPose = raisedL || raisedR || wideArms
             }
 
             // 6. 10-Class Fine-Grained Travel Scene Scoring + Dead-Surface Useless-Shot Check
@@ -412,7 +482,8 @@ object OnDeviceVisionAI {
                 detectedSignText = signText,
                 hasActionPose = hasActionPose,
                 isDeadUselessSurface = isDeadUselessSurface,
-                aestheticScore = aestheticScore
+                aestheticScore = aestheticScore,
+                roiBox = primaryBox
             )
         } catch (_: Exception) {
             VisionAnalysisResult()

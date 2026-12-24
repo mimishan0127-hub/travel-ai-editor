@@ -32,16 +32,6 @@ enum class ContentTheme(
     FRIENDS_HANGOUT("friends_hangout", "👯 朋友出遊", "人物聚會(A) → 互動笑聲(A) → 環境美食呼吸(B) → 溫馨道別", 2.9f, "A", listOf("A", "A", "B", "A"), 0.14f)
 }
 
-enum class CoreEmotion(val id: String, val label: String, val defaultLutId: String, val fastBurst: Int = 3) {
-    WARM_HEALING("warm_healing", "巷弄探店・溫暖治癒", "japanese_airy", 3),
-    EPIC_WILDERNESS("epic_wilderness", "壯麗荒野・史詩震撼", "cinematic_teal_orange", 4),
-    FAST_EXPLORE("fast_explore", "高密度探索・動感旅遊", "tokyo_street", 4),
-    CINEMATIC_MEMORY("cinematic_memory", "電影感・緩慢餘韻", "fuji_classic_chrome", 2),
-    NOSTALGIC_FILM("nostalgic_film", "復古底片・懷舊散步", "kodak_portra_gold", 3),
-    JOYFUL_UPBEAT("joyful_upbeat", "輕快愉悅・陽光活力", "island_aqua", 4),
-    SERENE_ZEN("serene_zen", "靜謐禪意・古寺漫遊", "kyoto_cyan_film", 2)
-}
-
 data class LutPreset(
     val id: String,
     val shaderIdx: Int,
@@ -177,6 +167,8 @@ data class SelectClip(
     val sourceDurationSec: Float,
     val inSec: Float,
     val outSec: Float,
+    val stableInSec: Float = inSec,         // Shake-free safe leading boundary!
+    val stableOutSec: Float = outSec,       // Shake-free safe trailing boundary!
     val capturedAtMs: Long = 0L,
     val gpsLat: Double? = null,
     val gpsLng: Double? = null,
@@ -232,6 +224,8 @@ data class TimelineClip(
     val sourceDurationSec: Float,
     val inSec: Float,
     val outSec: Float,
+    val stableInSec: Float = 0f,
+    val stableOutSec: Float = sourceDurationSec,
     val capturedAtMs: Long = 0L,
     val speed: Float = 1.0f,
     val speedRamp: String = "none", // none | whip_in_out | hero_slowmo
@@ -304,11 +298,8 @@ data class MusicPlan(
 
 enum class HookStyle(val id: String, val label: String) {
     CHRONOLOGICAL("chronological", "自然順敘開場"),
-    ESTABLISHING_WIDE("establishing_wide", "大遠景先交代地點"),
-    VISUAL("visual", "倒敘神畫面開場"),
-    MONTAGE_TEASER("montage_teaser", "快閃精華預告"),
-    STORY("story", "懸念反差開場"),
-    ASMR("asmr", "純粹環境音沉浸")
+    VISUAL("visual", "倒敘王牌開場"),
+    MONTAGE_TEASER("montage_teaser", "快閃3鏡預告")
 }
 
 enum class PacingDensity(val id: String, val label: String, val multiplier: Float, val beatsPerCut: Int) {
@@ -345,10 +336,8 @@ enum class SubtitleMode(val id: String, val label: String) {
 data class TimelineDoc(
     val projectName: String = "我的旅遊影片",
     val theme: ContentTheme = ContentTheme.TRAVEL_VLOG,
-    val emotion: CoreEmotion = CoreEmotion.WARM_HEALING,
     val aspectRatio: AspectRatioMode = AspectRatioMode.PORTRAIT_9_16,
     val targetDurationSec: Int = 45,
-    val dayFilter: Int = 0, // 0 = 全部旅遊素材, 1..N = 只剪指定第 N 天
     val beatCutMode: BeatCutMode = BeatCutMode.DRUM_HITS,
     val peopleFocusBias: Float = 0.5f, // 0f = 風景建築優先, 1f = 人物情緒優先
     val highlightOrderBias: Float = 0.2f, // 0f = 嚴格時間順敘, 1f = 極致高光優先

@@ -66,6 +66,8 @@ data class StudioUiState(
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
     private val undoStack = ArrayDeque<TimelineDoc>()
     private val redoStack = ArrayDeque<TimelineDoc>()
+    private var saveJob: kotlinx.coroutines.Job? = null
+    private var lastUndoPushMs: Long = 0L
     private val _state = MutableStateFlow(
         StudioUiState(
             onlineBoostEnabled = AestheticMemory.isOnlineBoostEnabled(application),
@@ -77,6 +79,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            DraftStore.pruneThumbCache(ctx)
+        }
         val existing = DraftStore.listDrafts(ctx)
         _state.update { it.copy(drafts = existing) }
         if (existing.isNotEmpty()) {
@@ -84,10 +89,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun autoSaveDraft() {
-        val st = _state.value
+    private fun autoSaveDraft(immediate: Boolean = false) {
+        saveJob?.cancel()
         val ctx = getApplication<Application>()
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        saveJob = viewModelScope.launch(Dispatchers.IO) {
+            if (!immediate) kotlinx.coroutines.delay(380L)
+            val st = _state.value
             DraftStore.saveDraft(ctx, st.currentDraftId, st.videos, st.musicList, st.selects, st.timeline)
             val refreshed = DraftStore.listDrafts(ctx)
             _state.update { it.copy(drafts = refreshed) }
@@ -185,10 +192,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 } catch (_: Exception) {}
             }
-            // 3-Core Parallel Flagship Video Analysis (2.5x+ faster on OPPO Find X8 8-core CPU!)
-            val sem = Semaphore(3)
+            // Thermal-Aware Multi-Core Parallel Video Analysis (4 workers when cool, 2 when warm on OPPO Find X8!)
+            val workerCount = try {
+                val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                    (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+                ) 2 else 4
+            } catch (_: Exception) { 3 }
+            val sem = Semaphore(workerCount)
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "⚡ 3核平行分析中 (0 / ${uris.size})...") }
+            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核溫控平行分析中 (0 / ${uris.size})...") }
             val results = coroutineScope {
                 uris.map { uri ->
                     async(Dispatchers.Default) {
@@ -196,7 +209,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         try {
                             val res = MediaAnalyzer.analyzeVideo(ctx, uri)
                             val doneNow = completed.incrementAndGet()
-                            _state.update { it.copy(analyzingMsg = "⚡ 3核平行分析中 ($doneNow / ${uris.size})...") }
+                            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核溫控平行分析中 ($doneNow / ${uris.size})...") }
                             res
                         } catch (_: Exception) {
                             completed.incrementAndGet()
@@ -358,13 +371,120 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         autoSaveDraft()
     }
 
+    /**
+     * 1-Tap Smart Recent Trip Scanner: queries MediaStore for the most recent cluster of videos
+     * filmed within a 72-hour travel window (up to 40 clips) and imports them automatically!
+     */
+    fun importRecentTripFromGallery() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val found = mutableListOf<Pair<Uri, Long>>()
+            try {
+                val proj = arrayOf(
+                    android.provider.MediaStore.Video.Media._ID,
+                    android.provider.MediaStore.Video.Media.DATE_TAKEN,
+                    android.provider.MediaStore.Video.Media.DATE_MODIFIED,
+                    android.provider.MediaStore.Video.Media.DURATION
+                )
+                ctx.contentResolver.query(
+                    android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    proj,
+                    null,
+                    null,
+                    "${android.provider.MediaStore.Video.Media.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    while (c.moveToNext() && found.size < 80) {
+                        val id = c.getLong(0)
+                        val taken = if (!c.isNull(1)) c.getLong(1) else 0L
+                        val mod = if (!c.isNull(2)) c.getLong(2) * 1000L else 0L
+                        val durMs = if (!c.isNull(3)) c.getLong(3) else 0L
+                        if (durMs in 1200L..600_000L) {
+                            val ts = if (taken > 946684800000L) taken else mod
+                            val contentUri = android.content.ContentUris.withAppendedId(
+                                android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                id
+                            )
+                            found.add(contentUri to ts)
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            if (found.isEmpty()) {
+                notify("⚠️ 相簿查無近期旅遊影片（請確認已授予影片讀取權限或手動選取）")
+                return@launch
+            }
+            val anchorTs = found.first().second
+            val windowMs = 72L * 3600L * 1000L
+            val existingUris = _state.value.videos.map { it.uri.toString() }.toSet()
+            val tripUris = found
+                .filter { (u, ts) -> (anchorTs <= 0L || kotlin.math.abs(anchorTs - ts) <= windowMs) && u.toString() !in existingUris }
+                .take(36)
+                .map { it.first }
+            if (tripUris.isEmpty()) {
+                notify("✨ 最近一趟旅程的影片都已經在素材庫裡囉！")
+                return@launch
+            }
+            importVideos(tripUris)
+        }
+    }
+
+    /**
+     * AI Auto-Adapt Project Settings: inspects actual imported footage subjects & lighting
+     * to automatically configure the best ContentTheme, LUT, and People/Scenery balance!
+     */
+    fun autoAdaptProjectFromFootage() {
+        val usable = _state.value.selects.filter { !it.excluded }
+        if (usable.isEmpty()) {
+            notify("請先匯入旅遊影片，AI 才能依素材自動配參！")
+            return
+        }
+        val total = usable.size.toFloat()
+        val foodRatio = usable.count {
+            it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP ||
+                it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.SHOP_CAFE
+        } / total
+        val peopleRatio = usable.count {
+            it.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
+                it.personRole == com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING ||
+                it.hasPeople
+        } / total
+        val archNatureRatio = usable.count {
+            it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK ||
+                it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY ||
+                it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER
+        } / total
+
+        val bestTheme = when {
+            foodRatio >= 0.36f -> com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE
+            peopleRatio >= 0.62f -> com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT
+            archNatureRatio >= 0.58f && peopleRatio <= 0.25f -> com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE
+            else -> com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG
+        }
+        val bestPeopleBias = peopleRatio.coerceIn(0.15f, 0.85f)
+        updateTimeline { cur ->
+            val tempDoc = cur.copy(theme = bestTheme, peopleFocusBias = bestPeopleBias)
+            val (recLut, _) = LocalStoryEngine.recommendBestLut(tempDoc)
+            tempDoc.copy(lutId = recLut)
+        }
+        notify("🤖 AI 已依 ${usable.size} 段素材自動適配：${bestTheme.label} · 人物比 ${(bestPeopleBias * 100).toInt()}%")
+    }
+
+    fun recordTransitionChoice(transId: String) {
+        AestheticMemory.recordPreferredTransition(getApplication(), transId)
+    }
+
     fun updateTimeline(transform: (TimelineDoc) -> TimelineDoc) {
         val prev = _state.value.timeline
         val next = transform(prev)
         if (next != prev) {
-            undoStack.addLast(prev)
-            if (undoStack.size > 30) undoStack.removeFirst()
-            redoStack.clear()
+            val now = System.currentTimeMillis()
+            // Coalesce rapid 60fps slider drags (<400ms apart) into a SINGLE Undo step!
+            if (now - lastUndoPushMs > 400L || undoStack.isEmpty()) {
+                undoStack.addLast(prev)
+                if (undoStack.size > 30) undoStack.removeFirst()
+                redoStack.clear()
+            }
+            lastUndoPushMs = now
         }
         _state.update { st ->
             st.copy(
@@ -373,7 +493,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 canRedo = redoStack.isNotEmpty()
             )
         }
-        autoSaveDraft()
+        autoSaveDraft(immediate = false)
     }
 
     fun undoTimeline() {
@@ -460,6 +580,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     context = ctx,
                     current = baseDoc,
                     selects = st.selects,
+                    musicList = st.musicList,
                     onStage = { upd ->
                         _state.update { cur ->
                             cur.copy(
@@ -510,30 +631,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             notify("目前這個景點沒有其他備用鏡頭")
             return
         }
-        val alt = alts.first()
-        val swapped = curClip.copy(
-            selectId = alt.id,
-            videoId = alt.videoId,
-            uri = alt.uri,
-            displayName = alt.displayName,
-            sourceDurationSec = alt.sourceDurationSec,
-            inSec = alt.inSec,
-            outSec = alt.outSec,
-            colorTag = alt.colorTag,
-            rollType = alt.rollType,
-            sceneGroupId = alt.sceneGroupId,
-            motionScore = alt.motionScore,
-            thumbnail = alt.thumbnail,
-            locked = true
-        )
-        updateTimeline { doc ->
-            doc.copy(clips = doc.clips.mapIndexed { i, c -> if (i == clipIdx) swapped else c })
-        }
-        val ctx = getApplication<Application>()
-        AestheticMemory.recordManualClipSwap(ctx, alt.colorTag)
-        AestheticMemory.recordSubjectPreference(ctx, alt.subjectType, +0.05f)
-        _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
-        notify("🔄 已切換同景點備用鏡（大腦已學習你的偏好）")
+        swapClipWithSpecificSelect(clipIdx, alts.first())
     }
 
     fun swapClipWithSpecificSelect(clipIdx: Int, chosen: SelectClip) {
@@ -549,6 +647,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             sourceDurationSec = chosen.sourceDurationSec,
             inSec = chosen.inSec,
             outSec = chosen.outSec,
+            stableInSec = chosen.stableInSec,
+            stableOutSec = chosen.stableOutSec,
             capturedAtMs = chosen.capturedAtMs,
             colorTag = chosen.colorTag,
             rollType = chosen.rollType,
@@ -577,9 +677,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val ctx = getApplication<Application>()
         AestheticMemory.recordManualClipSwap(ctx, chosen.colorTag)
-        AestheticMemory.recordSubjectPreference(ctx, chosen.subjectType, +0.06f)
+        AestheticMemory.recordContrastiveSwap(ctx, _state.value.timeline.theme, chosen.subjectType, curClip.subjectType)
         _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
-        notify("🔄 已精準替換為所選同景點備用鏡！")
+        notify("🔄 已精準替換為所選同景點備用鏡（對比學習已記錄）！")
     }
 
     fun duplicateDraft(draftId: String) {
@@ -697,7 +797,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val ctx = getApplication<Application>()
         val isDefect = newSubject == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
-        AestheticMemory.recordSubjectPreference(ctx, newSubject, if (isDefect) -0.06f else +0.06f)
+        AestheticMemory.recordSubjectPreference(ctx, newSubject, if (isDefect) -0.06f else +0.06f, _state.value.timeline.theme)
         _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
         autoSaveDraft()
         notify("🏷️ 已更新主體分類：${newSubject.icon}${newSubject.label}（大腦已學習）")
@@ -1035,7 +1135,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     if (idx == 0) {
                         primaryUri = uri
                         primaryName = fileName
-                        AestheticMemory.recordExportStyle(ctx, st.timeline.lutId, st.timeline.emotion.id)
+                        AestheticMemory.recordExportStyle(ctx, st.timeline.lutId, st.timeline.theme.id)
                     }
                     if (idx + 1 < jobs.size) {
                         runJob(idx + 1)
@@ -1067,45 +1167,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * CapCut-style Split at Playhead: slices the clip under playheadSec into two independent clips!
+     * Splits the selected clip cleanly into two independent clips (around Golden Peak or midpoint) so users can insert transitions or reorder!
      */
-    fun splitClipAtPlayhead(playheadSec: Float) {
+    fun splitClipInTwo(clipIdx: Int) {
         val clips = _state.value.timeline.clips
-        if (clips.isEmpty()) return
-        var cursor = 0f
-        var targetIdx = -1
-        var localPlayOffset = 0f
-        for (i in clips.indices) {
-            val dur = clips[i].playDurationSec
-            if (playheadSec >= cursor && playheadSec <= cursor + dur) {
-                targetIdx = i
-                localPlayOffset = playheadSec - cursor
-                break
-            }
-            cursor += dur
-        }
-        if (targetIdx < 0) return
-        val clip = clips[targetIdx]
-        val minPart = 0.55f
-        if (localPlayOffset < minPart || (clip.playDurationSec - localPlayOffset) < minPart) {
-            notify("✂️ 請將白線移至鏡頭中段再分割（每段需至少 0.6s）")
+        val clip = clips.getOrNull(clipIdx) ?: return
+        if (clip.rawDurationSec < 1.6f) {
+            notify("✂️ 此鏡頭長度不足 1.6 秒，無法再一分為二")
             return
         }
-        val splitSourceSec = clip.inSec + localPlayOffset * clip.speed.coerceAtLeast(0.5f)
-        val roundedSplit = ((splitSourceSec * 10f).toInt()) / 10f
-        val leftClip = clip.copy(outSec = roundedSplit)
+        val midRaw = if (clip.peakSec in (clip.inSec + 0.7f)..(clip.outSec - 0.7f)) {
+            clip.peakSec
+        } else {
+            (clip.inSec + clip.outSec) * 0.5f
+        }
+        val splitPt = ((midRaw * 10f).toInt()) / 10f
+        val leftClip = clip.copy(outSec = splitPt, locked = true)
         val rightClip = clip.copy(
             clipId = java.util.UUID.randomUUID().toString(),
-            inSec = roundedSplit,
-            transitionIn = "hard_cut"
+            inSec = splitPt,
+            transitionIn = "hard_cut",
+            locked = true
         )
         updateTimeline { cur ->
             val mut = cur.clips.toMutableList()
-            mut[targetIdx] = leftClip
-            mut.add(targetIdx + 1, rightClip)
+            mut[clipIdx] = leftClip
+            mut.add(clipIdx + 1, rightClip)
             cur.copy(clips = mut)
         }
-        selectClip(targetIdx + 1)
-        notify("✂️ 已於 ${"%.1f".format(playheadSec)}s 分割為 2 段（可按 ↶ 復原）")
+        selectClip(clipIdx + 1)
+        notify("✂️ 已於 ${"%.1f".format(splitPt)}s 分割為前後 2 顆獨立鏡頭（可按 ↩ 復原）")
     }
 }

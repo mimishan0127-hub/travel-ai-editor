@@ -69,18 +69,51 @@ class ExportForegroundService : Service() {
         private const val EXTRA_TEXT = "text"
         private const val EXTRA_PROGRESS = "progress"
 
-        fun updateProgress(context: Context, progressPct: Int, detail: String) {
+        private fun createNotification(context: Context, title: String, text: String, progress: Int): Notification {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(CHANNEL_ID, "影片硬體匯出進度", NotificationManager.IMPORTANCE_LOW)
+                nm.createNotificationChannel(ch)
+            }
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+            return builder
+                .setContentTitle(title)
+                .setContentText(text)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setProgress(100, progress.coerceIn(0, 100), progress <= 0)
+                .build()
+        }
+
+        fun start(context: Context, detail: String) {
             try {
                 val intent = Intent(context, ExportForegroundService::class.java).apply {
-                    putExtra(EXTRA_TITLE, "🎬 旅剪大腦硬體匯出中 ($progressPct%)")
+                    putExtra(EXTRA_TITLE, "🎬 旅剪大腦硬體匯出中 (2%)")
                     putExtra(EXTRA_TEXT, detail)
-                    putExtra(EXTRA_PROGRESS, progressPct)
+                    putExtra(EXTRA_PROGRESS, 2)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
+            } catch (_: Exception) {}
+        }
+
+        /**
+         * Updates progress via NotificationManager.notify() directly — safe even when app is backgrounded on Android 12–15!
+         */
+        fun notifyProgress(context: Context, progressPct: Int, detail: String) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val notif = createNotification(context, "🎬 旅剪大腦硬體匯出中 ($progressPct%)", detail, progressPct)
+                nm.notify(NOTIF_ID, notif)
             } catch (_: Exception) {}
         }
 

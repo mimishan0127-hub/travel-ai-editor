@@ -42,13 +42,13 @@ object AestheticMemory {
             .apply()
     }
 
-    fun recordExportStyle(context: Context, lutId: String, emotionId: String) {
+    fun recordExportStyle(context: Context, lutId: String, themeId: String) {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val count = sp.getInt("export_count", 0) + 1
         val xp = sp.getInt("director_xp", 0) + 35
         sp.edit()
             .putString("last_lut", lutId)
-            .putString("last_emotion", emotionId)
+            .putString("last_theme", themeId)
             .putInt("export_count", count)
             .putInt("director_xp", xp)
             .apply()
@@ -59,20 +59,67 @@ object AestheticMemory {
         return sp.getFloat("tag_${tag.id}", 0f)
     }
 
-    fun recordSubjectPreference(context: Context, subject: com.travelaieditor.nativeapp.model.SubjectType, delta: Float) {
+    fun recordSubjectPreference(
+        context: Context,
+        subject: com.travelaieditor.nativeapp.model.SubjectType,
+        delta: Float,
+        theme: com.travelaieditor.nativeapp.model.ContentTheme? = null
+    ) {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val key = "subj_${subject.id}"
         val cur = sp.getFloat(key, 0f)
-        sp.edit()
+        val ed = sp.edit()
             .putFloat(key, (cur + delta).coerceIn(-0.22f, 0.25f))
             .putInt("learn_human_edits", sp.getInt("learn_human_edits", 0) + 1)
             .putInt("director_xp", sp.getInt("director_xp", 0) + 4)
-            .apply()
+        if (theme != null) {
+            val tKey = "subj_${theme.id}_${subject.id}"
+            val tCur = sp.getFloat(tKey, 0f)
+            ed.putFloat(tKey, (tCur + delta).coerceIn(-0.25f, 0.28f))
+        }
+        ed.apply()
     }
 
-    fun getSubjectBoost(context: Context, subject: com.travelaieditor.nativeapp.model.SubjectType): Float {
+    /**
+     * Contrastive Swap Learning: simultaneously boosts what the user chose and down-weights what they replaced,
+     * scoped to both global taste and the active ContentTheme!
+     */
+    fun recordContrastiveSwap(
+        context: Context,
+        theme: com.travelaieditor.nativeapp.model.ContentTheme,
+        chosenSubject: com.travelaieditor.nativeapp.model.SubjectType,
+        rejectedSubject: com.travelaieditor.nativeapp.model.SubjectType
+    ) {
+        recordSubjectPreference(context, chosenSubject, +0.05f, theme)
+        if (rejectedSubject != chosenSubject) {
+            recordSubjectPreference(context, rejectedSubject, -0.035f, theme)
+        }
+    }
+
+    fun getSubjectBoost(
+        context: Context,
+        subject: com.travelaieditor.nativeapp.model.SubjectType,
+        theme: com.travelaieditor.nativeapp.model.ContentTheme? = null
+    ): Float {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return sp.getFloat("subj_${subject.id}", 0f)
+        val globalB = sp.getFloat("subj_${subject.id}", 0f)
+        if (theme == null) return globalB
+        val themeB = sp.getFloat("subj_${theme.id}_${subject.id}", globalB)
+        return (globalB * 0.5f + themeB * 0.5f).coerceIn(-0.25f, 0.28f)
+    }
+
+    fun recordPreferredTransition(context: Context, transId: String) {
+        if (transId == "hard_cut" || transId.isBlank()) return
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val cur = (sp.getString("fav_transitions", "") ?: "").split(",").filter { it.isNotBlank() }.toMutableList()
+        cur.remove(transId)
+        cur.add(0, transId)
+        sp.edit().putString("fav_transitions", cur.take(4).joinToString(",")).apply()
+    }
+
+    fun getPreferredTransitions(context: Context): List<String> {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return (sp.getString("fav_transitions", "") ?: "").split(",").filter { it.isNotBlank() }
     }
 
     fun getSelfLearnedWeights(context: Context): SelfLearnedWeights {
@@ -231,6 +278,7 @@ object AestheticMemory {
                 subjs.put(s.id, sp.getFloat("subj_${s.id}", 0f).toDouble())
             }
             put("subject_weights", subjs)
+            put("fav_transitions", sp.getString("fav_transitions", "") ?: "")
         }
         return obj.toString()
     }
@@ -265,6 +313,9 @@ object AestheticMemory {
                 com.travelaieditor.nativeapp.model.SubjectType.entries.forEach { s ->
                     sp.putFloat("subj_${s.id}", subjs.optDouble(s.id, 0.0).toFloat().coerceIn(-0.22f, 0.25f))
                 }
+            }
+            if (obj.has("fav_transitions")) {
+                sp.putString("fav_transitions", obj.optString("fav_transitions", ""))
             }
             sp.apply()
             true

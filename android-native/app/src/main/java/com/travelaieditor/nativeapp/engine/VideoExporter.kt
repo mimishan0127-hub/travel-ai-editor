@@ -160,6 +160,15 @@ object VideoExporter {
             }
         }
         val totalFilmSec = doc.totalPlaySec.coerceAtLeast(1f)
+        // SINGLE shared reusable work canvas across ALL clips (prevents 800MB+ OOM on 4K 25-clip exports!)
+        var sharedAnimWorkBmp: android.graphics.Bitmap? = null
+        fun obtainSharedAnimBmp(): android.graphics.Bitmap {
+            val cur = sharedAnimWorkBmp
+            if (cur != null && !cur.isRecycled) return cur
+            val created = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+            sharedAnimWorkBmp = created
+            return created
+        }
 
         val videoItems = doc.clips.mapIndexed { idx, clip ->
             val startMs = (clip.inSec * 1000f).toLong().coerceAtLeast(0L)
@@ -277,11 +286,11 @@ object VideoExporter {
                 }
                 if (relevantOverlays.isNotEmpty()) {
                     val animOverlay = object : BitmapOverlay() {
-                        private val workBmp = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
                         private var lastBucket = Int.MIN_VALUE
                         override fun getBitmap(presentationTimeUs: Long): android.graphics.Bitmap {
+                            val workBmp = obtainSharedAnimBmp()
                             val globalSec = clipStartSec + (presentationTimeUs / 1_000_000f)
-                            val bucket = (globalSec * 24f).toInt() // Smooth 24fps text animation quantization
+                            val bucket = (globalSec * 24f).toInt() + idx * 100_000 // Smooth 24fps text animation quantization
                             if (bucket != lastBucket) {
                                 lastBucket = bucket
                                 TextOverlayRenderer.renderAnimatedOverlaysInto(
@@ -321,8 +330,8 @@ object VideoExporter {
             if (keepAudio) {
                 val voiceBoost = if (clip.hasSpeech) 1.35f else 1.0f
                 val duckFactor = if (hasMusic && doc.musicPlan.duckingEnabled && !clip.hasSpeech) 0.55f else 1.0f
-                val isWindy = doc.windNoiseFilterEnabled && clip.audioSceneTag == "wind"
-                val windAtten = if (isWindy) 0.30f else 1.0f
+                val isWindy = doc.windNoiseFilterEnabled && clip.audioSceneTag == "wind_noise"
+                val windAtten = if (isWindy) 0.28f else 1.0f
                 val lufsGain = clip.lufsNormGain.coerceIn(0.60f, 1.45f)
                 val audioFadeIn = if (doc.jCutEnabled) 0.35f else 0.10f
                 val audioFadeOut = if (doc.jCutEnabled) 0.42f else 0.10f
@@ -452,6 +461,8 @@ object VideoExporter {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     finished = true
                     activeTransformer = null
+                    sharedAnimWorkBmp?.let { if (!it.isRecycled) it.recycle() }
+                    sharedAnimWorkBmp = null
                     ExportForegroundService.stop(context)
                     if (cancelRequested) {
                         tempFile.delete()
@@ -479,6 +490,8 @@ object VideoExporter {
                 ) {
                     finished = true
                     activeTransformer = null
+                    sharedAnimWorkBmp?.let { if (!it.isRecycled) it.recycle() }
+                    sharedAnimWorkBmp = null
                     ExportForegroundService.stop(context)
                     tempFile.delete()
                     if (cancelRequested) {
@@ -513,7 +526,7 @@ object VideoExporter {
         activeTransformer = transformer
         val resTag = if (is4K) "4K" else "1080p"
         onProgress(0.02f, "啟動手機硬體加速算圖（$resTag）...")
-        ExportForegroundService.updateProgress(context, 2, "啟動手機硬體加速算圖（$resTag）...")
+        ExportForegroundService.start(context, "啟動手機硬體加速算圖（$resTag）...")
         transformer.start(composition, tempFile.absolutePath)
 
         // Poll Media3 Transformer progress smoothly every 250ms
@@ -528,7 +541,7 @@ object VideoExporter {
                     onProgress(pct, "手機硬體加速算圖中... $pInt%")
                     if (pInt - lastNotifPct >= 5) {
                         lastNotifPct = pInt
-                        ExportForegroundService.updateProgress(context, pInt, "背景安全算圖中（$resTag）...")
+                        ExportForegroundService.notifyProgress(context, pInt, "背景安全算圖中（$resTag）...")
                     }
                 }
                 mainHandler.postDelayed(this, 250L)

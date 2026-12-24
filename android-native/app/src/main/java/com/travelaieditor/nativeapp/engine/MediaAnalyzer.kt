@@ -29,6 +29,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -124,7 +125,11 @@ object MediaAnalyzer {
                     (inSec + (outSec - inSec) * probeFracs[p]).coerceIn(0.1f, max(0.1f, durSec - 0.12f))
                 }
                 val probeBmps = Array<Bitmap?>(probeFracs.size) { p ->
-                    val raw = mmr.getFrameAtTime((probeTimes[p] * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    val tsUs = (probeTimes[p] * 1_000_000L).toLong()
+                    // TRUE frame-accurate extraction (OPTION_CLOSEST instead of OPTION_CLOSEST_SYNC)
+                    // so sub-second probes don't collapse onto the same GOP keyframe!
+                    val raw = mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     val scaled = raw?.let { scaleThumb(it, if (p == 3) 240 else 160) }
                     if (raw != null && raw != scaled) raw.recycle()
                     scaled
@@ -195,17 +200,32 @@ object MediaAnalyzer {
                 val vision = OnDeviceVisionAI.analyzeFrame(peakThumb)
                 val realHasPeople = vision.faceCount > 0 || vision.subjectType == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION
 
+                // Subject-ROI Sharpness Boost: protects creamy f/1.4 background bokeh when the face/food ROI is sharp!
+                val roiSharpness = if (peakThumb != null && vision.roiBox != null) {
+                    computeRoiSharpness(peakThumb, vision.roiBox)
+                } else metrics.score
+                val effectiveVisualScore = max(metrics.score, metrics.score * 0.55f + roiSharpness * 0.45f)
+
+                // Shake-Free Safe Boundary Detection: automatically trims head/tail phone-raise/lower whip!
+                val midMot = ((pairMots.getOrElse(1) { motion } + pairMots.getOrElse(2) { motion } + pairMots.getOrElse(3) { motion }) / 3f)
+                val safeStableIn = if (pairMots.first() >= 0.72f && midMot <= 0.48f && (outSec - probeTimes[1]) >= 1.5f) {
+                    probeTimes[1]
+                } else inSec
+                val safeStableOut = if (pairMots.last() >= 0.72f && midMot <= 0.48f && (probeTimes[4] - safeStableIn) >= 1.5f) {
+                    probeTimes[4]
+                } else outSec
+
                 // Relaxed Handheld/Walking Tolerance: ONLY reject genuine extreme whip-blur (never normal walking vlogs or food shots!)
-                val isFastPanBlur = (motion >= 0.86f && !endsWithSettle && metrics.score < 0.34f && vision.faceCount == 0) ||
+                val isFastPanBlur = (motion >= 0.86f && !endsWithSettle && effectiveVisualScore < 0.34f && vision.faceCount == 0) ||
                     (motion >= 0.92f && abs(panX) >= 0.65f && !endsWithSettle)
-                val isArtisticBokeh = !metrics.isPocketOrBlown && metrics.score in 0.22f..0.38f && metrics.saturation >= 0.30f && motion <= 0.42f
+                val isArtisticBokeh = !metrics.isPocketOrBlown && (roiSharpness >= 0.48f || (metrics.score in 0.22f..0.38f && metrics.saturation >= 0.30f && motion <= 0.42f))
 
                 // Neural-Vision-Backed Highlight Score: rewards real faces, smiles, clear ML objects, settle payoff!
                 val groundPenalty = if (metrics.emptyGround && vision.faceCount == 0 && vision.subjectConfidence < 0.60f) 0.14f else 0f
                 val clutterPenalty = if (metrics.visualClutter && vision.faceCount == 0 && vision.subjectConfidence < 0.65f) 0.10f else 0f
                 val fastPanPenalty = if (isFastPanBlur) 0.25f else 0f
                 val highlightScore = (
-                    metrics.score * 0.32f +
+                    effectiveVisualScore * 0.32f +
                         vision.aestheticScore * 0.24f +
                         vision.subjectConfidence * 0.16f +
                         (if (endsWithSettle) 0.09f else 0f) +
@@ -262,9 +282,12 @@ object MediaAnalyzer {
                 val audioTagStr = if (audioScene.displayLabel.isNotBlank()) " · ${audioScene.displayLabel}" else ""
                 val summary = "${subjectType.icon}${subjectType.label}$hintTag · ${(highlightScore * 100).toInt()}分 · $motTag$audioTagStr$warnTag"
 
-                val trimmedInSec = if (audioScene.hasSpeech && audioScene.deadLeadingSec >= 0.35f && inSec < audioScene.deadLeadingSec && (outSec - audioScene.deadLeadingSec) >= 1.5f) {
-                    audioScene.deadLeadingSec
-                } else inSec
+                val trimmedInSec = max(
+                    safeStableIn,
+                    if (audioScene.hasSpeech && audioScene.deadLeadingSec >= 0.35f && inSec < audioScene.deadLeadingSec && (safeStableOut - audioScene.deadLeadingSec) >= 1.5f) {
+                        audioScene.deadLeadingSec
+                    } else safeStableIn
+                )
                 val initRole = when {
                     vision.isForegroundFace -> com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING
                     vision.faceCount > 0 -> com.travelaieditor.nativeapp.model.PersonRole.PASSERBY
@@ -278,7 +301,9 @@ object MediaAnalyzer {
                         displayName = name,
                         sourceDurationSec = durSec,
                         inSec = (trimmedInSec * 10f).toInt() / 10f,
-                        outSec = (outSec * 10f).toInt() / 10f,
+                        outSec = (safeStableOut * 10f).toInt() / 10f,
+                        stableInSec = (safeStableIn * 10f).toInt() / 10f,
+                        stableOutSec = (safeStableOut * 10f).toInt() / 10f,
                         capturedAtMs = capturedAtMs,
                         gpsLat = gpsLat,
                         gpsLng = gpsLng,
@@ -438,14 +463,21 @@ object MediaAnalyzer {
         if (withFace.isEmpty()) return clips
 
         val clusterCenters = mutableListOf<List<Float>>()
+        val clusterDays = mutableListOf<Int>()
         val clusterVideoIds = mutableListOf<MutableSet<String>>()
         val clipToCluster = mutableMapOf<String, Int>()
 
         for (c in withFace) {
             var bestIdx = -1
-            var bestDist = 0.32f
+            var bestDist = 0.30f
             for (k in clusterCenters.indices) {
-                val d = l1Distance(c.faceSig, clusterCenters[k])
+                // Cross-Day Clothing-Invariant Matching: if filmed on different days, compare ONLY dims 0..15 (facial geometry & inner-face skin/hair)!
+                val sameDay = c.dayIndex == clusterDays[k]
+                val d = if (sameDay || c.faceSig.size < 16 || clusterCenters[k].size < 16) {
+                    l1Distance(c.faceSig, clusterCenters[k])
+                } else {
+                    l1Distance(c.faceSig.subList(0, 16), clusterCenters[k].subList(0, 16)) * 0.92f
+                }
                 if (d < bestDist) {
                     bestDist = d
                     bestIdx = k
@@ -456,6 +488,7 @@ object MediaAnalyzer {
                 clipToCluster[c.id] = bestIdx
             } else {
                 clusterCenters.add(c.faceSig)
+                clusterDays.add(c.dayIndex)
                 clusterVideoIds.add(mutableSetOf(c.videoId))
                 clipToCluster[c.id] = clusterCenters.lastIndex
             }
@@ -714,7 +747,8 @@ object MediaAnalyzer {
         val botLuma = if (botCnt > 0) (botLumaSum / botCnt).toFloat() else 0.5f
         val emptyGround = botSat < 0.15f && botLuma in 0.35f..0.82f && centerPop < 0.46f
         val visualClutter = edgeDensity > 0.14 && centerPop < 0.48f && meanSat < 0.28f
-        val isPocketOrBlown = meanLuma < 0.08f || meanLuma > 0.94f
+        // Night-Neon Protection: only reject true lens-cap black (low luma AND low contrast), never vibrant night neon!
+        val isPocketOrBlown = (meanLuma < 0.06f && contrast < 0.05) || meanLuma > 0.95f
 
         val focusX = if (gradWeightSum > 0.01) (gradXSum / gradWeightSum).toFloat().coerceIn(0.1f, 0.9f) else 0.5f
         val focusY = if (gradWeightSum > 0.01) (gradYSum / gradWeightSum).toFloat().coerceIn(0.1f, 0.9f) else 0.5f
@@ -823,89 +857,37 @@ object MediaAnalyzer {
     }
 
     /**
-     * Fast 100% Offline Speech/Dialogue Activity Detector:
-     * Samples the first 4 seconds of the video's audio track and checks for speech-like
-     * RMS dynamic variance (syllabic bursts vs flat wind/silence).
+     * Subject-ROI Sharpness Evaluator: measures micro-edge clarity strictly inside the ML Kit
+     * face/object bounding box so shallow-DOF portrait/food shots with blurry bokeh score high!
      */
-    private fun detectSpeechActivity(context: Context, uri: Uri): Boolean {
-        return try {
-            val extractor = MediaExtractor()
-            extractor.setDataSource(context, uri, null)
-            var audioTrack = -1
-            var format: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("audio/")) {
-                    audioTrack = i
-                    format = f
-                    break
-                }
+    private fun computeRoiSharpness(bmp: Bitmap, box: android.graphics.Rect): Float {
+        val x0 = box.left.coerceIn(0, bmp.width - 2)
+        val x1 = box.right.coerceIn(x0 + 1, bmp.width - 1)
+        val y0 = box.top.coerceIn(0, bmp.height - 2)
+        val y1 = box.bottom.coerceIn(y0 + 1, bmp.height - 1)
+        val step = max(1, min(x1 - x0, y1 - y0) / 24)
+        var edgeSum = 0.0
+        var cnt = 0
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x + step <= x1) {
+                val p1 = bmp.getPixel(x, y)
+                val p2 = bmp.getPixel(x + step, y)
+                val l1 = (Color.red(p1) * 3 + Color.green(p1) * 6 + Color.blue(p1)) / 2550.0
+                val l2 = (Color.red(p2) * 3 + Color.green(p2) * 6 + Color.blue(p2)) / 2550.0
+                edgeSum += abs(l1 - l2)
+                cnt++
+                x += step
             }
-            if (audioTrack < 0 || format == null) {
-                extractor.release()
-                return false
-            }
-            extractor.selectTrack(audioTrack)
-            val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
-            codec.configure(format, null, null, 0)
-            codec.start()
-
-            val rmsFrames = mutableListOf<Double>()
-            val info = MediaCodec.BufferInfo()
-            var sawEos = false
-            val limitUs = 4_000_000L
-
-            while (!sawEos && rmsFrames.size < 80) {
-                val inIdx = codec.dequeueInputBuffer(3000)
-                if (inIdx >= 0) {
-                    val buf = codec.getInputBuffer(inIdx)!!
-                    val sz = extractor.readSampleData(buf, 0)
-                    val pts = extractor.sampleTime
-                    if (sz < 0 || pts > limitUs) {
-                        codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        sawEos = true
-                    } else {
-                        codec.queueInputBuffer(inIdx, 0, sz, pts, 0)
-                        extractor.advance()
-                    }
-                }
-                val outIdx = codec.dequeueOutputBuffer(info, 3000)
-                if (outIdx >= 0) {
-                    val outBuf = codec.getOutputBuffer(outIdx)
-                    if (outBuf != null && info.size > 0) {
-                        val sb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        val n = min(sb.remaining(), 1024)
-                        var sumSq = 0.0
-                        var k = 0
-                        while (k < n) {
-                            val v = sb.get(k) / 32768.0
-                            sumSq += v * v
-                            k += 4
-                        }
-                        if (n > 0) rmsFrames.add(sqrt(sumSq / max(1, n / 4)))
-                    }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
-                }
-            }
-            codec.stop()
-            codec.release()
-            extractor.release()
-
-            if (rmsFrames.size < 8) return false
-            val mean = rmsFrames.average()
-            val variance = rmsFrames.map { (it - mean) * (it - mean) }.average()
-            val std = sqrt(variance)
-            // Speech has moderate energy + distinct syllabic bursts (std/mean ratio)
-            mean in 0.025..0.45 && (std / max(0.001, mean)) >= 0.36
-        } catch (_: Exception) {
-            false
+            y += step
         }
+        if (cnt == 0) return 0.65f
+        return (edgeSum / cnt * 5.2).toFloat().coerceIn(0.25f, 0.98f)
     }
 
     /**
-     * Full-track PCM RMS Energy Curve + Drop/Chorus Peak + True Onset BPM Detector.
+     * Full-track PCM RMS Energy Curve + Autocorrelation Octave-Corrected BPM + 250ms Sub-Second Stutter/Chorus Detector.
      */
     suspend fun analyzeMusic(context: Context, uri: Uri): MusicItem = withContext(Dispatchers.IO) {
         val name = queryDisplayName(context, uri, "music.mp3")
@@ -948,7 +930,7 @@ object MediaAnalyzer {
                 codec.configure(format, null, null, 0)
                 codec.start()
 
-                val maxSecSlots = min(240, max(30, durSec.toInt() + 1))
+                val maxSecSlots = min(600, max(30, durSec.toInt() + 1))
                 val bucketRms = FloatArray(maxSecSlots)
                 val bucketHigh = FloatArray(maxSecSlots)
                 val bucketCounts = IntArray(maxSecSlots)
@@ -957,7 +939,7 @@ object MediaAnalyzer {
                 val bandFrames = mutableListOf<BandFrame>()
                 val info = MediaCodec.BufferInfo()
                 var sawEos = false
-                val scanLimitUs = min(240_000_000L, (durSec * 1_000_000L).toLong())
+                val scanLimitUs = min(600_000_000L, (durSec * 1_000_000L).toLong())
                 var lpState = 0.0
                 var prevSample = 0.0
 
@@ -1128,18 +1110,40 @@ object MediaAnalyzer {
                         bi++
                     }
 
-                    // Estimate accurate BPM from strong transient inter-onset intervals
-                    val strongHits = detectedTransients.filter { it.strength >= 0.48f && it.timeSec <= 75f }
+                    // Autocorrelation Tempo Histogram (68..168 BPM) with Octave Half/Double Correction!
+                    val strongHits = detectedTransients.filter { it.strength >= 0.45f && it.timeSec <= 120f }
                     if (strongHits.size >= 6) {
-                        val intervals = mutableListOf<Float>()
-                        for (i in 1 until strongHits.size) {
-                            val dt = strongHits[i].timeSec - strongHits[i - 1].timeSec
-                            if (dt in 0.34f..0.88f) intervals.add(dt)
+                        val bpmBins = FloatArray(102) // 68..169 BPM
+                        for (i in strongHits.indices) {
+                            for (j in i + 1 until min(strongHits.size, i + 10)) {
+                                val dt = strongHits[j].timeSec - strongHits[i].timeSec
+                                if (dt in 0.35f..3.6f) {
+                                    // Test 1, 2, 3, 4 beat multiples
+                                    for (mult in 1..4) {
+                                        val candBpm = (60f * mult) / dt
+                                        if (candBpm in 68f..168f) {
+                                            val bIdx = (candBpm - 68f).roundToInt().coerceIn(0, 100)
+                                            val w = (strongHits[i].strength * strongHits[j].strength) / mult.toFloat()
+                                            bpmBins[bIdx] += w
+                                            if (bIdx > 0) bpmBins[bIdx - 1] += w * 0.5f
+                                            if (bIdx < 100) bpmBins[bIdx + 1] += w * 0.5f
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        if (intervals.isNotEmpty()) {
-                            intervals.sort()
-                            bpm = (60f / intervals[intervals.size / 2]).coerceIn(82f, 156f)
+                        var bestBin = 48
+                        for (b in 0..100) {
+                            if (bpmBins[b] > bpmBins[bestBin]) bestBin = b
                         }
+                        var estBpm = 68f + bestBin
+                        // Octave preference: travel editing feels most natural in 84..148 BPM
+                        if (estBpm < 80f && estBpm * 2f <= 156f && bpmBins[(estBpm * 2f - 68f).toInt().coerceIn(0, 100)] >= bpmBins[bestBin] * 0.55f) {
+                            estBpm *= 2f
+                        } else if (estBpm > 152f && bpmBins[(estBpm * 0.5f - 68f).toInt().coerceIn(0, 100)] >= bpmBins[bestBin] * 0.60f) {
+                            estBpm *= 0.5f
+                        }
+                        bpm = estBpm.coerceIn(72f, 166f)
                     }
                 }
 

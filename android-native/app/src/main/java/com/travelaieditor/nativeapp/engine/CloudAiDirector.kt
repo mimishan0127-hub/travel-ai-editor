@@ -38,7 +38,7 @@ object CloudAiDirector {
             你是頂級旅遊電影與 Instagram Reels 導演。請根據以下旅遊影片專案與畫面截圖，用繁體中文產出極具質感的文案。
             專案名稱：${doc.projectName}
             題材公式：${doc.theme.label}
-            核心情緒：${doc.emotion.label}
+            套用濾鏡：${com.travelaieditor.nativeapp.model.StudioCatalogs.lutById(doc.lutId).name}
             鏡頭數：${doc.clips.size} 鏡（約 ${"%.0f".format(doc.totalPlaySec)} 秒）
 
             請嚴格只回傳一個 JSON 物件（不要 markdown 區塊），欄位如下：

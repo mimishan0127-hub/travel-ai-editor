@@ -226,7 +226,21 @@ private fun AiDirectorSection(
 ) {
     val doc = state.timeline
                 // Core AI Director Controls (Cleaned: removed redundant CoreEmotion & Daily Filter!)
-                Text("影片題材公式", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("影片題材公式", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                    if (state.selects.isNotEmpty()) {
+                        StudioPill(
+                            label = "🤖 AI 依素材自動配參",
+                            selected = false,
+                            onClick = { vm.autoAdaptProjectFromFootage() },
+                            accentColor = TealAccent
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)

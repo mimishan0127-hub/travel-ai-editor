@@ -153,6 +153,17 @@ object DraftStore {
                     put("strongDownbeats", JSONArray(m.strongDownbeats.take(150).map { it.toDouble() }))
                     put("pauseStutterPoints", JSONArray(m.pauseStutterPoints.take(40).map { it.toDouble() }))
                     put("dynamicShiftPoints", JSONArray(m.dynamicShiftPoints.take(40).map { it.toDouble() }))
+                    val sugArr = JSONArray()
+                    m.startSuggestions.take(8).forEach { sg ->
+                        sugArr.put(JSONObject().apply {
+                            put("s", sg.startSec.toDouble())
+                            put("e", sg.suggestedEndSec.toDouble())
+                            put("l", sg.label)
+                            put("r", sg.reason)
+                            put("c", sg.colorHex)
+                        })
+                    }
+                    put("startSuggestions", sugArr)
                 })
             }
             root.put("musicList", mArr)
@@ -259,6 +270,21 @@ object DraftStore {
                     put("fadeOutSec", timeline.musicPlan.fadeOutSec.toDouble())
                     put("duckingEnabled", timeline.musicPlan.duckingEnabled)
                     put("userAnchors", JSONArray(timeline.musicPlan.userAnchors.map { it.toDouble() }))
+                    val segArr = JSONArray()
+                    timeline.musicPlan.segments.forEach { seg ->
+                        segArr.put(JSONObject().apply {
+                            put("id", seg.id)
+                            put("musicId", seg.musicId)
+                            put("displayName", seg.displayName)
+                            put("uri", seg.uri.toString())
+                            put("sourceDurationSec", seg.sourceDurationSec.toDouble())
+                            put("startSec", seg.startSec.toDouble())
+                            put("endSec", seg.endSec.toDouble())
+                            put("gain", seg.gain.toDouble())
+                            put("crossfadeSec", seg.crossfadeSec.toDouble())
+                        })
+                    }
+                    put("segments", segArr)
                 })
 
                 val ovArr = JSONArray()
@@ -275,6 +301,9 @@ object DraftStore {
                         put("posYPct", ov.posYPct.toDouble())
                         put("bold", ov.bold)
                         put("enabled", ov.enabled)
+                        put("startSec", ov.startSec.toDouble())
+                        put("durationSec", ov.durationSec.toDouble())
+                        put("transitionStyle", ov.transitionStyle)
                     })
                 }
                 put("overlays", ovArr)
@@ -425,6 +454,17 @@ object DraftStore {
                 val sdArr = o.optJSONArray("strongDownbeats") ?: JSONArray()
                 val psArr = o.optJSONArray("pauseStutterPoints") ?: JSONArray()
                 val dsArr = o.optJSONArray("dynamicShiftPoints") ?: JSONArray()
+                val sugArr = o.optJSONArray("startSuggestions") ?: JSONArray()
+                val suggestions = List(sugArr.length()) { idx ->
+                    val so = sugArr.getJSONObject(idx)
+                    com.travelaieditor.nativeapp.model.MusicStartSuggestion(
+                        startSec = so.optDouble("s", 0.0).toFloat(),
+                        suggestedEndSec = so.optDouble("e", 60.0).toFloat(),
+                        label = so.optString("l", "推薦起點"),
+                        reason = so.optString("r", ""),
+                        colorHex = so.optLong("c", 0xFF34D399)
+                    )
+                }
                 musicList.add(
                     MusicItem(
                         id = o.getString("id"),
@@ -445,7 +485,8 @@ object DraftStore {
                         outroStartSec = o.optDouble("outroStartSec", 0.0).toFloat(),
                         strongDownbeats = List(sdArr.length()) { idx -> sdArr.optDouble(idx, 0.0).toFloat() },
                         pauseStutterPoints = List(psArr.length()) { idx -> psArr.optDouble(idx, 0.0).toFloat() },
-                        dynamicShiftPoints = List(dsArr.length()) { idx -> dsArr.optDouble(idx, 0.0).toFloat() }
+                        dynamicShiftPoints = List(dsArr.length()) { idx -> dsArr.optDouble(idx, 0.0).toFloat() },
+                        startSuggestions = suggestions
                     )
                 )
             }
@@ -514,6 +555,21 @@ object DraftStore {
             val chosenMusicId = mpObj.optString("musicId", "")
             val uaArr = mpObj.optJSONArray("userAnchors") ?: JSONArray()
             val userAnchors = List(uaArr.length()) { idx -> uaArr.optDouble(idx, 0.0).toFloat() }
+            val segArr = mpObj.optJSONArray("segments") ?: JSONArray()
+            val musicSegments = List(segArr.length()) { idx ->
+                val so = segArr.getJSONObject(idx)
+                com.travelaieditor.nativeapp.model.MusicSegment(
+                    id = so.optString("id", java.util.UUID.randomUUID().toString()),
+                    musicId = so.optString("musicId", ""),
+                    displayName = so.optString("displayName", "配樂分段"),
+                    uri = Uri.parse(so.optString("uri", "")),
+                    sourceDurationSec = so.optDouble("sourceDurationSec", 120.0).toFloat(),
+                    startSec = so.optDouble("startSec", 0.0).toFloat(),
+                    endSec = so.optDouble("endSec", 60.0).toFloat(),
+                    gain = so.optDouble("gain", 0.72).toFloat(),
+                    crossfadeSec = so.optDouble("crossfadeSec", 1.2).toFloat()
+                )
+            }
             val musicPlan = MusicPlan(
                 musicItem = musicList.firstOrNull { it.id == chosenMusicId },
                 startOffsetSec = mpObj.optDouble("startOffsetSec", 0.0).toFloat(),
@@ -521,7 +577,8 @@ object DraftStore {
                 fadeInSec = mpObj.optDouble("fadeInSec", 0.6).toFloat(),
                 fadeOutSec = mpObj.optDouble("fadeOutSec", 1.6).toFloat(),
                 duckingEnabled = mpObj.optBoolean("duckingEnabled", true),
-                userAnchors = userAnchors
+                userAnchors = userAnchors,
+                segments = musicSegments
             )
 
             val overlays = mutableListOf<TextOverlayLayer>()
@@ -540,7 +597,10 @@ object DraftStore {
                         posXPct = o.optDouble("posXPct", 50.0).toFloat(),
                         posYPct = o.optDouble("posYPct", 18.0).toFloat(),
                         bold = o.optBoolean("bold", true),
-                        enabled = o.optBoolean("enabled", true)
+                        enabled = o.optBoolean("enabled", true),
+                        startSec = o.optDouble("startSec", 0.0).toFloat(),
+                        durationSec = o.optDouble("durationSec", 0.0).toFloat(),
+                        transitionStyle = o.optString("transitionStyle", "fade")
                     )
                 )
             }

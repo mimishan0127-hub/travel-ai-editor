@@ -126,13 +126,26 @@ object VideoExporter {
                 )
             }
         }
-        val overlayBmp = TextOverlayRenderer.renderOverlaysBitmap(context, effectiveOverlays, outW, outH)
+        val hasTimedOrAnimatedOverlay = effectiveOverlays.any {
+            it.enabled && it.text.isNotBlank() && (it.durationSec > 0.05f || it.startSec > 0.05f || it.transitionStyle != "none")
+        }
+        val overlayBmp = if (!hasTimedOrAnimatedOverlay) {
+            TextOverlayRenderer.renderOverlaysBitmap(context, effectiveOverlays, outW, outH)
+        } else null
         val globalOverlayEffect = overlayBmp?.let {
             OverlayEffect(ImmutableList.of<TextureOverlay>(BitmapOverlay.createStaticBitmapOverlay(it)))
         }
 
-        val hasMusic = doc.musicPlan.musicItem != null
+        val hasMusic = doc.musicPlan.segments.isNotEmpty() || doc.musicPlan.musicItem != null
         val targetAspect = outW.toFloat() / outH.toFloat()
+        val clipStartOffsetsSec = FloatArray(doc.clips.size).also { arr ->
+            var acc = 0f
+            doc.clips.forEachIndexed { i, c ->
+                arr[i] = acc
+                acc += c.playDurationSec
+            }
+        }
+        val totalFilmSec = doc.totalPlaySec.coerceAtLeast(1f)
 
         val videoItems = doc.clips.mapIndexed { idx, clip ->
             val startMs = (clip.inSec * 1000f).toLong().coerceAtLeast(0L)
@@ -238,6 +251,38 @@ object VideoExporter {
 
             if (globalOverlayEffect != null) {
                 perClipVideoEffects.add(globalOverlayEffect)
+            } else if (hasTimedOrAnimatedOverlay) {
+                val clipStartSec = clipStartOffsetsSec[idx]
+                val clipEndSec = clipStartSec + clip.playDurationSec
+                val relevantOverlays = effectiveOverlays.filter { ov ->
+                    ov.enabled && ov.text.isNotBlank() && run {
+                        val s = ov.startSec.coerceAtLeast(0f)
+                        val e = if (ov.durationSec > 0.05f) s + ov.durationSec else totalFilmSec + 1f
+                        e >= clipStartSec && s <= clipEndSec
+                    }
+                }
+                if (relevantOverlays.isNotEmpty()) {
+                    val animOverlay = object : BitmapOverlay() {
+                        private val workBmp = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+                        private var lastBucket = Int.MIN_VALUE
+                        override fun getBitmap(presentationTimeUs: Long): android.graphics.Bitmap {
+                            val globalSec = clipStartSec + (presentationTimeUs / 1_000_000f)
+                            val bucket = (globalSec * 24f).toInt() // Smooth 24fps text animation quantization
+                            if (bucket != lastBucket) {
+                                lastBucket = bucket
+                                TextOverlayRenderer.renderAnimatedOverlaysInto(
+                                    context = context,
+                                    overlays = relevantOverlays,
+                                    globalTimeSec = globalSec,
+                                    totalVideoSec = totalFilmSec,
+                                    targetBmp = workBmp
+                                )
+                            }
+                            return workBmp
+                        }
+                    }
+                    perClipVideoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(animOverlay)))
+                }
             }
 
             if (!cleanNoText && doc.subtitleMode == SubtitleMode.FULL && clip.subtitleText.isNotBlank()) {
@@ -283,34 +328,75 @@ object VideoExporter {
         val sequences = mutableListOf<EditedMediaItemSequence>()
         sequences.add(EditedMediaItemSequence(videoItems))
 
-        // Optional Background Music Track with REAL Volume Gain + Fade-In + Fade-Out Envelope!
-        val music = doc.musicPlan.musicItem
-        if (music != null) {
-            val mStartMs = (doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L)
-            val totalVideoMs = (doc.totalPlaySec * 1000f).toLong().coerceAtLeast(2000L)
-            val mEndMs = minOf((music.durationSec * 1000f).toLong(), mStartMs + totalVideoMs)
-            if (mEndMs > mStartMs + 500L) {
-                val musicSpanSec = (mEndMs - mStartMs) / 1000f
-                val musicMediaItem = MediaItem.Builder()
-                    .setUri(music.uri)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(mStartMs)
-                            .setEndPositionMs(mEndMs)
+        // Optional Background Music Track (Supports Multi-Segment Chaining for 10m+ films OR single track!)
+        val totalVideoMs = (doc.totalPlaySec * 1000f).toLong().coerceAtLeast(2000L)
+        if (doc.musicPlan.segments.isNotEmpty()) {
+            val chainedItems = mutableListOf<EditedMediaItem>()
+            var remainingMs = totalVideoMs
+            doc.musicPlan.segments.forEachIndexed { sIdx, seg ->
+                if (remainingMs <= 400L) return@forEachIndexed
+                val segStartMs = (seg.startSec * 1000f).toLong().coerceAtLeast(0L)
+                val segWantEndMs = (seg.endSec * 1000f).toLong().coerceAtMost((seg.sourceDurationSec * 1000f).toLong())
+                val segEndMs = minOf(segWantEndMs, segStartMs + remainingMs)
+                if (segEndMs > segStartMs + 400L) {
+                    val spanSec = (segEndMs - segStartMs) / 1000f
+                    val isFirst = sIdx == 0
+                    val isLast = sIdx == doc.musicPlan.segments.lastIndex || (segEndMs - segStartMs) >= remainingMs - 200L
+                    val mItem = MediaItem.Builder()
+                        .setUri(seg.uri)
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(segStartMs)
+                                .setEndPositionMs(segEndMs)
+                                .build()
+                        )
+                        .build()
+                    val env = EnvelopeAudioProcessor(
+                        gain = seg.gain.coerceIn(0.05f, 1.25f),
+                        fadeInSec = if (isFirst) doc.musicPlan.fadeInSec else seg.crossfadeSec.coerceAtMost(spanSec * 0.35f),
+                        fadeOutSec = if (isLast) doc.musicPlan.fadeOutSec else seg.crossfadeSec.coerceAtMost(spanSec * 0.35f),
+                        totalDurationSec = spanSec
+                    )
+                    chainedItems.add(
+                        EditedMediaItem.Builder(mItem)
+                            .setEffects(Effects(listOf(env), emptyList()))
+                            .setRemoveVideo(true)
                             .build()
                     )
-                    .build()
-                val musicEnv = EnvelopeAudioProcessor(
-                    gain = doc.musicPlan.musicGain,
-                    fadeInSec = doc.musicPlan.fadeInSec,
-                    fadeOutSec = doc.musicPlan.fadeOutSec,
-                    totalDurationSec = musicSpanSec
-                )
-                val editedMusic = EditedMediaItem.Builder(musicMediaItem)
-                    .setEffects(Effects(listOf(musicEnv), emptyList()))
-                    .setRemoveVideo(true)
-                    .build()
-                sequences.add(EditedMediaItemSequence(listOf(editedMusic)))
+                    remainingMs -= (segEndMs - segStartMs)
+                }
+            }
+            if (chainedItems.isNotEmpty()) {
+                sequences.add(EditedMediaItemSequence(chainedItems))
+            }
+        } else {
+            val music = doc.musicPlan.musicItem
+            if (music != null) {
+                val mStartMs = (doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L)
+                val mEndMs = minOf((music.durationSec * 1000f).toLong(), mStartMs + totalVideoMs)
+                if (mEndMs > mStartMs + 500L) {
+                    val musicSpanSec = (mEndMs - mStartMs) / 1000f
+                    val musicMediaItem = MediaItem.Builder()
+                        .setUri(music.uri)
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(mStartMs)
+                                .setEndPositionMs(mEndMs)
+                                .build()
+                        )
+                        .build()
+                    val musicEnv = EnvelopeAudioProcessor(
+                        gain = doc.musicPlan.musicGain,
+                        fadeInSec = doc.musicPlan.fadeInSec,
+                        fadeOutSec = doc.musicPlan.fadeOutSec,
+                        totalDurationSec = musicSpanSec
+                    )
+                    val editedMusic = EditedMediaItem.Builder(musicMediaItem)
+                        .setEffects(Effects(listOf(musicEnv), emptyList()))
+                        .setRemoveVideo(true)
+                        .build()
+                    sequences.add(EditedMediaItemSequence(listOf(editedMusic)))
+                }
             }
         }
 

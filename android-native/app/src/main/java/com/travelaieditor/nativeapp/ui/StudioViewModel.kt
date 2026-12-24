@@ -660,6 +660,96 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         notify("🧲 已將 $count 顆鏡頭切點對齊配樂重拍（$bpm BPM）")
     }
 
+    fun addMusicSegment(music: MusicItem, startSec: Float = 0f, endSec: Float = music.durationSec) {
+        updateTimeline { doc ->
+            val mp = doc.musicPlan
+            val baseSegments = if (mp.segments.isEmpty() && mp.musicItem != null) {
+                val curM = mp.musicItem
+                listOf(
+                    com.travelaieditor.nativeapp.model.MusicSegment(
+                        musicId = curM.id,
+                        displayName = curM.displayName,
+                        uri = curM.uri,
+                        sourceDurationSec = curM.durationSec,
+                        startSec = mp.startOffsetSec.coerceIn(0f, (curM.durationSec - 5f).coerceAtLeast(0f)),
+                        endSec = curM.durationSec,
+                        gain = mp.musicGain,
+                        crossfadeSec = 1.2f
+                    )
+                )
+            } else mp.segments
+
+            val clampedStart = startSec.coerceIn(0f, (music.durationSec - 4f).coerceAtLeast(0f))
+            val clampedEnd = endSec.coerceIn((clampedStart + 4f).coerceAtMost(music.durationSec), music.durationSec)
+            val newSeg = com.travelaieditor.nativeapp.model.MusicSegment(
+                musicId = music.id,
+                displayName = music.displayName,
+                uri = music.uri,
+                sourceDurationSec = music.durationSec,
+                startSec = clampedStart,
+                endSec = clampedEnd,
+                gain = mp.musicGain,
+                crossfadeSec = 1.2f
+            )
+            doc.copy(musicPlan = mp.copy(segments = baseSegments + newSeg))
+        }
+        notify("🔗 已接續配樂分段：${music.displayName}")
+    }
+
+    fun updateMusicSegment(segId: String, transform: (com.travelaieditor.nativeapp.model.MusicSegment) -> com.travelaieditor.nativeapp.model.MusicSegment) {
+        updateTimeline { doc ->
+            doc.copy(
+                musicPlan = doc.musicPlan.copy(
+                    segments = doc.musicPlan.segments.map { if (it.id == segId) transform(it) else it }
+                )
+            )
+        }
+    }
+
+    fun removeMusicSegment(segId: String) {
+        updateTimeline { doc ->
+            doc.copy(
+                musicPlan = doc.musicPlan.copy(
+                    segments = doc.musicPlan.segments.filterNot { it.id == segId }
+                )
+            )
+        }
+        notify("🗑️ 已移除配樂分段")
+    }
+
+    fun autoExtendMusicToTargetDuration() {
+        val doc = _state.value.timeline
+        val mList = _state.value.musicList
+        val primary = doc.musicPlan.musicItem ?: mList.firstOrNull() ?: return
+        val targetSec = kotlin.math.max(doc.targetDurationSec.toFloat(), doc.totalPlaySec)
+        val built = mutableListOf<com.travelaieditor.nativeapp.model.MusicSegment>()
+        var acc = 0f
+        var idx = 0
+        while (acc < targetSec - 1f && built.size < 12) {
+            val song = if (mList.isNotEmpty()) mList[idx % mList.size] else primary
+            val sugStart = if (idx == 0) doc.musicPlan.startOffsetSec
+            else song.startSuggestions.firstOrNull { it.startSec >= 5f }?.startSec ?: 0f
+            val avail = (song.durationSec - sugStart).coerceAtLeast(5f)
+            val takeSpan = kotlin.math.min(avail, targetSec - acc)
+            built.add(
+                com.travelaieditor.nativeapp.model.MusicSegment(
+                    musicId = song.id,
+                    displayName = song.displayName,
+                    uri = song.uri,
+                    sourceDurationSec = song.durationSec,
+                    startSec = sugStart,
+                    endSec = (sugStart + takeSpan).coerceAtMost(song.durationSec),
+                    gain = doc.musicPlan.musicGain,
+                    crossfadeSec = 1.4f
+                )
+            )
+            acc += takeSpan
+            idx++
+        }
+        updateTimeline { cur -> cur.copy(musicPlan = cur.musicPlan.copy(segments = built)) }
+        notify("🎶 已自動接續 ${built.size} 段配樂，總長覆蓋 ${acc.toInt()} 秒大片！")
+    }
+
     fun appendSelectToTimeline(sel: SelectClip) {
         val newClip = TimelineClip(
             selectId = sel.id,

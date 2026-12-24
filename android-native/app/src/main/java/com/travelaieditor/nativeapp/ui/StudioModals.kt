@@ -1097,9 +1097,42 @@ fun FullSequencePreviewDialog(
         }
     }
 
-    val musicPlayer = remember(doc.musicPlan.musicItem?.uri, doc.musicPlan.startOffsetSec) {
+    var globalPlaySec by remember { mutableStateOf(0f) }
+    val clipStartOffsets = remember(doc.clips) {
+        FloatArray(doc.clips.size).also { arr ->
+            var acc = 0f
+            doc.clips.forEachIndexed { i, c ->
+                arr[i] = acc
+                acc += c.playDurationSec
+            }
+        }
+    }
+
+    val musicPlayer = remember(doc.musicPlan.musicItem?.uri, doc.musicPlan.startOffsetSec, doc.musicPlan.segments) {
+        val segs = doc.musicPlan.segments
         val m = doc.musicPlan.musicItem
-        if (m == null) null
+        if (segs.isNotEmpty()) {
+            ExoPlayer.Builder(context).build().apply {
+                val items = segs.map { seg ->
+                    val sMs = (seg.startSec * 1000f).toLong().coerceAtLeast(0L)
+                    val eMs = (seg.endSec * 1000f).toLong().coerceAtLeast(sMs + 500L)
+                    MediaItem.Builder()
+                        .setUri(seg.uri)
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(sMs)
+                                .setEndPositionMs(eMs)
+                                .build()
+                        )
+                        .build()
+                }
+                setMediaItems(items)
+                volume = doc.musicPlan.musicGain.coerceIn(0f, 1f)
+                repeatMode = Player.REPEAT_MODE_ALL
+                prepare()
+                playWhenReady = true
+            }
+        } else if (m == null) null
         else ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(m.uri))
             volume = doc.musicPlan.musicGain.coerceIn(0f, 1f)
@@ -1147,7 +1180,11 @@ fun FullSequencePreviewDialog(
                     val idx = currentMediaItemIndex
                     currentIdx = idx
                     if (idx == 0) {
-                        musicPlayer?.seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
+                        if (doc.musicPlan.segments.isNotEmpty()) {
+                            musicPlayer?.seekTo(0, 0L)
+                        } else {
+                            musicPlayer?.seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
+                        }
                     }
                     val c = doc.clips.getOrNull(idx)
                     val spd = c?.speed ?: 1.0f
@@ -1156,6 +1193,18 @@ fun FullSequencePreviewDialog(
                 }
             })
             prepare()
+        }
+    }
+
+    LaunchedEffect(videoPlayer, isPlaying, doc.clips) {
+        while (true) {
+            if (isPlaying) {
+                val cIdx = videoPlayer.currentMediaItemIndex.coerceIn(0, (clipStartOffsets.size - 1).coerceAtLeast(0))
+                val base = clipStartOffsets.getOrElse(cIdx) { 0f }
+                val spd = doc.clips.getOrNull(cIdx)?.speed?.coerceAtLeast(0.5f) ?: 1f
+                globalPlaySec = base + (videoPlayer.currentPosition / 1000f) / spd
+            }
+            kotlinx.coroutines.delay(50L)
         }
     }
 
@@ -1280,8 +1329,38 @@ fun FullSequencePreviewDialog(
                             )
                         }
 
-                        // Live Reels Overlays at their EXACT dragged (posXPct, posYPct) coordinates & real .ttf fonts!
+                        // Live Timed & Animated Reels Overlays at their EXACT dragged (posXPct, posYPct) coordinates!
+                        val totalFilmSec = doc.totalPlaySec.coerceAtLeast(1f)
                         doc.overlays.filter { it.enabled && it.text.isNotBlank() }.forEach { ov ->
+                            val startS = ov.startSec.coerceAtLeast(0f)
+                            val endS = if (ov.durationSec > 0.05f) startS + ov.durationSec else totalFilmSec + 2f
+                            if (globalPlaySec < startS || globalPlaySec > endS) return@forEach
+
+                            val transDur = kotlin.math.min(0.55f, ((endS - startS) * 0.30f).coerceAtLeast(0.15f))
+                            val inP = if (ov.transitionStyle == "none") 1f else ((globalPlaySec - startS) / transDur).coerceIn(0f, 1f)
+                            val outP = if (ov.transitionStyle == "none" || ov.durationSec <= 0.05f) 1f else ((endS - globalPlaySec) / transDur).coerceIn(0f, 1f)
+                            val easeIn = 1f - (1f - inP) * (1f - inP) * (1f - inP)
+                            val easeOut = 1f - (1f - outP) * (1f - outP)
+
+                            var ovAlpha = (easeIn * easeOut).coerceIn(0f, 1f)
+                            var ovDx = 0f
+                            var ovDy = 0f
+                            var ovScale = 1f
+                            var visText = ov.text
+                            when (ov.transitionStyle) {
+                                "none" -> ovAlpha = 1f
+                                "slide_up" -> ovDy = (1f - easeIn) * 34f - (1f - easeOut) * 18f
+                                "slide_left" -> ovDx = (1f - easeIn) * 52f - (1f - easeOut) * 28f
+                                "zoom_in" -> ovScale = 0.78f + 0.22f * easeIn
+                                "typewriter" -> {
+                                    val typeDur = kotlin.math.min(1.2f, (endS - startS) * 0.45f).coerceAtLeast(0.3f)
+                                    val tp = ((globalPlaySec - startS) / typeDur).coerceIn(0f, 1f)
+                                    val cnt = kotlin.math.max(1, (ov.text.length * tp).toInt().coerceAtMost(ov.text.length))
+                                    visText = ov.text.substring(0, cnt)
+                                    ovAlpha = easeOut
+                                }
+                            }
+
                             val ovFontFam = remember(ov.fontId, ov.bold) {
                                 FontFamily(TextOverlayRenderer.resolveTypeface(context, ov.fontId, ov.bold))
                             }
@@ -1289,7 +1368,7 @@ fun FullSequencePreviewDialog(
                             val pxX = (previewStageSize.width * (ov.posXPct / 100f)).roundToInt()
                             val pxY = (previewStageSize.height * (ov.posYPct / 100f)).roundToInt()
                             Text(
-                                text = ov.text,
+                                text = visText,
                                 color = Color(ov.colorHex),
                                 fontFamily = ovFontFam,
                                 fontSize = (15f * (ov.fontSizePct / 100f)).coerceIn(10f, 26f).sp,
@@ -1297,6 +1376,13 @@ fun FullSequencePreviewDialog(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .offset { IntOffset(pxX - boxSz.width / 2, pxY - boxSz.height / 2) }
+                                    .graphicsLayer(
+                                        alpha = ovAlpha,
+                                        translationX = ovDx,
+                                        translationY = ovDy,
+                                        scaleX = ovScale,
+                                        scaleY = ovScale
+                                    )
                                     .onSizeChanged { overlayBoxSizes[ov.id] = it }
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(
@@ -1337,8 +1423,13 @@ fun FullSequencePreviewDialog(
                     selected = false,
                     onClick = {
                         currentIdx = 0
+                        globalPlaySec = 0f
                         videoPlayer.seekTo(0, 0L)
-                        musicPlayer?.seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
+                        if (doc.musicPlan.segments.isNotEmpty()) {
+                            musicPlayer?.seekTo(0, 0L)
+                        } else {
+                            musicPlayer?.seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
+                        }
                         videoPlayer.playWhenReady = true
                         musicPlayer?.playWhenReady = true
                         isPlaying = true
@@ -1483,6 +1574,43 @@ fun QuickOverlayEditBottomSheet(
                     onClick = { onUpdate(overlay.copy(bold = !overlay.bold)) },
                     accentColor = TealAccent
                 )
+            }
+
+            // Duration & Entrance/Exit Transition Controls
+            val durStr = if (overlay.durationSec <= 0.05f) "全片常駐" else "持續 ${"%.1f".format(overlay.durationSec)}s"
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("出現秒數：${"%.1f".format(overlay.startSec)}s", fontSize = 11.sp, color = MutedText)
+                    Slider(
+                        value = overlay.startSec.coerceIn(0f, 120f),
+                        onValueChange = { v -> onUpdate(overlay.copy(startSec = (v * 2f).roundToInt() / 2f)) },
+                        valueRange = 0f..120f,
+                        colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("持續時間：$durStr", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = overlay.durationSec.coerceIn(0f, 15f),
+                        onValueChange = { v ->
+                            val snapped = if (v < 0.4f) 0f else (v * 2f).roundToInt() / 2f
+                            onUpdate(overlay.copy(durationSec = snapped))
+                        },
+                        valueRange = 0f..15f,
+                        colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                    )
+                }
+            }
+            Text("✨ 字卡轉場動畫", fontSize = 11.sp, color = AmberAccent, fontWeight = FontWeight.SemiBold)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioCatalogs.TEXT_TRANSITIONS.forEach { (id, lbl) ->
+                    StudioPill(
+                        label = lbl,
+                        selected = overlay.transitionStyle == id,
+                        onClick = { onUpdate(overlay.copy(transitionStyle = id)) },
+                        accentColor = AmberAccent
+                    )
+                }
             }
         }
     }

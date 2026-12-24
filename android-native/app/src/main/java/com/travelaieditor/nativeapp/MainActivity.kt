@@ -688,9 +688,45 @@ private fun SelectsSubScreen(
                             .border(if (s.mustInclude) 1.6.dp else 1.dp, if (s.mustInclude) AmberAccent else BorderCol, RoundedCornerShape(14.dp))
                             .clickable { peekSelectId = s.id }
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth().height(98.dp).background(Color.Black)) {
+                        Box(modifier = Modifier.fillMaxWidth().height(104.dp).background(Color.Black)) {
                             if (s.thumbnail != null) {
                                 Image(bitmap = s.thumbnail.asImageBitmap(), contentDescription = s.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            }
+                            // Top-Left Frosted Score Badge
+                            val scoreInt = (s.highlightScore * 100f).toInt().coerceIn(1, 99)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(Color(0xCC090C12))
+                                    .border(0.8.dp, if (scoreInt >= 70) AmberAccent else Color(0x33FFFFFF), RoundedCornerShape(99.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("★ $scoreInt", fontSize = 9.5.sp, color = if (scoreInt >= 70) AmberAccent else Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            // Top-Right AI Identity / Subject Badge
+                            val aiBadgeText = when {
+                                s.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST -> "⭐主角"
+                                s.detectedSignText.isNotBlank() -> "🪧地標"
+                                s.audioSceneTag == "laughter" -> "🎙️歡笑"
+                                else -> "${s.subjectType.icon}${s.subjectType.label.take(2)}"
+                            }
+                            val aiBadgeCol = when {
+                                s.subjectType == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT -> DangerRed
+                                s.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST -> AmberAccent
+                                else -> TealAccent
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(Color(0xCC090C12))
+                                    .border(0.8.dp, aiBadgeCol.copy(alpha = 0.7f), RoundedCornerShape(99.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(aiBadgeText, fontSize = 9.sp, color = aiBadgeCol, fontWeight = FontWeight.Bold)
                             }
                             Box(
                                 modifier = Modifier
@@ -751,13 +787,14 @@ private fun DirectorTimelineScreen(
     var quickEditOverlayId by remember { mutableStateOf<String?>(null) }
     val activeLutFilter = remember(doc.lutId, doc.lutIntensity) { lutPreviewColorFilter(doc.lutId, doc.lutIntensity) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 78.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
         // Quick Action Header
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -943,7 +980,9 @@ private fun DirectorTimelineScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        if (activeMusic != null) {
+                        if (doc.musicPlan.segments.isNotEmpty()) {
+                            "🎵 音軌：🔗 ${doc.musicPlan.segments.size} 段串接配樂"
+                        } else if (activeMusic != null) {
                             val aCnt = doc.musicPlan.userAnchors.size
                             "🎵 音軌：${activeMusic.displayName.take(14)}" + if (aCnt > 0) " · 📍${aCnt}錨" else ""
                         } else "🎵 音軌：尚未加入配樂",
@@ -1062,7 +1101,8 @@ private fun DirectorTimelineScreen(
                             ) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(Color(ov.colorHex)))
                                 Text(
-                                    ov.text.replace("\n", " ").take(10).ifBlank { "空白字卡" },
+                                    ov.text.replace("\n", " ").take(10).ifBlank { "空白字卡" } +
+                                        if (ov.durationSec > 0.05f) " (${"%.0f".format(ov.durationSec)}s)" else "",
                                     fontSize = 11.sp,
                                     color = TextPrimary,
                                     fontWeight = FontWeight.SemiBold
@@ -1081,6 +1121,43 @@ private fun DirectorTimelineScreen(
                     }
                 }
             }
+        }
+        }
+
+        // Sticky Glass Bottom Action Bar (Always 1-tap access to AI Review, Variation & Full Preview!)
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xEE101622))
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StudioGradientButton(
+                text = if (state.isReviewingDirector) "🧠 AI 審片中..." else "🧠 AI 審片",
+                onClick = { vm.runAiDirector(nextVariation = false) },
+                enabled = !state.isReviewingDirector,
+                modifier = Modifier.weight(1.3f),
+                isTeal = true
+            )
+            StudioPill(
+                label = "🎲 變奏",
+                selected = false,
+                onClick = { if (!state.isReviewingDirector) vm.runAiDirector(nextVariation = true) },
+                accentColor = BlueAccent,
+                modifier = Modifier.weight(0.85f)
+            )
+            StudioPill(
+                label = "▶ 預覽",
+                selected = doc.clips.isNotEmpty(),
+                onClick = { if (doc.clips.isNotEmpty()) onOpenFullPreview() },
+                accentColor = BlueAccent,
+                modifier = Modifier.weight(0.85f)
+            )
         }
     }
 
@@ -1525,6 +1602,29 @@ private fun ExportStudioScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("🎬 成片總覽與全片預覽", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
                 StudioBadge(text = "${doc.clips.size} 鏡 · ${"%.1f".format(doc.totalPlaySec)}s", color = TealAccent)
+            }
+            // Visual 4-Tile Export Spec Dashboard (Resolution / FPS / Bitrate / Estimated File Size)
+            val estFileMb = ((estMbps.toFloat() / 8f) * doc.totalPlaySec.coerceAtLeast(1f)).toInt().coerceAtLeast(1)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "解析度" to (if (export4K) "4K UHD" else "1080p"),
+                    "幀率" to "${doc.exportFps} fps",
+                    "位元率" to "${estMbps}M",
+                    "預估大小" to "≈${estFileMb}MB"
+                ).forEach { (k, v) ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ElevBg)
+                            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(10.dp))
+                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(k, fontSize = 9.5.sp, color = MutedText)
+                        Text(v, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent, maxLines = 1)
+                    }
+                }
             }
             Column(
                 modifier = Modifier

@@ -110,6 +110,28 @@ data class RapidBurstZone(
     val hits: List<Float> // 2..4 tightly packed drum/strum hit timestamps
 )
 
+data class MusicStartSuggestion(
+    val startSec: Float,
+    val suggestedEndSec: Float,
+    val label: String,
+    val reason: String,
+    val colorHex: Long
+)
+
+data class MusicSegment(
+    val id: String = UUID.randomUUID().toString(),
+    val musicId: String,
+    val displayName: String,
+    val uri: Uri,
+    val sourceDurationSec: Float,
+    val startSec: Float = 0f,
+    val endSec: Float = 60f,
+    val gain: Float = 0.72f,
+    val crossfadeSec: Float = 1.2f
+) {
+    val playDurationSec: Float get() = (endSec - startSec).coerceAtLeast(1.5f)
+}
+
 data class MusicItem(
     val id: String = UUID.randomUUID().toString(),
     val uri: Uri,
@@ -129,7 +151,8 @@ data class MusicItem(
     val outroStartSec: Float = 0f,
     val strongDownbeats: List<Float> = emptyList(),   // Bar-1 heavy downbeats (重拍)
     val pauseStutterPoints: List<Float> = emptyList(),// Sudden quiet pause/stutter drops (卡頓點)
-    val dynamicShiftPoints: List<Float> = emptyList() // Quiet<->Loud volume shifts (大小聲轉換點)
+    val dynamicShiftPoints: List<Float> = emptyList(),// Quiet<->Loud volume shifts (大小聲轉換點)
+    val startSuggestions: List<MusicStartSuggestion> = emptyList() // Color-coded AI-recommended song entry points!
 )
 
 enum class ShotScale(val label: String) {
@@ -261,7 +284,10 @@ data class TextOverlayLayer(
     val posXPct: Float = 50f,
     val posYPct: Float = 18f,
     val bold: Boolean = true,
-    val enabled: Boolean = true
+    val enabled: Boolean = true,
+    val startSec: Float = 0f,           // When this text card appears in the timeline
+    val durationSec: Float = 0f,        // 0f = full video; >0f = exact display duration in seconds
+    val transitionStyle: String = "fade"// none | fade | slide_up | slide_left | zoom_in | typewriter
 )
 
 data class MusicPlan(
@@ -271,7 +297,8 @@ data class MusicPlan(
     val fadeInSec: Float = 0.6f,
     val fadeOutSec: Float = 1.6f,
     val duckingEnabled: Boolean = true,
-    val userAnchors: List<Float> = emptyList() // User-tapped custom beat/cut anchor timestamps (in song seconds)
+    val userAnchors: List<Float> = emptyList(), // User-tapped custom beat/cut anchor timestamps (in song seconds)
+    val segments: List<MusicSegment> = emptyList() // Multi-segment chained BGM for 3m..20m+ feature films!
 )
 
 enum class HookStyle(val id: String, val label: String) {
@@ -483,6 +510,15 @@ object StudioCatalogs {
         TransitionPreset("film_flash", "底片過曝閃光", "風格光效"),
         TransitionPreset("halftone_fade", "柔光微粒淡入", "風格光效"),
         TransitionPreset("kaleidoscope", "萬花筒光影", "風格光效")
+    )
+
+    val TEXT_TRANSITIONS: List<Pair<String, String>> = listOf(
+        "fade" to "✨ 柔光淡入淡出",
+        "slide_up" to "⬆️ 下方電影滑入",
+        "slide_left" to "⬅️ 右側俐落切入",
+        "zoom_in" to "🔍 微縮放彈入",
+        "typewriter" to "⌨️ 打字機逐字浮現",
+        "none" to "⏹️ 無動畫（常駐）"
     )
 
     fun lutById(id: String): LutPreset = LUTS.firstOrNull { it.id == id } ?: LUTS.first()

@@ -72,6 +72,7 @@ fun DirectorAndMusicPanel(
     val doc = state.timeline
     val music = doc.musicPlan.musicItem
     var showMusicDrawer by remember { mutableStateOf(music != null && doc.clips.isEmpty()) }
+    var showDirectorDrawer by remember { mutableStateOf(doc.clips.isEmpty()) }
     var showAdvancedDirector by remember { mutableStateOf(false) }
 
     // STEP 1: Music-First Setup & Custom Beat Anchors (ALWAYS before AI Director!)
@@ -147,20 +148,48 @@ fun DirectorAndMusicPanel(
         }
     }
 
-    // STEP 2: AI Director Parameters & 6-Stage Review Pipeline
+    // STEP 2: AI Director Parameters & 6-Stage Review Pipeline (Collapsible Drawer so Timeline stays front-and-center!)
+    val directorExpanded = showDirectorDrawer || doc.clips.isEmpty() || state.isReviewingDirector
     StudioCard {
-        Text(
-            "步驟 2 · 🤖 AI 導演參數與 6 階段審片",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = BlueAccent
-        )
-        AiDirectorSection(
-            state = state,
-            vm = vm,
-            showAdvancedDirector = showAdvancedDirector,
-            onToggleAdvanced = { showAdvancedDirector = !showAdvancedDirector }
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showDirectorDrawer = !showDirectorDrawer },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "步驟 2 · 🤖 AI 導演參數與 6 階段審片",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BlueAccent
+                )
+                val durStr = if (doc.targetDurationSec >= 60 && doc.targetDurationSec % 60 == 0) "${doc.targetDurationSec / 60}分" else "${doc.targetDurationSec}s"
+                val arStr = if (doc.aspectRatio == AspectRatioMode.PORTRAIT_9_16) "9:16" else "16:9"
+                Text(
+                    "${doc.theme.label} · $arStr · $durStr · ${doc.pacingDensity.label}(${doc.pacingDensity.beatsPerCut}拍)",
+                    fontSize = 11.sp,
+                    color = MutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            StudioPill(
+                label = if (directorExpanded) "收起參數" else "展開調整",
+                selected = !directorExpanded,
+                onClick = { showDirectorDrawer = !showDirectorDrawer },
+                accentColor = BlueAccent
+            )
+        }
+        if (directorExpanded) {
+            AiDirectorSection(
+                state = state,
+                vm = vm,
+                showAdvancedDirector = showAdvancedDirector,
+                onToggleAdvanced = { showAdvancedDirector = !showAdvancedDirector }
+            )
+        }
     }
 }
 
@@ -225,7 +254,13 @@ private fun AiDirectorSection(
                     }
                 }
 
-                Text("期望成片時長：${doc.targetDurationSec} 秒", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                var showCustomDur by remember { mutableStateOf(doc.targetDurationSec > 300) }
+                val durDisplay = if (doc.targetDurationSec >= 60) {
+                    val m = doc.targetDurationSec / 60
+                    val s = doc.targetDurationSec % 60
+                    if (s == 0) "${m} 分鐘（${doc.targetDurationSec} 秒）" else "${m} 分 ${s} 秒"
+                } else "${doc.targetDurationSec} 秒"
+                Text("期望成片時長：$durDisplay", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -234,9 +269,60 @@ private fun AiDirectorSection(
                         val lbl = if (sec >= 60 && sec % 60 == 0) "${sec / 60}分" else "${sec}s"
                         StudioPill(
                             label = lbl,
-                            selected = doc.targetDurationSec == sec,
-                            onClick = { vm.updateTimeline { it.copy(targetDurationSec = sec) } }
+                            selected = !showCustomDur && doc.targetDurationSec == sec,
+                            onClick = {
+                                showCustomDur = false
+                                vm.updateTimeline { it.copy(targetDurationSec = sec) }
+                            }
                         )
+                    }
+                    StudioPill(
+                        label = if (doc.targetDurationSec > 300) "⚙️ 自訂(${doc.targetDurationSec / 60}分)" else "⚙️ 自訂長片",
+                        selected = showCustomDur || doc.targetDurationSec > 300,
+                        onClick = { showCustomDur = !showCustomDur },
+                        accentColor = AmberAccent
+                    )
+                }
+                if (showCustomDur) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(BgElev)
+                            .border(1.dp, AmberAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🎬 自訂長片時長（15 秒 – 20 分鐘）", fontSize = 11.sp, color = AmberAccent, fontWeight = FontWeight.Bold)
+                            Text(durDisplay, fontSize = 11.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                        }
+                        Slider(
+                            value = doc.targetDurationSec.toFloat().coerceIn(15f, 1200f),
+                            onValueChange = { v ->
+                                val rounded = ((v / 5f).roundToInt() * 5).coerceIn(15, 1200)
+                                vm.updateTimeline { it.copy(targetDurationSec = rounded) }
+                            },
+                            valueRange = 15f..1200f,
+                            colors = SliderDefaults.colors(thumbColor = AmberAccent, activeTrackColor = AmberAccent)
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            listOf(360 to "6分", 480 to "8分", 600 to "10分大片", 900 to "15分紀錄", 1200 to "20分").forEach { (sec, lbl) ->
+                                StudioPill(
+                                    label = lbl,
+                                    selected = doc.targetDurationSec == sec,
+                                    onClick = { vm.updateTimeline { it.copy(targetDurationSec = sec) } },
+                                    accentColor = AmberAccent
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -794,8 +880,12 @@ private fun MusicFineTunePanel(
                     val hasStrongDrum = music.transients.any { tr ->
                         tr.strength >= 0.65f && abs(tr.timeSec - barSec) <= barSpan * 0.55f
                     }
+                    val sugMatch = music.startSuggestions.firstOrNull { sg ->
+                        abs(sg.startSec - barSec) <= max(0.9f, barSpan * 0.65f)
+                    }
                     val barColor = when {
                         isUserAnchorBar -> Color(0xFF38BDF8)
+                        sugMatch != null -> Color(sugMatch.colorHex)
                         isRapidBurstBar -> DangerRed
                         isStutterBar -> Color(0xFFC084FC)
                         isDynamicShiftBar -> Color(0xFF4ADE80)
@@ -814,6 +904,28 @@ private fun MusicFineTunePanel(
                                 toggleAnchorAt(barSec)
                                 vm.notify("📍 已切換錨點：${formatSec(barSec)}")
                             }
+                    )
+                }
+            }
+        }
+
+        if (music.startSuggestions.isNotEmpty()) {
+            Text("🎨 AI 智慧推薦起點（點一下套用最佳起迄段落）", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                music.startSuggestions.forEach { sg ->
+                    val isNear = abs(plan.startOffsetSec - sg.startSec) <= 1.2f
+                    StudioPill(
+                        label = "● ${sg.label} ${formatSec(sg.startSec)}→${formatSec(sg.suggestedEndSec)}",
+                        selected = isNear,
+                        onClick = {
+                            vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(startOffsetSec = sg.startSec)) }
+                            if (isAuditioning) auditionPlayer.seekTo((sg.startSec * 1000f).toLong())
+                            vm.notify("🎵 已切換至「${sg.label}」(${formatSec(sg.startSec)})：${sg.reason}")
+                        },
+                        accentColor = Color(sg.colorHex)
                     )
                 }
             }
@@ -951,6 +1063,132 @@ private fun MusicFineTunePanel(
                 valueRange = 0f..5f,
                 colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
             )
+        }
+    }
+
+    // Multi-Segment Chained Music Panel (for 3m..20m+ feature films!)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(BgElev)
+            .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        val segTotalSec = plan.segments.sumOf { it.playDurationSec.toDouble() }.toFloat()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (plan.segments.isEmpty()) "🔗 音樂接續與長片分段（目前單曲模式）"
+                else "🔗 已接續 ${plan.segments.size} 段配樂（總長 ${formatSec(segTotalSec)}）",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = TealAccent
+            )
+        }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioPill(
+                label = "➕ 接續本曲段落",
+                selected = true,
+                onClick = {
+                    val nextStart = music.startSuggestions.firstOrNull { it.startSec > 8f }?.startSec ?: 0f
+                    vm.addMusicSegment(music, startSec = nextStart, endSec = music.durationSec)
+                },
+                accentColor = TealAccent
+            )
+            if (state.musicList.size > 1) {
+                state.musicList.filter { it.id != music.id }.take(3).forEach { other ->
+                    StudioPill(
+                        label = "➕ 接續 ${other.displayName.take(8)}",
+                        selected = false,
+                        onClick = { vm.addMusicSegment(other, startSec = 0f, endSec = other.durationSec) },
+                        accentColor = BlueAccent
+                    )
+                }
+            }
+            StudioPill(
+                label = "✨ 自動延伸覆蓋全片",
+                selected = false,
+                onClick = { vm.autoExtendMusicToTargetDuration() },
+                accentColor = AmberAccent
+            )
+        }
+
+        if (plan.segments.isNotEmpty()) {
+            plan.segments.forEachIndexed { sIdx, seg ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(CardBottom)
+                        .border(1.dp, BorderCol, RoundedCornerShape(9.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "#${sIdx + 1} ${seg.displayName.take(14)} · ${formatSec(seg.startSec)}→${formatSec(seg.endSec)} (${seg.playDurationSec.toInt()}s)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "✕ 移除",
+                            fontSize = 10.sp,
+                            color = DangerRed,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { vm.removeMusicSegment(seg.id) }
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("起點 ${formatSec(seg.startSec)}", fontSize = 10.sp, color = MutedText)
+                            Slider(
+                                value = seg.startSec.coerceIn(0f, max(1f, seg.endSec - 3f)),
+                                onValueChange = { v ->
+                                    vm.updateMusicSegment(seg.id) { it.copy(startSec = v.coerceAtMost(it.endSec - 3f)) }
+                                },
+                                valueRange = 0f..max(1f, seg.sourceDurationSec - 3f),
+                                colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("終點 ${formatSec(seg.endSec)}", fontSize = 10.sp, color = MutedText)
+                            Slider(
+                                value = seg.endSec.coerceIn(minOf(seg.sourceDurationSec, seg.startSec + 3f), seg.sourceDurationSec),
+                                onValueChange = { v ->
+                                    vm.updateMusicSegment(seg.id) { it.copy(endSec = v.coerceAtLeast(it.startSec + 3f)) }
+                                },
+                                valueRange = 3f..max(4f, seg.sourceDurationSec),
+                                colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
+                            )
+                        }
+                    }
+                    Text("交叉淡入淡出：${"%.1f".format(seg.crossfadeSec)}s", fontSize = 10.sp, color = MutedText)
+                    Slider(
+                        value = seg.crossfadeSec.coerceIn(0f, 3.5f),
+                        onValueChange = { v ->
+                            vm.updateMusicSegment(seg.id) { it.copy(crossfadeSec = (v * 10f).roundToInt() / 10f) }
+                        },
+                        valueRange = 0f..3.5f,
+                        colors = SliderDefaults.colors(thumbColor = AmberAccent, activeTrackColor = AmberAccent)
+                    )
+                }
+            }
         }
     }
 }
@@ -1152,6 +1390,58 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
             valueRange = 50f..220f,
             colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
         )
+
+        // Text Card Timing (Start + Duration) & Entrance/Exit Transition Effects!
+        val filmMax = max(10f, doc.totalPlaySec)
+        val durLabel = if (selectedOv.durationSec <= 0.05f) "全片常駐" else "持續 ${"%.1f".format(selectedOv.durationSec)} 秒"
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("出現時間：${"%.1f".format(selectedOv.startSec)}s", fontSize = 11.sp, color = MutedText)
+                Slider(
+                    value = selectedOv.startSec.coerceIn(0f, filmMax),
+                    onValueChange = { v ->
+                        val snapped = (v * 2f).roundToInt() / 2f
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(startSec = snapped) else it })
+                        }
+                    },
+                    valueRange = 0f..filmMax,
+                    colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text("持續時間：$durLabel", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                Slider(
+                    value = selectedOv.durationSec.coerceIn(0f, 15f),
+                    onValueChange = { v ->
+                        val snapped = if (v < 0.4f) 0f else (v * 2f).roundToInt() / 2f
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(durationSec = snapped) else it })
+                        }
+                    },
+                    valueRange = 0f..15f,
+                    colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                )
+            }
+        }
+        Text("✨ 字卡進出場轉場特效", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioCatalogs.TEXT_TRANSITIONS.forEach { (id, lbl) ->
+                StudioPill(
+                    label = lbl,
+                    selected = selectedOv.transitionStyle == id,
+                    onClick = {
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(transitionStyle = id) else it })
+                        }
+                    },
+                    accentColor = AmberAccent
+                )
+            }
+        }
     }
 }
 

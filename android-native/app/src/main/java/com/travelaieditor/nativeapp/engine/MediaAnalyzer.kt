@@ -1246,6 +1246,50 @@ object MediaAnalyzer {
             }
         }
 
+        // Compute AI-Recommended Color-Coded Song Start Points (3..5 musical entry candidates!)
+        fun bestEndAfter(startS: Float): Float {
+            val targetEnd = (startS + 60f).coerceAtMost(durSec)
+            val snapPhrase = phrasePoints.firstOrNull { it >= startS + 25f && abs(it - targetEnd) <= 12f }
+            return (snapPhrase ?: if (outroStartSec > startS + 20f) outroStartSec else targetEnd)
+                .coerceIn(min(durSec, startS + 10f), durSec)
+        }
+        val startSuggestions = mutableListOf<com.travelaieditor.nativeapp.model.MusicStartSuggestion>()
+        fun addSuggestion(startS: Float, label: String, reason: String, colorHex: Long) {
+            val clamped = startS.coerceIn(0f, max(0f, durSec - 10f))
+            if (startSuggestions.none { abs(it.startSec - clamped) < 5.5f }) {
+                startSuggestions.add(
+                    com.travelaieditor.nativeapp.model.MusicStartSuggestion(
+                        startSec = (clamped * 10f).toInt() / 10f,
+                        suggestedEndSec = (bestEndAfter(clamped) * 10f).toInt() / 10f,
+                        label = label,
+                        reason = reason,
+                        colorHex = colorHex
+                    )
+                )
+            }
+        }
+        // 🟢 1. Natural Intro Entry
+        val firstAudible = energyCurve.indexOfFirst { it >= 0.14f }.takeIf { it in 0..8 }?.toFloat() ?: 0f
+        addSuggestion(firstAudible, "自然前奏", "從前奏淡入，適合完整故事敘事", 0xFF34D399)
+        // 🟡 2. Chorus / Pre-Drop Climax Entry
+        val chorusStart = if (preDropBreathSec > 2f) preDropBreathSec else (dropSec - 1.5f).coerceAtLeast(0f)
+        addSuggestion(chorusStart, "副歌爆發", "進高潮前呼吸點切入，前3秒最吸睛", 0xFFFBBF24)
+        // 🔵 3. Verse / Dynamic Shift Entry
+        val shiftStart = dynamicShiftPoints.firstOrNull { it in 6f..(durSec * 0.72f) }
+            ?: introEndSec.coerceIn(4f, max(5f, durSec * 0.5f))
+        addSuggestion(shiftStart, "旋律轉折", "主歌進拍或大小聲轉折點，過渡自然", 0xFF38BDF8)
+        // 🟣 4. Heavy Downbeat / Rapid-Burst Entry
+        val beatStart = detectedRapidBursts.firstOrNull()?.startSec
+            ?: strongDownbeats.firstOrNull { it >= 10f && it <= durSec * 0.78f }
+        if (beatStart != null) {
+            addSuggestion(beatStart, "重拍節奏", "鼓點最紮實的段落，適合動感快剪", 0xFFA78BFA)
+        }
+        // 🟠 5. Warm Mid-Song Bridge Entry (great for 2nd segment chaining!)
+        val midPhrase = phrasePoints.firstOrNull { it in (durSec * 0.42f)..(durSec * 0.72f) }
+        if (midPhrase != null) {
+            addSuggestion(midPhrase, "中段延伸", "樂句呼吸完整，適合接續或溫柔中段", 0xFFFB923C)
+        }
+
         MusicItem(
             uri = uri,
             displayName = name,
@@ -1264,7 +1308,8 @@ object MediaAnalyzer {
             outroStartSec = outroStartSec,
             strongDownbeats = strongDownbeats,
             pauseStutterPoints = pauseStutterPoints,
-            dynamicShiftPoints = dynamicShiftPoints
+            dynamicShiftPoints = dynamicShiftPoints,
+            startSuggestions = startSuggestions.sortedBy { it.startSec }
         )
     }
 }

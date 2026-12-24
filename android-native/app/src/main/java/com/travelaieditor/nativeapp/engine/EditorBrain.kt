@@ -261,7 +261,7 @@ object EditorBrain {
         val rawUsable = selects.filter { !it.excluded || it.mustInclude }
         if (rawUsable.isEmpty()) return current
 
-        val targetSec = current.targetDurationSec.coerceIn(10, 300).toFloat()
+        val targetSec = current.targetDurationSec.coerceIn(10, 1200).toFloat()
         val flexBudget = targetSec * 1.06f
 
         val music = current.musicPlan.musicItem
@@ -1661,7 +1661,7 @@ object EditorBrain {
 
         val selectScoreMap = rawUsable.associate { it.id to it.highlightScore }
         val learned = context?.let { AestheticMemory.getSelfLearnedWeights(it) } ?: SelfLearnedWeights()
-        val targetSec = current.targetDurationSec.coerceIn(10, 300).toFloat()
+        val targetSec = current.targetDurationSec.coerceIn(10, 1200).toFloat()
         val music = current.musicPlan.musicItem
         val musicOffset = current.musicPlan.startOffsetSec
         val shiftedTransients = (music?.transients ?: emptyList())

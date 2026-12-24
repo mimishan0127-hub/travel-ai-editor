@@ -38,7 +38,9 @@ data class DraftSummary(
     val name: String,
     val videoCount: Int,
     val clipCount: Int,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    val totalPlaySec: Float = 0f,
+    val coverThumbPath: String? = null
 )
 
 data class LoadedDraft(
@@ -61,22 +63,71 @@ object DraftStore {
         return dir
     }
 
+    private fun thumbsDir(context: Context): File {
+        val dir = File(context.cacheDir, "thumbs")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun thumbCacheFile(context: Context, uriStr: String, secInt: Int): File {
+        val hash = "${uriStr}|$secInt".hashCode().toUInt().toString(16)
+        return File(thumbsDir(context), "t_$hash.jpg")
+    }
+
     fun listDrafts(context: Context): List<DraftSummary> {
         val files = draftsDir(context).listFiles { f -> f.extension == "json" } ?: return emptyList()
         return files.mapNotNull { file ->
             try {
                 val obj = JSONObject(file.readText(Charsets.UTF_8))
+                val tl = obj.optJSONObject("timeline")
+                val cArr = tl?.optJSONArray("clips")
+                var totalSec = 0f
+                var coverPath: String? = null
+                if (cArr != null && cArr.length() > 0) {
+                    for (i in 0 until cArr.length()) {
+                        val c = cArr.getJSONObject(i)
+                        val dur = (c.optDouble("outSec", 3.0) - c.optDouble("inSec", 0.0)).coerceAtLeast(0.5)
+                        val spd = c.optDouble("speed", 1.0).coerceAtLeast(0.5)
+                        totalSec += (dur / spd).toFloat()
+                    }
+                    val firstC = cArr.getJSONObject(0)
+                    val fUri = firstC.optString("uri", "")
+                    val midSec = ((firstC.optDouble("inSec", 0.0) + firstC.optDouble("outSec", 3.0)) * 0.5).toInt()
+                    val cf = thumbCacheFile(context, fUri, midSec)
+                    if (cf.exists()) coverPath = cf.absolutePath
+                }
                 DraftSummary(
                     id = obj.getString("id"),
                     name = obj.optString("name", "未命名專案"),
                     videoCount = obj.optJSONArray("videos")?.length() ?: 0,
-                    clipCount = obj.optJSONObject("timeline")?.optJSONArray("clips")?.length() ?: 0,
-                    updatedAtMs = obj.optLong("updatedAtMs", file.lastModified())
+                    clipCount = cArr?.length() ?: 0,
+                    updatedAtMs = obj.optLong("updatedAtMs", file.lastModified()),
+                    totalPlaySec = totalSec,
+                    coverThumbPath = coverPath
                 )
             } catch (_: Exception) {
                 null
             }
         }.sortedByDescending { it.updatedAtMs }
+    }
+
+    fun duplicateDraft(context: Context, draftId: String): String? {
+        val src = File(draftsDir(context), "$draftId.json")
+        if (!src.exists()) return null
+        return try {
+            val obj = JSONObject(src.readText(Charsets.UTF_8))
+            val newId = java.util.UUID.randomUUID().toString()
+            val oldName = obj.optString("name", "旅遊草稿")
+            val newName = "${oldName.take(18)} (A/B副本)"
+            obj.put("id", newId)
+            obj.put("name", newName)
+            obj.put("updatedAtMs", System.currentTimeMillis())
+            obj.optJSONObject("timeline")?.put("projectName", newName)
+            File(draftsDir(context), "$newId.json").writeText(obj.toString(), Charsets.UTF_8)
+            newId
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun deleteDraft(context: Context, draftId: String) {
@@ -164,6 +215,7 @@ object DraftStore {
                         })
                     }
                     put("startSuggestions", sugArr)
+                    put("moodLabel", m.moodLabel)
                 })
             }
             root.put("musicList", mArr)
@@ -213,6 +265,8 @@ object DraftStore {
                     put("focusEndX", s.focusEndX.toDouble())
                     put("sceneGroupId", s.sceneGroupId)
                     put("colorSig", JSONArray(s.colorSig.map { it.toDouble() }))
+                    put("faceSig", JSONArray(s.faceSig.map { it.toDouble() }))
+                    put("semanticSig", JSONArray(s.semanticSig.map { it.toDouble() }))
                     put("summary", s.summary)
                     put("mustInclude", s.mustInclude)
                     put("excluded", s.excluded)
@@ -257,6 +311,8 @@ object DraftStore {
                 put("exportCleanCopy", timeline.exportCleanCopy)
                 put("exportDualAspect", timeline.exportDualAspect)
                 put("muteAllOriginalAudio", timeline.muteAllOriginalAudio)
+                put("windNoiseFilterEnabled", timeline.windNoiseFilterEnabled)
+                put("autoDynamicPacing", timeline.autoDynamicPacing)
                 put("directorNote", timeline.directorNote)
                 put("ratioReport", timeline.ratioReport)
                 put("reviewScore", timeline.reviewScore)
@@ -374,20 +430,33 @@ object DraftStore {
             val thumbCache = mutableMapOf<String, Bitmap?>()
 
             fun getThumb(uriStr: String, sec: Float): Bitmap? {
-                val key = "$uriStr|${sec.toInt()}"
+                val secInt = sec.toInt()
+                val key = "$uriStr|$secInt"
                 if (thumbCache.containsKey(key)) return thumbCache[key]
+                val diskFile = thumbCacheFile(context, uriStr, secInt)
+                if (diskFile.exists() && diskFile.length() > 100L) {
+                    val decoded = try { android.graphics.BitmapFactory.decodeFile(diskFile.absolutePath) } catch (_: Exception) { null }
+                    if (decoded != null) {
+                        thumbCache[key] = decoded
+                        return decoded
+                    }
+                }
                 val bmp = try {
                     val mmr = MediaMetadataRetriever()
                     mmr.setDataSource(context, Uri.parse(uriStr))
                     val raw = mmr.getFrameAtTime((sec * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     mmr.release()
                     raw?.let {
-                        if (it.width > 300) {
+                        val res = if (it.width > 300) {
                             val h = max(1, (it.height * (300f / it.width)).toInt())
                             val scaled = Bitmap.createScaledBitmap(it, 300, h, true)
                             if (scaled != it) it.recycle()
                             scaled
                         } else it
+                        try {
+                            diskFile.outputStream().use { os -> res.compress(Bitmap.CompressFormat.JPEG, 82, os) }
+                        } catch (_: Exception) {}
+                        res
                     }
                 } catch (_: Exception) {
                     null
@@ -486,7 +555,8 @@ object DraftStore {
                         strongDownbeats = List(sdArr.length()) { idx -> sdArr.optDouble(idx, 0.0).toFloat() },
                         pauseStutterPoints = List(psArr.length()) { idx -> psArr.optDouble(idx, 0.0).toFloat() },
                         dynamicShiftPoints = List(dsArr.length()) { idx -> dsArr.optDouble(idx, 0.0).toFloat() },
-                        startSuggestions = suggestions
+                        startSuggestions = suggestions,
+                        moodLabel = o.optString("moodLabel", "")
                     )
                 )
             }
@@ -542,6 +612,8 @@ object DraftStore {
                         focusEndX = o.optDouble("focusEndX", o.optDouble("focusX", 0.5)).toFloat(),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         colorSig = (o.optJSONArray("colorSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
+                        faceSig = (o.optJSONArray("faceSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
+                        semanticSig = (o.optJSONArray("semanticSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
                         summary = o.optString("summary", ""),
                         thumbnail = getThumb(uriStr, (inS + outS) * 0.5f),
                         mustInclude = o.optBoolean("mustInclude", false),
@@ -700,6 +772,8 @@ object DraftStore {
                 exportCleanCopy = tlObj.optBoolean("exportCleanCopy", false),
                 exportDualAspect = tlObj.optBoolean("exportDualAspect", false),
                 muteAllOriginalAudio = tlObj.optBoolean("muteAllOriginalAudio", false),
+                windNoiseFilterEnabled = tlObj.optBoolean("windNoiseFilterEnabled", true),
+                autoDynamicPacing = tlObj.optBoolean("autoDynamicPacing", true),
                 overlays = overlays,
                 musicPlan = musicPlan,
                 clips = clips,

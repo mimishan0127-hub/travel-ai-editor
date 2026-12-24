@@ -152,7 +152,8 @@ data class MusicItem(
     val strongDownbeats: List<Float> = emptyList(),   // Bar-1 heavy downbeats (重拍)
     val pauseStutterPoints: List<Float> = emptyList(),// Sudden quiet pause/stutter drops (卡頓點)
     val dynamicShiftPoints: List<Float> = emptyList(),// Quiet<->Loud volume shifts (大小聲轉換點)
-    val startSuggestions: List<MusicStartSuggestion> = emptyList() // Color-coded AI-recommended song entry points!
+    val startSuggestions: List<MusicStartSuggestion> = emptyList(), // Color-coded AI-recommended song entry points!
+    val moodLabel: String = ""                        // Auto-classified song mood (e.g. 🎹溫柔抒情 / 🎸輕快旅拍 / 🥁動感節拍)
 )
 
 enum class ShotScale(val label: String) {
@@ -378,6 +379,8 @@ data class TimelineDoc(
     val exportCleanCopy: Boolean = false,
     val exportDualAspect: Boolean = false,
     val muteAllOriginalAudio: Boolean = false,
+    val windNoiseFilterEnabled: Boolean = true, // 120Hz High-Pass DSP + auto wind-noise attenuation!
+    val autoDynamicPacing: Boolean = true,      // Auto-accelerate on chorus drop, slow down on calm intro/outro!
     val overlays: List<TextOverlayLayer> = emptyList(),
     val musicPlan: MusicPlan = MusicPlan(),
     val clips: List<TimelineClip> = emptyList(),

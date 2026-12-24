@@ -90,6 +90,20 @@ object VideoExporter {
         }
         if (!safeMode) cancelRequested = false
 
+        // Pre-export free storage space check (prevents mid-export disk-full crashes on 10m 4K films!)
+        val estMbpsPre = estimateBitrateMbps(is4K, doc.exportBitrateQuality, doc.exportFps)
+        val estBytes = ((estMbpsPre.toDouble() / 8.0) * doc.totalPlaySec.coerceAtLeast(2f) * 1_048_576.0).toLong()
+        try {
+            val stat = android.os.StatFs(context.cacheDir.absolutePath)
+            val availBytes = stat.availableBytes
+            if (availBytes < estBytes * 1.45) {
+                val needMb = ((estBytes * 1.5) / 1_048_576L).toInt().coerceAtLeast(50)
+                val haveMb = (availBytes / 1_048_576L).toInt()
+                onError("手機可用儲存空間不足（約需 ${needMb}MB，剩餘 ${haveMb}MB），請清理空間或調低位元率")
+                return
+            }
+        } catch (_: Exception) {}
+
         val outW = if (is4K) doc.aspectRatio.width4k else doc.aspectRatio.width1080
         val outH = if (is4K) doc.aspectRatio.height4k else doc.aspectRatio.height1080
         val lutPreset = StudioCatalogs.lutById(doc.lutId)
@@ -307,14 +321,18 @@ object VideoExporter {
             if (keepAudio) {
                 val voiceBoost = if (clip.hasSpeech) 1.35f else 1.0f
                 val duckFactor = if (hasMusic && doc.musicPlan.duckingEnabled && !clip.hasSpeech) 0.55f else 1.0f
+                val isWindy = doc.windNoiseFilterEnabled && clip.audioSceneTag == "wind"
+                val windAtten = if (isWindy) 0.30f else 1.0f
+                val lufsGain = clip.lufsNormGain.coerceIn(0.60f, 1.45f)
                 val audioFadeIn = if (doc.jCutEnabled) 0.35f else 0.10f
                 val audioFadeOut = if (doc.jCutEnabled) 0.42f else 0.10f
                 perClipAudio.add(
                     EnvelopeAudioProcessor(
-                        gain = (clip.originalAudioGain * duckFactor * voiceBoost).coerceIn(0.05f, 1.35f),
+                        gain = (clip.originalAudioGain * duckFactor * voiceBoost * lufsGain * windAtten).coerceIn(0.05f, 1.45f),
                         fadeInSec = audioFadeIn,
                         fadeOutSec = audioFadeOut,
-                        totalDurationSec = clip.playDurationSec
+                        totalDurationSec = clip.playDurationSec,
+                        highPassWindFilter = isWindy
                     )
                 )
             }
@@ -434,6 +452,7 @@ object VideoExporter {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     finished = true
                     activeTransformer = null
+                    ExportForegroundService.stop(context)
                     if (cancelRequested) {
                         tempFile.delete()
                         return
@@ -460,6 +479,7 @@ object VideoExporter {
                 ) {
                     finished = true
                     activeTransformer = null
+                    ExportForegroundService.stop(context)
                     tempFile.delete()
                     if (cancelRequested) {
                         onError("已取消匯出")
@@ -491,17 +511,25 @@ object VideoExporter {
             .build()
 
         activeTransformer = transformer
-        onProgress(0.02f, "啟動手機硬體加速算圖（${if (is4K) "4K" else "1080p"}）...")
+        val resTag = if (is4K) "4K" else "1080p"
+        onProgress(0.02f, "啟動手機硬體加速算圖（$resTag）...")
+        ExportForegroundService.updateProgress(context, 2, "啟動手機硬體加速算圖（$resTag）...")
         transformer.start(composition, tempFile.absolutePath)
 
         // Poll Media3 Transformer progress smoothly every 250ms
+        var lastNotifPct = -5
         val poller = object : Runnable {
             override fun run() {
                 if (finished) return
                 val state = transformer.getProgress(progressHolder)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                    val pct = (progressHolder.progress / 100f).coerceIn(0.03f, 0.98f)
-                    onProgress(pct, "手機硬體加速算圖中... ${progressHolder.progress}%")
+                    val pInt = progressHolder.progress
+                    val pct = (pInt / 100f).coerceIn(0.03f, 0.98f)
+                    onProgress(pct, "手機硬體加速算圖中... $pInt%")
+                    if (pInt - lastNotifPct >= 5) {
+                        lastNotifPct = pInt
+                        ExportForegroundService.updateProgress(context, pInt, "背景安全算圖中（$resTag）...")
+                    }
                 }
                 mainHandler.postDelayed(this, 250L)
             }

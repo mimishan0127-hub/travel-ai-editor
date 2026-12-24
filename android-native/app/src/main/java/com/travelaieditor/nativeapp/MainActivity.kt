@@ -308,6 +308,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     onRenameProject = { name -> vm.updateTimeline { it.copy(projectName = name) } },
                     onNewDraft = { vm.createNewDraft("旅遊草稿 #${state.drafts.size + 1}") },
                     onSelectDraft = { id -> vm.loadDraft(id) },
+                    onDuplicateDraft = { id -> vm.duplicateDraft(id) },
                     onDeleteDraft = { id -> vm.deleteDraft(id) },
                     onToggleMust = vm::toggleSelectMustInclude,
                     onToggleExclude = vm::toggleSelectExcluded,
@@ -379,6 +380,7 @@ private fun MediaHubScreen(
     onRenameProject: (String) -> Unit,
     onNewDraft: () -> Unit,
     onSelectDraft: (String) -> Unit,
+    onDuplicateDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
     onToggleMust: (String) -> Unit,
     onToggleExclude: (String) -> Unit,
@@ -405,6 +407,7 @@ private fun MediaHubScreen(
                 onRenameProject = onRenameProject,
                 onNewDraft = onNewDraft,
                 onSelectDraft = onSelectDraft,
+                onDuplicateDraft = onDuplicateDraft,
                 onDeleteDraft = onDeleteDraft
             )
         } else {
@@ -431,6 +434,7 @@ private fun ImportSubScreen(
     onRenameProject: (String) -> Unit,
     onNewDraft: () -> Unit,
     onSelectDraft: (String) -> Unit,
+    onDuplicateDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit
 ) {
     Column(
@@ -457,21 +461,44 @@ private fun ImportSubScreen(
                 ) {
                     state.drafts.forEach { d ->
                         val isCur = d.id == state.currentDraftId
+                        val coverBmp = remember(d.coverThumbPath) {
+                            d.coverThumbPath?.let { p -> try { android.graphics.BitmapFactory.decodeFile(p) } catch (_: Exception) { null } }
+                        }
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (isCur) BlueAccent else BgElev)
-                                .border(1.dp, if (isCur) BlueAccent else BorderCol, RoundedCornerShape(99.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isCur) Color(0xFF19304C) else ElevBg)
+                                .border(1.2.dp, if (isCur) BlueAccent else BorderCol, RoundedCornerShape(12.dp))
                                 .clickable { if (!isCur) onSelectDraft(d.id) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
+                            if (coverBmp != null) {
+                                Image(
+                                    bitmap = coverBmp.asImageBitmap(),
+                                    contentDescription = d.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(30.dp).clip(RoundedCornerShape(6.dp))
+                                )
+                            }
+                            Column {
+                                Text(
+                                    d.name.take(12),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isCur) Color.White else TextPrimary
+                                )
+                                Text(
+                                    "${d.clipCount}鏡 · ${d.totalPlaySec.toInt()}s",
+                                    fontSize = 9.5.sp,
+                                    color = if (isCur) TealAccent else MutedText
+                                )
+                            }
                             Text(
-                                "${d.name.take(10)} (${d.clipCount}鏡)",
+                                "📋",
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isCur) Color.White else MutedText
+                                modifier = Modifier.clickable { onDuplicateDraft(d.id) }
                             )
                             if (state.drafts.size > 1) {
                                 Text(
@@ -1164,11 +1191,13 @@ private fun DirectorTimelineScreen(
     val editingIdx = trimModalClipIdx
     if (editingIdx != null && editingIdx in doc.clips.indices) {
         val editingClip = doc.clips[editingIdx]
+        val alts = vm.getSameSceneAlternates(editingClip)
         ClipTrimBottomSheet(
             clip = editingClip,
             clipIdx = editingIdx,
             totalClips = doc.clips.size,
-            sameSceneAltCount = vm.getSameSceneAlternates(editingClip).size,
+            sameSceneAltCount = alts.size,
+            sameSceneAlts = alts,
             onDismiss = { trimModalClipIdx = null },
             onUpdateClip = { updated ->
                 vm.learnFromManualTrim(editingClip, updated)
@@ -1177,6 +1206,10 @@ private fun DirectorTimelineScreen(
                 }
             },
             onSwapAlternate = { vm.swapClipWithAlternate(editingIdx) },
+            onPickSpecificAlternate = { chosen ->
+                vm.swapClipWithSpecificSelect(editingIdx, chosen)
+                trimModalClipIdx = null
+            },
             onSyncColorToScene = { vm.applyColorToSameScene(editingIdx) },
             onMovePrev = {
                 if (editingIdx > 0) {
@@ -1244,6 +1277,14 @@ private fun DirectorTimelineScreen(
                         }
                     }
                 }
+                transPickerTarget = null
+            },
+            onApplyToAllSceneChanges = { pickedId, pickedDur ->
+                vm.applyTransitionToAllSceneChanges(pickedId, pickedDur)
+                transPickerTarget = null
+            },
+            onResetAllHardCut = {
+                vm.resetAllTransitionsToHardCut()
                 transPickerTarget = null
             },
             onDismiss = { transPickerTarget = null }
@@ -1699,6 +1740,13 @@ private fun ExportStudioScreen(
                 colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
             )
 
+            StudioPill(
+                label = if (doc.windNoiseFilterEnabled) "✓ 🌬️ 自動抗風噪 DSP（120Hz 高通濾波＋風聲壓低）" else "🌬️ 自動抗風噪 DSP（保留原始風聲）",
+                selected = doc.windNoiseFilterEnabled,
+                onClick = { vm.updateTimeline { it.copy(windNoiseFilterEnabled = !it.windNoiseFilterEnabled) } },
+                accentColor = TealAccent,
+                modifier = Modifier.fillMaxWidth()
+            )
             StudioPill(
                 label = if (doc.exportCleanCopy) "✓ 匯出時同時另存「無字純淨版」" else "匯出時同時另存「無字純淨版」",
                 selected = doc.exportCleanCopy,

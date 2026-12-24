@@ -1,0 +1,94 @@
+package com.travelaieditor.nativeapp.engine
+
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * 100% Offline Travel GPS Reverse-Geocoder (Zero Network, Zero API):
+ * Maps embedded video GPS coordinates (+lat+lng) to recognizable travel landmarks & cities
+ * across Taiwan, Japan, Korea, SE Asia, Europe, and North America.
+ */
+object OfflineGeoLocator {
+
+    private data class Spot(val name: String, val lat: Double, val lng: Double, val radiusKm: Double)
+
+    private val SPOTS = listOf(
+        // Japan — Tokyo / Fuji / Kanto
+        Spot("河口湖", 35.5171, 138.7518, 12.0),
+        Spot("富士山", 35.3606, 138.7274, 20.0),
+        Spot("箱根", 35.2324, 139.1069, 14.0),
+        Spot("淺草", 35.7148, 139.7967, 4.0),
+        Spot("澀谷", 35.6580, 139.7016, 4.0),
+        Spot("新宿", 35.6896, 139.7006, 4.0),
+        Spot("鎌倉", 35.3192, 139.5467, 10.0),
+        Spot("東京", 35.6762, 139.6503, 32.0),
+        Spot("橫濱", 35.4437, 139.6380, 18.0),
+        Spot("輕井澤", 36.3489, 138.5970, 15.0),
+        // Japan — Kansai / Hokkaido / Kyushu / Okinawa
+        Spot("京都", 35.0116, 135.7681, 22.0),
+        Spot("大阪", 34.6937, 135.5023, 25.0),
+        Spot("奈良", 34.6851, 135.8048, 12.0),
+        Spot("神戶", 34.6901, 135.1955, 16.0),
+        Spot("札幌", 43.0618, 141.3545, 24.0),
+        Spot("小樽", 43.1907, 140.9947, 14.0),
+        Spot("函館", 41.7687, 140.7288, 16.0),
+        Spot("福岡", 33.5902, 130.4017, 22.0),
+        Spot("由布院", 33.2650, 131.3550, 12.0),
+        Spot("沖繩那霸", 26.2124, 127.6809, 24.0),
+        Spot("名古屋", 35.1815, 136.9066, 24.0),
+        // Taiwan
+        Spot("台北101", 25.0339, 121.5645, 3.5),
+        Spot("九份", 25.1099, 121.8452, 6.0),
+        Spot("淡水", 25.1720, 121.4434, 8.0),
+        Spot("台北", 25.0330, 121.5654, 22.0),
+        Spot("宜蘭", 24.7570, 121.7530, 26.0),
+        Spot("台中", 24.1477, 120.6736, 26.0),
+        Spot("日月潭", 23.8620, 120.9154, 14.0),
+        Spot("阿里山", 23.5100, 120.8020, 16.0),
+        Spot("台南", 22.9999, 120.2269, 24.0),
+        Spot("高雄", 22.6273, 120.3014, 24.0),
+        Spot("墾丁", 21.9465, 120.7966, 18.0),
+        Spot("花蓮太魯閣", 24.1586, 121.6214, 26.0),
+        Spot("台東", 22.7583, 121.1444, 30.0),
+        Spot("澎湖", 23.5711, 119.5793, 25.0),
+        // Korea / Asia / Europe / US
+        Spot("首爾", 37.5665, 126.9780, 28.0),
+        Spot("釜山", 35.1796, 129.0756, 24.0),
+        Spot("濟州島", 33.4996, 126.5312, 35.0),
+        Spot("香港", 22.3193, 114.1694, 25.0),
+        Spot("曼谷", 13.7563, 100.5018, 30.0),
+        Spot("新加坡", 1.3521, 103.8198, 22.0),
+        Spot("巴黎", 48.8566, 2.3522, 26.0),
+        Spot("倫敦", 51.5074, -0.1278, 28.0),
+        Spot("瑞士少女峰", 46.5475, 7.9851, 28.0),
+        Spot("羅馬", 41.9028, 12.4964, 25.0),
+        Spot("紐約", 40.7128, -74.0060, 30.0),
+        Spot("洛杉磯", 34.0522, -118.2437, 35.0)
+    )
+
+    fun lookup(lat: Double?, lng: Double?): String? {
+        if (lat == null || lng == null) return null
+        var bestName: String? = null
+        var bestDist = Double.MAX_VALUE
+        for (s in SPOTS) {
+            val d = haversineKm(lat, lng, s.lat, s.lng)
+            if (d <= s.radiusKm && d < bestDist) {
+                bestDist = d
+                bestName = s.name
+            }
+        }
+        return bestName
+    }
+
+    private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2) * sin(dLon / 2)
+        return 2.0 * r * atan2(sqrt(a), sqrt(max(0.0, 1.0 - a)))
+    }
+}

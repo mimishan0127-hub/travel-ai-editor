@@ -120,7 +120,6 @@ object MediaAnalyzer {
                 // Sample 6 high-precision moments inside [inSec, outSec]: 15% / 30% / 45% / 50% / 75% / 90%
                 // to pinpoint the TRUE Golden Peak Center (peakSec) before trimming/extending front or back!
                 val probeFracs = floatArrayOf(0.15f, 0.30f, 0.45f, 0.50f, 0.75f, 0.90f)
-                val probeLabels = arrayOf("🎯15%前段", "🎯30%前中", "🎯45%中前", "🎯50%核心", "🎯75%後中", "🎯90%壓軸")
                 val probeTimes = FloatArray(probeFracs.size) { p ->
                     (inSec + (outSec - inSec) * probeFracs[p]).coerceIn(0.1f, max(0.1f, durSec - 0.12f))
                 }
@@ -316,7 +315,7 @@ object MediaAnalyzer {
                         audioSceneTag = audioScene.audioSceneTag,
                         lufsNormGain = audioScene.lufsNormGain,
                         colorSig = metrics.colorSig,
-                        summary = summary,
+                        summary = OfflineGeoLocator.lookup(gpsLat, gpsLng)?.let { "📍$it·$summary" } ?: summary,
                         thumbnail = peakThumb,
                         excluded = isAutoUnusable
                     )
@@ -1290,6 +1289,15 @@ object MediaAnalyzer {
             addSuggestion(midPhrase, "中段延伸", "樂句呼吸完整，適合接續或溫柔中段", 0xFFFB923C)
         }
 
+        // Auto-classify song mood label from BPM + average tension + rapid bursts
+        val avgTension = if (tensionCurve.isNotEmpty()) tensionCurve.average().toFloat() else 0.5f
+        val moodLabel = when {
+            bpm >= 126f || detectedRapidBursts.size >= 2 -> "🥁 動感節拍"
+            avgTension >= 0.62f && (dropSec > 18f) -> "🎬 史詩漸強"
+            bpm in 102f..125f -> "🎸 輕快旅拍"
+            else -> "🎹 溫柔抒情"
+        }
+
         MusicItem(
             uri = uri,
             displayName = name,
@@ -1309,7 +1317,8 @@ object MediaAnalyzer {
             strongDownbeats = strongDownbeats,
             pauseStutterPoints = pauseStutterPoints,
             dynamicShiftPoints = dynamicShiftPoints,
-            startSuggestions = startSuggestions.sortedBy { it.startSec }
+            startSuggestions = startSuggestions.sortedBy { it.startSec },
+            moodLabel = moodLabel
         )
     }
 }

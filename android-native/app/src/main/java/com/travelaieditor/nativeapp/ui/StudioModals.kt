@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -101,9 +103,11 @@ fun ClipTrimBottomSheet(
     clipIdx: Int,
     totalClips: Int,
     sameSceneAltCount: Int = 0,
+    sameSceneAlts: List<SelectClip> = emptyList(),
     onDismiss: () -> Unit,
     onUpdateClip: (TimelineClip) -> Unit,
     onSwapAlternate: () -> Unit = {},
+    onPickSpecificAlternate: (SelectClip) -> Unit = {},
     onSyncColorToScene: () -> Unit = {},
     onMovePrev: () -> Unit,
     onMoveNext: () -> Unit,
@@ -114,6 +118,7 @@ fun ClipTrimBottomSheet(
     val initialClip = remember(clip.clipId) { clip }
     val hasChanges = clip != initialClip
     var showColorTuner by remember { mutableStateOf(false) }
+    var showAltPicker by remember { mutableStateOf(false) }
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -316,6 +321,41 @@ fun ClipTrimBottomSheet(
                         color = MutedText
                     )
                 }
+                // Visual Golden Peak Center (peakSec) Bar inside Source Clip
+                val peakFrac = (clip.peakSec / max(0.5f, maxDur)).coerceIn(0.05f, 0.95f)
+                val inFrac = (clip.inSec / max(0.5f, maxDur)).coerceIn(0f, 0.95f)
+                val outFrac = (clip.outSec / max(0.5f, maxDur)).coerceIn(inFrac + 0.04f, 1f)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("⭐ AI 黃金核心點：${"%.1f".format(clip.peakSec)}s", fontSize = 10.sp, color = AmberAccent, fontWeight = FontWeight.SemiBold)
+                        Text("選取區間 ${"%.1f".format(clip.inSec)}s – ${"%.1f".format(clip.outSec)}s", fontSize = 10.sp, color = MutedText)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0xFF0A0F18))
+                    ) {
+                        Row(Modifier.fillMaxSize()) {
+                            if (inFrac > 0.005f) Spacer(Modifier.weight(inFrac))
+                            Box(
+                                Modifier
+                                    .weight((outFrac - inFrac).coerceAtLeast(0.03f))
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(TealAccent.copy(alpha = 0.55f))
+                            )
+                            val tailW = (1f - outFrac).coerceAtLeast(0f)
+                            if (tailW > 0.005f) Spacer(Modifier.weight(tailW))
+                        }
+                        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.weight(peakFrac))
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(AmberAccent))
+                            Spacer(Modifier.weight((1f - peakFrac).coerceAtLeast(0.01f)))
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -495,14 +535,62 @@ fun ClipTrimBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Same-scene alternate swap button + Bottom Actions
-            if (sameSceneAltCount > 0) {
+            // Same-scene alternate visual thumbnail picker + swap button
+            if (sameSceneAltCount > 0 || sameSceneAlts.isNotEmpty()) {
+                val altCnt = max(sameSceneAltCount, sameSceneAlts.size)
                 StudioGradientButton(
-                    text = "🔄 換同景點備用鏡（還有 $sameSceneAltCount 顆候選）",
-                    onClick = onSwapAlternate,
+                    text = if (showAltPicker) "▲ 收起同景點備用鏡選單" else "🔄 挑選同景點備用鏡（還有 $altCnt 顆候選）",
+                    onClick = {
+                        if (sameSceneAlts.isNotEmpty()) showAltPicker = !showAltPicker
+                        else onSwapAlternate()
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     isTeal = false
                 )
+                if (showAltPicker && sameSceneAlts.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sameSceneAlts.forEach { alt ->
+                            Column(
+                                modifier = Modifier
+                                    .width(124.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ElevBg)
+                                    .border(1.dp, TealAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .clickable { onPickSpecificAlternate(alt) }
+                            ) {
+                                Box(Modifier.fillMaxWidth().height(72.dp).background(Color.Black)) {
+                                    if (alt.thumbnail != null) {
+                                        Image(
+                                            bitmap = alt.thumbnail.asImageBitmap(),
+                                            contentDescription = alt.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(Color(0xCC090C12))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text("★${(alt.highlightScore * 100).toInt()}", fontSize = 9.sp, color = AmberAccent, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Column(Modifier.padding(6.dp)) {
+                                    Text("${"%.1f".format(alt.inSec)}s–${"%.1f".format(alt.outSec)}s", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                                    Text("${alt.subjectType.icon}${alt.subjectType.label}", fontSize = 9.sp, color = TealAccent, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (clip.keepOriginalAudio) {
@@ -718,6 +806,8 @@ fun TransitionPickerSheet(
     currentId: String,
     currentDurSec: Float = 0.60f,
     onPick: (String, Float) -> Unit,
+    onApplyToAllSceneChanges: ((String, Float) -> Unit)? = null,
+    onResetAllHardCut: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -790,6 +880,28 @@ fun TransitionPickerSheet(
                     modifier = Modifier.fillMaxWidth(),
                     isTeal = true
                 )
+                if (onApplyToAllSceneChanges != null || onResetAllHardCut != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (onApplyToAllSceneChanges != null) {
+                            StudioPill(
+                                label = "✨ 套用所有換景處",
+                                selected = false,
+                                onClick = { onApplyToAllSceneChanges(chosenId, durSec) },
+                                accentColor = BlueAccent,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (onResetAllHardCut != null) {
+                            StudioPill(
+                                label = "✂️ 全片重設硬切",
+                                selected = false,
+                                onClick = { onResetAllHardCut() },
+                                accentColor = DangerRed,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
 
             Row(

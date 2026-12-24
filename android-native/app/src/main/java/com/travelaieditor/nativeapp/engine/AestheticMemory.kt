@@ -59,6 +59,22 @@ object AestheticMemory {
         return sp.getFloat("tag_${tag.id}", 0f)
     }
 
+    fun recordSubjectPreference(context: Context, subject: com.travelaieditor.nativeapp.model.SubjectType, delta: Float) {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = "subj_${subject.id}"
+        val cur = sp.getFloat(key, 0f)
+        sp.edit()
+            .putFloat(key, (cur + delta).coerceIn(-0.22f, 0.25f))
+            .putInt("learn_human_edits", sp.getInt("learn_human_edits", 0) + 1)
+            .putInt("director_xp", sp.getInt("director_xp", 0) + 4)
+            .apply()
+    }
+
+    fun getSubjectBoost(context: Context, subject: com.travelaieditor.nativeapp.model.SubjectType): Float {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return sp.getFloat("subj_${subject.id}", 0f)
+    }
+
     fun getSelfLearnedWeights(context: Context): SelfLearnedWeights {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return SelfLearnedWeights(
@@ -186,28 +202,41 @@ object AestheticMemory {
     }
 
     /**
-     * Export personal Director DNA & Aesthetic Memory as portable JSON for backup / phone migration.
+     * Export personal Director DNA & Aesthetic Memory (v3: includes ALL 8 SelfLearnedWeights + 10 SubjectType weights!)
+     * as portable JSON for backup / phone migration.
      */
     fun exportDnaJson(context: Context): String {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val obj = org.json.JSONObject().apply {
             put("app", "TravelAIStudioPro")
-            put("version", 2)
+            put("version", 3)
             put("director_xp", sp.getInt("director_xp", 0))
             put("export_count", sp.getInt("export_count", 0))
             put("last_lut", sp.getString("last_lut", "japanese_airy"))
-            put("last_emotion", sp.getString("last_emotion", "warm_healing"))
+            put("learn_scale_boost", sp.getFloat("learn_scale_boost", 0f).toDouble())
+            put("learn_beat_tol", sp.getFloat("learn_beat_tol", 0.62f).toDouble())
+            put("learn_end_floor", sp.getFloat("learn_end_floor", 3.0f).toDouble())
+            put("learn_dur_corr", sp.getFloat("learn_dur_corr", 1.0f).toDouble())
+            put("learn_user_trim_bias", sp.getFloat("learn_user_trim_bias", 1.0f).toDouble())
+            put("learn_human_edits", sp.getInt("learn_human_edits", 0))
+            put("learn_total_fixes", sp.getInt("learn_total_fixes", 0))
+            put("learn_passes_90", sp.getInt("learn_passes_90", 0))
             val tags = org.json.JSONObject()
             ColorTag.entries.forEach { t ->
                 tags.put(t.id, sp.getFloat("tag_${t.id}", 0f).toDouble())
             }
             put("tag_weights", tags)
+            val subjs = org.json.JSONObject()
+            com.travelaieditor.nativeapp.model.SubjectType.entries.forEach { s ->
+                subjs.put(s.id, sp.getFloat("subj_${s.id}", 0f).toDouble())
+            }
+            put("subject_weights", subjs)
         }
         return obj.toString()
     }
 
     /**
-     * Restore personal Director DNA from exported JSON string.
+     * Restore personal Director DNA (supports v2 & v3) from exported JSON string.
      */
     fun importDnaJson(context: Context, jsonStr: String): Boolean {
         return try {
@@ -217,11 +246,24 @@ object AestheticMemory {
             sp.putInt("director_xp", obj.optInt("director_xp", 0))
             sp.putInt("export_count", obj.optInt("export_count", 0))
             sp.putString("last_lut", obj.optString("last_lut", "japanese_airy"))
-            sp.putString("last_emotion", obj.optString("last_emotion", "warm_healing"))
+            if (obj.has("learn_scale_boost")) sp.putFloat("learn_scale_boost", obj.optDouble("learn_scale_boost", 0.0).toFloat().coerceIn(0f, 0.35f))
+            if (obj.has("learn_beat_tol")) sp.putFloat("learn_beat_tol", obj.optDouble("learn_beat_tol", 0.62).toFloat().coerceIn(0.62f, 0.88f))
+            if (obj.has("learn_end_floor")) sp.putFloat("learn_end_floor", obj.optDouble("learn_end_floor", 3.0).toFloat().coerceIn(3.0f, 4.2f))
+            if (obj.has("learn_dur_corr")) sp.putFloat("learn_dur_corr", obj.optDouble("learn_dur_corr", 1.0).toFloat().coerceIn(0.88f, 1.14f))
+            if (obj.has("learn_user_trim_bias")) sp.putFloat("learn_user_trim_bias", obj.optDouble("learn_user_trim_bias", 1.0).toFloat().coerceIn(0.85f, 1.18f))
+            if (obj.has("learn_human_edits")) sp.putInt("learn_human_edits", obj.optInt("learn_human_edits", 0))
+            if (obj.has("learn_total_fixes")) sp.putInt("learn_total_fixes", obj.optInt("learn_total_fixes", 0))
+            if (obj.has("learn_passes_90")) sp.putInt("learn_passes_90", obj.optInt("learn_passes_90", 0))
             val tags = obj.optJSONObject("tag_weights")
             if (tags != null) {
                 ColorTag.entries.forEach { t ->
                     sp.putFloat("tag_${t.id}", tags.optDouble(t.id, 0.0).toFloat().coerceIn(-0.25f, 0.25f))
+                }
+            }
+            val subjs = obj.optJSONObject("subject_weights")
+            if (subjs != null) {
+                com.travelaieditor.nativeapp.model.SubjectType.entries.forEach { s ->
+                    sp.putFloat("subj_${s.id}", subjs.optDouble(s.id, 0.0).toFloat().coerceIn(-0.22f, 0.25f))
                 }
             }
             sp.apply()

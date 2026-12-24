@@ -1286,18 +1286,31 @@ object EditorBrain {
             critiques.add("順序跑偏($chronoViolations 處)")
         }
 
-        // A3: 景別視覺節奏 (12 pts — respects physical material diversity limit!)
+        // A3: 景別視覺節奏 + 光影平滑連貫 (12 pts — respects physical material diversity limit!)
         val rawScaleDiversity = rawUsable.map { it.shotScale }.distinct().size
         var tripleSameScale = 0
+        var lightingJumps = 0
         for (i in 2 until clips.size) {
             if (clips[i].shotScale == clips[i - 1].shotScale && clips[i].shotScale == clips[i - 2].shotScale) {
                 tripleSameScale++
             }
+            // Detect harsh Day -> Night -> Day sandwich jump inside the same body
+            if (clips[i - 2].lightingMood == LightingMood.DAYLIGHT &&
+                clips[i - 1].lightingMood == LightingMood.NIGHT &&
+                clips[i].lightingMood == LightingMood.DAYLIGHT
+            ) {
+                lightingJumps++
+            }
         }
-        val a3 = if (rawScaleDiversity <= 1) 12 else (12 - tripleSameScale * 3).coerceIn(4, 12)
+        val a3 = if (rawScaleDiversity <= 1) (12 - lightingJumps * 2).coerceIn(6, 12)
+        else (12 - tripleSameScale * 3 - lightingJumps * 2).coerceIn(4, 12)
         if (tripleSameScale > 0 && rawScaleDiversity >= 2) {
             diagCodes.add("TRIPLE_SAME_SCALE")
             critiques.add("局部同景別($tripleSameScale 處)")
+        }
+        if (lightingJumps > 0) {
+            diagCodes.add("LIGHTING_JUMP")
+            critiques.add("日夜光影跳躍($lightingJumps 處)")
         }
 
         // R1: 流暢防卡頓 (10 pts)
@@ -1391,7 +1404,10 @@ object EditorBrain {
         targetSec: Float,
         snapTargets: List<Float>,
         userAnchors: List<Float>,
-        round: Int
+        round: Int,
+        tensionCurve: List<Float> = emptyList(),
+        musicOffset: Float = 0f,
+        autoDynamicPacing: Boolean = true
     ): Pair<TimelineDoc, Int> {
         val clips = doc.clips
         if (clips.isEmpty()) return doc to 0
@@ -1410,17 +1426,32 @@ object EditorBrain {
             val isLast = idx == n - 1
             val remainingClips = max(1, n - idx)
             val remainingBudget = (targetSec - curT).coerceAtLeast(1.1f)
+            // Tension-to-Pacing Dynamic Curve Mapping:
+            // Calm music (tension < 0.35) -> expand breathing; Chorus drop (tension >= 0.68) -> energetic tight cuts!
+            val tensionMul = if (autoDynamicPacing && tensionCurve.isNotEmpty() && !isFirst && !isLast) {
+                val tVal = tensionCurve[(musicOffset + curT).roundToInt().coerceIn(0, tensionCurve.lastIndex)]
+                when {
+                    tVal >= 0.68f -> 0.80f
+                    tVal <= 0.35f -> 1.22f
+                    else -> 1.0f
+                }
+            } else 1.0f
+            // Multi-Round Strategy Annealing: Rounds 6..20 introduce gentle sliding cut-point exploration
+            val annealNudge = if (round >= 6 && !isFirst && !isLast) {
+                val phase = ((idx + round * 3) % 5) - 2
+                phase * 0.09f
+            } else 0f
             val idealSpan = when {
                 isFirst -> min(2.4f, remainingBudget / remainingClips)
                 isLast -> max(3.3f, remainingBudget).coerceAtMost(5.8f)
-                else -> (remainingBudget / remainingClips).coerceIn(1.25f, 4.8f)
+                else -> ((remainingBudget / remainingClips) * tensionMul + annealNudge).coerceIn(1.15f, 5.2f)
             }
             val minD = if (isLast) 2.9f else 1.05f
             val maxD = if (isFirst) 2.75f else min(5.8f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
             val idealEnd = curT + idealSpan
 
             // Pick best joint cut point: userAnchors (highest priority) -> real drum beats -> ideal breathing span
-            val searchTol = (0.70f + round * 0.03f).coerceAtMost(1.05f)
+            val searchTol = (0.72f + round * 0.03f).coerceAtMost(1.15f)
             val candidateBeats = snapTargets.filter { b ->
                 val d = b - curT
                 d >= minD && d <= maxD && abs(b - idealEnd) <= searchTol
@@ -1495,6 +1526,9 @@ object EditorBrain {
 
         fun toTimelineClip(sel: SelectClip, desiredLen: Float, actLabel: String, reason: String): TimelineClip {
             val (ni, no) = computePeakCenteredWindow(sel.sourceDurationSec, sel.inSec, sel.outSec, sel.peakSec, desiredLen, 1.15f)
+            val isVert = current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16
+            val panStart = if (isVert) ((0.5f - sel.focusStartX) * 0.65f).coerceIn(-0.42f, 0.42f) else 0f
+            val panEnd = if (isVert) ((0.5f - sel.focusEndX) * 0.65f).coerceIn(-0.42f, 0.42f) else 0f
             return TimelineClip(
                 selectId = sel.id,
                 videoId = sel.videoId,
@@ -1510,8 +1544,16 @@ object EditorBrain {
                 lightingMood = sel.lightingMood,
                 hasPeople = sel.hasPeople,
                 hasSpeech = sel.hasSpeech,
+                personRole = sel.personRole,
                 subjectType = inferSubject(sel),
                 subjectClarity = sel.subjectClarity,
+                aestheticScore = sel.aestheticScore,
+                detectedSignText = sel.detectedSignText,
+                hasActionPose = sel.hasActionPose,
+                audioSceneTag = sel.audioSceneTag,
+                lufsNormGain = sel.lufsNormGain,
+                cropPanX = panStart,
+                cropPanEndX = panEnd,
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
                 endsWithSettle = sel.endsWithSettle,
@@ -1577,6 +1619,45 @@ object EditorBrain {
             if (swapped > 0) actions.add("同章節高分換景別($swapped 處)")
         }
 
+        // 2B. Real THEME_MISMATCH Healer: swap off-theme non-locked clips with on-theme clips in the EXACT same chrono window!
+        if ("THEME_MISMATCH" in codes) {
+            var themeSwapped = 0
+            for (i in bodyStart until mut.size) {
+                val c = mut[i]
+                if (!c.locked && !isThemeSubjectMatch(current.theme, c.subjectType)) {
+                    val alt = rawUsable
+                        .filter { s ->
+                            s.videoId !in usedVids && !s.fastPanBlur &&
+                                isThemeSubjectMatch(current.theme, inferSubject(s)) &&
+                                s.durationSec >= 1.25f &&
+                                fitsChronoAt(s, i)
+                        }
+                        .maxByOrNull { it.highlightScore + it.aestheticScore * 0.2f }
+                    if (alt != null) {
+                        usedVids.add(alt.videoId)
+                        mut[i] = toTimelineClip(alt, c.playDurationSec, c.actLabel, "🎯 精修補題材主體")
+                        themeSwapped++
+                        if (themeSwapped >= 3) break
+                    }
+                }
+            }
+            if (themeSwapped > 0) actions.add("題材主體精準換鏡($themeSwapped 處)")
+        }
+
+        // 2C. Real FILLER_OVER_CAP Healer: compress ambient filler clips to 1.15s & reward hero clips!
+        if ("FILLER_OVER_CAP" in codes) {
+            var compressed = 0
+            for (i in bodyStart until mut.size) {
+                val c = mut[i]
+                if (!c.locked && (c.reason.contains("過場") || c.subjectType == SubjectType.AMBIENT_BROLL) && c.playDurationSec > 1.35f) {
+                    val (ni, no) = computePeakCenteredWindow(c.sourceDurationSec, c.inSec, c.outSec, c.peakSec, 1.15f * c.speed, 1.05f)
+                    mut[i] = c.copy(inSec = ni, outSec = no)
+                    compressed++
+                }
+            }
+            if (compressed > 0) actions.add("壓縮過場空景時長($compressed 處)")
+        }
+
         // 3. Duration Shortfall -> Smart Multi-Slice Unlock!
         // First uses unused video files; if ALL videos are used once (e.g. 2m-5m film with 32 videos!),
         // automatically unlocks distinct 2nd/3rd highlight slices (>=4.5s apart, never back-to-back!) at true chronological position!
@@ -1631,15 +1712,18 @@ object EditorBrain {
             }
         }
 
-        // 4. Unified Joint Beat + Duration + Breathing Polish (ONE harmonious pass — zero tug-of-war!)
+        // 4. Unified Joint Beat + Duration + Breathing + Tension Polish (ONE harmonious pass — zero tug-of-war!)
         val (polished, alignedCnt) = jointBeatDurationPolish(
             doc = doc.copy(clips = mut),
             targetSec = targetSec,
             snapTargets = snapTargets,
             userAnchors = userAnchors,
-            round = round
+            round = round,
+            tensionCurve = current.musicPlan.musicItem?.tensionCurve ?: emptyList(),
+            musicOffset = current.musicPlan.startOffsetSec,
+            autoDynamicPacing = current.autoDynamicPacing
         )
-        if (alignedCnt > 0) actions.add("聯合對齊 $alignedCnt 處鼓點＋總長＋呼吸感")
+        if (alignedCnt > 0) actions.add("聯合對齊 $alignedCnt 處鼓點＋張力＋呼吸感")
         return polished to actions
     }
 
@@ -1664,15 +1748,52 @@ object EditorBrain {
         val targetSec = current.targetDurationSec.coerceIn(10, 1200).toFloat()
         val music = current.musicPlan.musicItem
         val musicOffset = current.musicPlan.startOffsetSec
-        val shiftedTransients = (music?.transients ?: emptyList())
-            .filter { it.strength >= 0.44f }
-            .map { it.timeSec - musicOffset }
-            .filter { it >= 0.3f }
-        val shiftedBeats = (music?.beats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.3f }
-        val shiftedPhrases = (music?.phrasePoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.0f }
-        val shiftedDownbeats = (music?.strongDownbeats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.8f }
-        val shiftedStutters = (music?.pauseStutterPoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.5f && it <= targetSec - 1.5f }
-        val shiftedDynamics = (music?.dynamicShiftPoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.5f && it <= targetSec - 1.5f }
+        val chainedSegs = current.musicPlan.segments
+        val shiftedTransients = mutableListOf<Float>()
+        val shiftedBeats = mutableListOf<Float>()
+        val shiftedPhrases = mutableListOf<Float>()
+        val shiftedDownbeats = mutableListOf<Float>()
+        val shiftedStutters = mutableListOf<Float>()
+        val shiftedDynamics = mutableListOf<Float>()
+        if (chainedSegs.isNotEmpty() && music != null) {
+            // Multi-Segment Chained Music Beat Timeline (keeps 6m..20m feature films locked to beats across ALL segments!)
+            var segCursor = 0f
+            for (seg in chainedSegs) {
+                val segSpan = seg.playDurationSec
+                val sStart = seg.startSec
+                val sEnd = seg.endSec
+                if (seg.musicId == music.id) {
+                    music.transients.filter { it.strength >= 0.44f && it.timeSec in sStart..sEnd }
+                        .forEach { shiftedTransients.add(segCursor + (it.timeSec - sStart)) }
+                    music.beats.filter { it in sStart..sEnd }
+                        .forEach { shiftedBeats.add(segCursor + (it - sStart)) }
+                    music.phrasePoints.filter { it in sStart..sEnd }
+                        .forEach { shiftedPhrases.add(segCursor + (it - sStart)) }
+                    music.strongDownbeats.filter { it in sStart..sEnd }
+                        .forEach { shiftedDownbeats.add(segCursor + (it - sStart)) }
+                    music.pauseStutterPoints.filter { it in sStart..sEnd }
+                        .forEach { shiftedStutters.add(segCursor + (it - sStart)) }
+                    music.dynamicShiftPoints.filter { it in sStart..sEnd }
+                        .forEach { shiftedDynamics.add(segCursor + (it - sStart)) }
+                } else {
+                    val step = 60f / music.bpm.coerceIn(70f, 170f)
+                    var bt = step
+                    while (bt < segSpan) {
+                        shiftedBeats.add(segCursor + bt)
+                        bt += step
+                    }
+                }
+                segCursor += segSpan
+            }
+        } else {
+            (music?.transients ?: emptyList()).filter { it.strength >= 0.44f }
+                .map { it.timeSec - musicOffset }.filter { it >= 0.3f }.let { shiftedTransients.addAll(it) }
+            (music?.beats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.3f }.let { shiftedBeats.addAll(it) }
+            (music?.phrasePoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.0f }.let { shiftedPhrases.addAll(it) }
+            (music?.strongDownbeats ?: emptyList()).map { it - musicOffset }.filter { it >= 0.8f }.let { shiftedDownbeats.addAll(it) }
+            (music?.pauseStutterPoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.5f && it <= targetSec - 1.5f }.let { shiftedStutters.addAll(it) }
+            (music?.dynamicShiftPoints ?: emptyList()).map { it - musicOffset }.filter { it >= 1.5f && it <= targetSec - 1.5f }.let { shiftedDynamics.addAll(it) }
+        }
         val shiftedPreDrop = music?.preDropBreathSec?.let { it - musicOffset }?.takeIf { it in 2.5f..(targetSec - 2.0f) }
         val shiftedAnchors = (current.musicPlan.userAnchors.map { it - musicOffset }.filter { it >= 0.8f } +
             shiftedStutters + shiftedDynamics + listOfNotNull(shiftedPreDrop)).distinct().sorted()
@@ -1702,7 +1823,16 @@ object EditorBrain {
                 onStage(ReviewStageUpdate(2, round, "2. 聯合精修（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "聯合對齊鼓點、總長、題材主體與自然順敘..."))
                 kotlinx.coroutines.delay(30)
             }
-            val (jointDoc, _) = jointBeatDurationPolish(working, targetSec, snapTargets, shiftedAnchors, round)
+            val (jointDoc, _) = jointBeatDurationPolish(
+                doc = working,
+                targetSec = targetSec,
+                snapTargets = snapTargets,
+                userAnchors = shiftedAnchors,
+                round = round,
+                tensionCurve = music?.tensionCurve ?: emptyList(),
+                musicOffset = musicOffset,
+                autoDynamicPacing = current.autoDynamicPacing
+            )
             working = jointDoc
 
             // Smart Non-Adjacent Distinct-Slice Dedup (allows distinct 2nd/3rd slices from long videos for 2m-5m films, blocks duplicate selectId & back-to-back videoId!)
@@ -1727,15 +1857,17 @@ object EditorBrain {
                     tensionCurve[(musicOffset + cursor2).roundToInt().coerceIn(0, tensionCurve.lastIndex)]
                 } else 0.5f
                 cursor2 += c.playDurationSec
+                val beatDur = (60f / (music?.bpm ?: 115f).coerceIn(70f, 170f)).coerceIn(0.50f, 1.0f)
+                val safeTransDur = min(beatDur, c.playDurationSec * 0.42f).coerceIn(0.50f, 1.20f)
                 if (c.locked || i == 0) c
                 else when (current.transitionStrategy) {
                     TransitionStrategy.HARD_CUT_FOCUS -> c.copy(transitionIn = "hard_cut")
                     TransitionStrategy.CINEMATIC_DISSOLVE ->
-                        if (c.transitionIn == "hard_cut") c.copy(transitionIn = calmTrans2[(i + round) % calmTrans2.size]) else c
+                        if (c.transitionIn == "hard_cut") c.copy(transitionIn = calmTrans2[(i + round) % calmTrans2.size], transitionDurSec = safeTransDur) else c
                     TransitionStrategy.ENERGY_PEAKS -> when {
-                        i == working.clips.lastIndex -> c.copy(transitionIn = "cross_dissolve")
+                        i == working.clips.lastIndex -> c.copy(transitionIn = "cross_dissolve", transitionDurSec = safeTransDur)
                         curT >= 0.65f && c.transitionIn == "hard_cut" && i % 2 == 0 ->
-                            c.copy(transitionIn = peakTrans[(i + round) % peakTrans.size])
+                            c.copy(transitionIn = peakTrans[(i + round) % peakTrans.size], transitionDurSec = safeTransDur)
                         else -> c
                     }
                 }

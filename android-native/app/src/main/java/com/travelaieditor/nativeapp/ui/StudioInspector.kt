@@ -459,12 +459,21 @@ private fun AiDirectorSection(
                                 onClick = { vm.updateTimeline { it.copy(threeSecShieldEnabled = !it.threeSecShieldEnabled) } },
                                 accentColor = TealAccent
                             )
+                            StudioPill(
+                                label = if (doc.autoDynamicPacing) "✓ 🎵副歌動態加速" else "🎵副歌動態加速",
+                                selected = doc.autoDynamicPacing,
+                                onClick = { vm.updateTimeline { it.copy(autoDynamicPacing = !it.autoDynamicPacing) } },
+                                accentColor = BlueAccent
+                            )
                         }
 
-                        // Dual-Axis Director Bias Sliders (Scenery<->People, Chronological<->Highlight)
+                        // Dual-Axis Director Bias Sliders + Real-Time Measured Ratio & 3-Zone Narrative Indicator
+                        val actualPeoplePct = if (doc.clips.isNotEmpty()) {
+                            (doc.clips.count { it.hasPeople }.toFloat() / doc.clips.size * 100f).roundToInt()
+                        } else (doc.peopleFocusBias * 100).toInt()
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("🏔️ 風景建築", fontSize = 10.sp, color = MutedText)
-                            Text("畫面取向天平（${(doc.peopleFocusBias * 100).toInt()}% 人物）", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                            Text("目標 ${(doc.peopleFocusBias * 100).toInt()}% 人物 · 實測 $actualPeoplePct%", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
                             Text("🥰 人物情緒", fontSize = 10.sp, color = MutedText)
                         }
                         Slider(
@@ -473,9 +482,14 @@ private fun AiDirectorSection(
                             valueRange = 0f..1f,
                             colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
                         )
+                        val orderZoneTag = when {
+                            doc.highlightOrderBias <= 0.35f -> "嚴格時間順敘鎖定"
+                            doc.highlightOrderBias < 0.70f -> "章節內高光微調"
+                            else -> "極致神畫面排序"
+                        }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("🕰️ 嚴格順敘", fontSize = 10.sp, color = MutedText)
-                            Text("敘事結構天平（${(doc.highlightOrderBias * 100).toInt()}% 高光）", fontSize = 10.sp, color = BlueAccent, fontWeight = FontWeight.SemiBold)
+                            Text("$orderZoneTag（${(doc.highlightOrderBias * 100).toInt()}%）", fontSize = 10.sp, color = BlueAccent, fontWeight = FontWeight.SemiBold)
                             Text("🔥 極致神畫面", fontSize = 10.sp, color = MutedText)
                         }
                         Slider(
@@ -828,6 +842,7 @@ private fun MusicFineTunePanel(
                 fontWeight = FontWeight.Bold
             )
             val cueParts = buildList {
+                if (music.moodLabel.isNotBlank()) add(music.moodLabel)
                 add("${music.bpm.toInt()} BPM")
                 if (music.strongDownbeats.isNotEmpty()) add("${music.strongDownbeats.size}重拍")
                 if (music.pauseStutterPoints.isNotEmpty()) add("${music.pauseStutterPoints.size}卡頓")
@@ -837,22 +852,48 @@ private fun MusicFineTunePanel(
             StudioBadge(text = cueParts, color = AmberAccent)
         }
 
-        Text("💡 點波形打錨點｜🔵錨點 🟣卡頓空拍 🟢大小聲 🟡重拍 🔴連擊", fontSize = 10.sp, color = MutedText)
+        var waveZoom by remember { mutableIntStateOf(1) } // 1x | 2x | 4x scrollable waveform detail!
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("💡 點波形打錨點｜🔵錨點 🟣卡頓 🟢大小聲 🟡重拍 🔴連擊", fontSize = 9.5.sp, color = MutedText, modifier = Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(1, 2, 4).forEach { z ->
+                    StudioPill(
+                        label = "${z}x",
+                        selected = waveZoom == z,
+                        onClick = { waveZoom = z },
+                        accentColor = BlueAccent
+                    )
+                }
+            }
+        }
 
-        // Interactive Tappable Waveform with User Anchors (Cyan), Rapid-Burst (Red), Drop (Amber), Strong Drum (Yellow)
+        // Interactive Tappable Zoomable Waveform (1x = 44 bars, 2x = 88 bars, 4x = 160 bars!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(50.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF0A0E17))
                 .border(1.dp, BorderCol, RoundedCornerShape(8.dp))
                 .padding(horizontal = 4.dp, vertical = 4.dp)
         ) {
-            val barCount = 44
+            val barCount = when (waveZoom) {
+                2 -> 88
+                4 -> 160
+                else -> 44
+            }
             val curve = music.energyCurve
+            val rowMod = if (waveZoom > 1) {
+                Modifier.fillMaxHeight().horizontalScroll(rememberScrollState())
+            } else {
+                Modifier.fillMaxSize()
+            }
             Row(
-                modifier = Modifier.fillMaxSize(),
+                modifier = rowMod,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
@@ -895,8 +936,7 @@ private fun MusicFineTunePanel(
                         else -> Color(0xFF28334A)
                     }
                     Box(
-                        modifier = Modifier
-                            .weight(1f)
+                        modifier = (if (waveZoom > 1) Modifier.width(6.dp) else Modifier.weight(1f))
                             .fillMaxHeight(if (isUserAnchorBar) 1f else energy.coerceIn(0.18f, 0.96f))
                             .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
                             .background(barColor)
@@ -1025,6 +1065,12 @@ private fun MusicFineTunePanel(
                 selected = false,
                 onClick = { vm.snapToMusicBeats() }
             )
+            StudioPill(
+                label = "🎯 總長對齊樂句收尾",
+                selected = false,
+                onClick = { vm.snapTargetDurationToPhraseEnd() },
+                accentColor = AmberAccent
+            )
         }
     }
 
@@ -1146,13 +1192,21 @@ private fun MusicFineTunePanel(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            "✕ 移除",
-                            fontSize = 10.sp,
-                            color = DangerRed,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable { vm.removeMusicSegment(seg.id) }
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (sIdx > 0) {
+                                Text("⬆", fontSize = 11.sp, color = TealAccent, modifier = Modifier.clickable { vm.moveMusicSegment(seg.id, -1) })
+                            }
+                            if (sIdx < plan.segments.lastIndex) {
+                                Text("⬇", fontSize = 11.sp, color = TealAccent, modifier = Modifier.clickable { vm.moveMusicSegment(seg.id, +1) })
+                            }
+                            Text(
+                                "✕ 移除",
+                                fontSize = 10.sp,
+                                color = DangerRed,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { vm.removeMusicSegment(seg.id) }
+                            )
+                        }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
@@ -1178,15 +1232,30 @@ private fun MusicFineTunePanel(
                             )
                         }
                     }
-                    Text("交叉淡入淡出：${"%.1f".format(seg.crossfadeSec)}s", fontSize = 10.sp, color = MutedText)
-                    Slider(
-                        value = seg.crossfadeSec.coerceIn(0f, 3.5f),
-                        onValueChange = { v ->
-                            vm.updateMusicSegment(seg.id) { it.copy(crossfadeSec = (v * 10f).roundToInt() / 10f) }
-                        },
-                        valueRange = 0f..3.5f,
-                        colors = SliderDefaults.colors(thumbColor = AmberAccent, activeTrackColor = AmberAccent)
-                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("交叉淡出入：${"%.1f".format(seg.crossfadeSec)}s", fontSize = 10.sp, color = MutedText)
+                            Slider(
+                                value = seg.crossfadeSec.coerceIn(0f, 3.5f),
+                                onValueChange = { v ->
+                                    vm.updateMusicSegment(seg.id) { it.copy(crossfadeSec = (v * 10f).roundToInt() / 10f) }
+                                },
+                                valueRange = 0f..3.5f,
+                                colors = SliderDefaults.colors(thumbColor = AmberAccent, activeTrackColor = AmberAccent)
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("本段音量：${(seg.gain * 100).toInt()}%", fontSize = 10.sp, color = MutedText)
+                            Slider(
+                                value = seg.gain.coerceIn(0.1f, 1.2f),
+                                onValueChange = { v ->
+                                    vm.updateMusicSegment(seg.id) { it.copy(gain = v) }
+                                },
+                                valueRange = 0.1f..1.2f,
+                                colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1441,6 +1510,15 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
                     accentColor = AmberAccent
                 )
             }
+        }
+        if (doc.overlays.size > 1) {
+            StudioPill(
+                label = "🎨 同步字型／顏色／動畫至全部 ${doc.overlays.size} 層字卡",
+                selected = false,
+                onClick = { vm.applyOverlayStyleToAll(selectedOv.id) },
+                accentColor = TealAccent,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

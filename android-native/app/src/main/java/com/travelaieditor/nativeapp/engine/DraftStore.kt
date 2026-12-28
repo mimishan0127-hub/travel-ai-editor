@@ -203,12 +203,12 @@ object DraftStore {
                     put("durationSec", m.durationSec.toDouble())
                     put("bpm", m.bpm.toDouble())
                     put("dropSec", m.dropSec.toDouble())
-                    put("beats", JSONArray(m.beats.take(300).map { it.toDouble() }))
-                    put("energyCurve", JSONArray(m.energyCurve.take(240).map { it.toDouble() }))
-                    put("tempoDensityCurve", JSONArray(m.tempoDensityCurve.take(240).map { it.toDouble() }))
-                    put("tensionCurve", JSONArray(m.tensionCurve.take(240).map { it.toDouble() }))
+                    put("beats", JSONArray(m.beats.take(1500).map { it.toDouble() }))
+                    put("energyCurve", JSONArray(m.energyCurve.take(1200).map { it.toDouble() }))
+                    put("tempoDensityCurve", JSONArray(m.tempoDensityCurve.take(1200).map { it.toDouble() }))
+                    put("tensionCurve", JSONArray(m.tensionCurve.take(1200).map { it.toDouble() }))
                     val tArr = JSONArray()
-                    m.transients.take(400).forEach { tr ->
+                    m.transients.take(1500).forEach { tr ->
                         tArr.put(JSONObject().apply {
                             put("t", tr.timeSec.toDouble())
                             put("s", tr.strength.toDouble())
@@ -217,22 +217,22 @@ object DraftStore {
                     }
                     put("transients", tArr)
                     val rbArr = JSONArray()
-                    m.rapidBursts.take(40).forEach { rb ->
+                    m.rapidBursts.take(200).forEach { rb ->
                         rbArr.put(JSONObject().apply {
                             put("s", rb.startSec.toDouble())
                             put("h", JSONArray(rb.hits.map { it.toDouble() }))
                         })
                     }
                     put("rapidBursts", rbArr)
-                    put("phrasePoints", JSONArray(m.phrasePoints.take(120).map { it.toDouble() }))
+                    put("phrasePoints", JSONArray(m.phrasePoints.take(600).map { it.toDouble() }))
                     put("preDropBreathSec", m.preDropBreathSec.toDouble())
                     put("introEndSec", m.introEndSec.toDouble())
                     put("outroStartSec", m.outroStartSec.toDouble())
-                    put("strongDownbeats", JSONArray(m.strongDownbeats.take(150).map { it.toDouble() }))
-                    put("pauseStutterPoints", JSONArray(m.pauseStutterPoints.take(40).map { it.toDouble() }))
-                    put("dynamicShiftPoints", JSONArray(m.dynamicShiftPoints.take(40).map { it.toDouble() }))
+                    put("strongDownbeats", JSONArray(m.strongDownbeats.take(800).map { it.toDouble() }))
+                    put("pauseStutterPoints", JSONArray(m.pauseStutterPoints.take(400).map { it.toDouble() }))
+                    put("dynamicShiftPoints", JSONArray(m.dynamicShiftPoints.take(400).map { it.toDouble() }))
                     val sugArr = JSONArray()
-                    m.startSuggestions.take(8).forEach { sg ->
+                    m.startSuggestions.take(12).forEach { sg ->
                         sugArr.put(JSONObject().apply {
                             put("s", sg.startSec.toDouble())
                             put("e", sg.suggestedEndSec.toDouble())
@@ -243,6 +243,32 @@ object DraftStore {
                     }
                     put("startSuggestions", sugArr)
                     put("moodLabel", m.moodLabel)
+                    put("vocalCurve", JSONArray(m.vocalCurve.take(2400).map { it.toDouble() }))
+                    put("drumCurve", JSONArray(m.drumCurve.take(2400).map { it.toDouble() }))
+                    put("pitchTensionCurve", JSONArray(m.pitchTensionCurve.take(2400).map { it.toDouble() }))
+                    put("lufsCurve", JSONArray(m.lufsCurve.take(2400).map { it.toDouble() }))
+                    val cueArr = JSONArray()
+                    m.cutCues.take(1800).forEach { cue ->
+                        cueArr.put(JSONObject().apply {
+                            put("t", cue.timeSec.toDouble())
+                            put("r", cue.tier.name)
+                            put("k", cue.kind)
+                            put("s", cue.strength.toDouble())
+                        })
+                    }
+                    put("cutCues", cueArr)
+                    val secArr = JSONArray()
+                    m.sections.forEach { sec ->
+                        secArr.put(JSONObject().apply {
+                            put("l", sec.label)
+                            put("s", sec.startSec.toDouble())
+                            put("e", sec.endSec.toDouble())
+                            put("en", sec.avgEnergy.toDouble())
+                            put("v", sec.avgVocal.toDouble())
+                        })
+                    }
+                    put("sections", secArr)
+                    put("analysisVersion", m.analysisVersion)
                 })
             }
             root.put("musicList", mArr)
@@ -304,6 +330,16 @@ object DraftStore {
                     put("summary", s.summary)
                     put("mustInclude", s.mustInclude)
                     put("excluded", s.excluded)
+                    put("actionStartSec", s.actionStartSec.toDouble())
+                    put("actionHoldEndSec", s.actionHoldEndSec.toDouble())
+                    put("horizonTiltDeg", s.horizonTiltDeg.toDouble())
+                    put("isWhipPan", s.isWhipPan)
+                    put("isBokeh", s.isBokeh)
+                    put("shallowDepthScore", s.shallowDepthScore.toDouble())
+                    put("foregroundWipeSec", s.foregroundWipeSec.toDouble())
+                    put("headYawDeg", s.headYawDeg.toDouble())
+                    put("exclamationSec", s.exclamationSec.toDouble())
+                    put("visualLuminance", s.visualLuminance.toDouble())
                 })
             }
             root.put("selects", sArr)
@@ -345,6 +381,7 @@ object DraftStore {
                 put("muteAllOriginalAudio", timeline.muteAllOriginalAudio)
                 put("windNoiseFilterEnabled", timeline.windNoiseFilterEnabled)
                 put("autoDynamicPacing", timeline.autoDynamicPacing)
+                put("autoRemixMusicEnabled", timeline.autoRemixMusicEnabled)
                 put("directorNote", timeline.directorNote)
                 put("ratioReport", timeline.ratioReport)
                 put("reviewScore", timeline.reviewScore)
@@ -456,6 +493,11 @@ object DraftStore {
                         put("originalAudioGain", c.originalAudioGain.toDouble())
                         put("subtitleText", c.subtitleText)
                         put("locked", c.locked)
+                        put("lockLevel", c.lockLevel.name)
+                        put("colorTemp", c.colorTemp.toDouble())
+                        put("actionHoldEndSec", c.actionHoldEndSec.toDouble())
+                        put("matchedCueTier", c.matchedCueTier)
+                        put("cutErrorMs", c.cutErrorMs)
                     })
                 }
                 put("clips", cArr)
@@ -601,7 +643,35 @@ object DraftStore {
                         pauseStutterPoints = List(psArr.length()) { idx -> psArr.optDouble(idx, 0.0).toFloat() },
                         dynamicShiftPoints = List(dsArr.length()) { idx -> dsArr.optDouble(idx, 0.0).toFloat() },
                         startSuggestions = suggestions,
-                        moodLabel = o.optString("moodLabel", "")
+                        moodLabel = o.optString("moodLabel", ""),
+                        vocalCurve = (o.optJSONArray("vocalCurve") ?: JSONArray()).let { a -> List(a.length()) { idx -> a.optDouble(idx, 0.0).toFloat() } },
+                        drumCurve = (o.optJSONArray("drumCurve") ?: JSONArray()).let { a -> List(a.length()) { idx -> a.optDouble(idx, 0.0).toFloat() } },
+                        pitchTensionCurve = (o.optJSONArray("pitchTensionCurve") ?: JSONArray()).let { a -> List(a.length()) { idx -> a.optDouble(idx, 0.0).toFloat() } },
+                        lufsCurve = (o.optJSONArray("lufsCurve") ?: JSONArray()).let { a -> List(a.length()) { idx -> a.optDouble(idx, 0.0).toFloat() } },
+                        cutCues = (o.optJSONArray("cutCues") ?: JSONArray()).let { a ->
+                            List(a.length()) { idx ->
+                                val co = a.getJSONObject(idx)
+                                com.travelaieditor.nativeapp.model.MusicalCutCue(
+                                    timeSec = co.optDouble("t", 0.0).toFloat(),
+                                    tier = runCatching { com.travelaieditor.nativeapp.model.CutCueTier.valueOf(co.optString("r", "B_BEAT")) }.getOrDefault(com.travelaieditor.nativeapp.model.CutCueTier.B_BEAT),
+                                    kind = co.optString("k", "beat"),
+                                    strength = co.optDouble("s", 0.7).toFloat()
+                                )
+                            }
+                        },
+                        sections = (o.optJSONArray("sections") ?: JSONArray()).let { a ->
+                            List(a.length()) { idx ->
+                                val so = a.getJSONObject(idx)
+                                com.travelaieditor.nativeapp.model.MusicSection(
+                                    label = so.optString("l", "verse"),
+                                    startSec = so.optDouble("s", 0.0).toFloat(),
+                                    endSec = so.optDouble("e", 10.0).toFloat(),
+                                    avgEnergy = so.optDouble("en", 0.5).toFloat(),
+                                    avgVocal = so.optDouble("v", 0.3).toFloat()
+                                )
+                            }
+                        },
+                        analysisVersion = o.optInt("analysisVersion", 6)
                     )
                 )
             }
@@ -670,7 +740,17 @@ object DraftStore {
                         summary = o.optString("summary", ""),
                         thumbnail = getThumb(uriStr, (inS + outS) * 0.5f),
                         mustInclude = o.optBoolean("mustInclude", false),
-                        excluded = o.optBoolean("excluded", false)
+                        excluded = o.optBoolean("excluded", false),
+                        actionStartSec = o.optDouble("actionStartSec", inS.toDouble()).toFloat(),
+                        actionHoldEndSec = o.optDouble("actionHoldEndSec", outS.toDouble()).toFloat(),
+                        horizonTiltDeg = o.optDouble("horizonTiltDeg", 0.0).toFloat(),
+                        isWhipPan = o.optBoolean("isWhipPan", false),
+                        isBokeh = o.optBoolean("isBokeh", false),
+                        shallowDepthScore = o.optDouble("shallowDepthScore", 0.5).toFloat(),
+                        foregroundWipeSec = o.optDouble("foregroundWipeSec", -1.0).toFloat(),
+                        headYawDeg = o.optDouble("headYawDeg", 0.0).toFloat(),
+                        exclamationSec = o.optDouble("exclamationSec", -1.0).toFloat(),
+                        visualLuminance = o.optDouble("visualLuminance", 0.5).toFloat()
                     )
                 )
             }
@@ -796,6 +876,11 @@ object DraftStore {
                         originalAudioGain = o.optDouble("originalAudioGain", 0.45).toFloat(),
                         subtitleText = o.optString("subtitleText", ""),
                         locked = o.optBoolean("locked", false),
+                        lockLevel = runCatching { com.travelaieditor.nativeapp.model.ClipLockLevel.valueOf(o.optString("lockLevel", if (o.optBoolean("locked", false)) "HARD_USER" else "NONE")) }.getOrDefault(com.travelaieditor.nativeapp.model.ClipLockLevel.NONE),
+                        colorTemp = o.optDouble("colorTemp", 0.0).toFloat(),
+                        actionHoldEndSec = o.optDouble("actionHoldEndSec", outS.toDouble()).toFloat(),
+                        matchedCueTier = o.optString("matchedCueTier", ""),
+                        cutErrorMs = o.optInt("cutErrorMs", 0),
                         thumbnail = getThumb(uriStr, (inS + outS) * 0.5f)
                     )
                 )
@@ -838,6 +923,7 @@ object DraftStore {
                 muteAllOriginalAudio = tlObj.optBoolean("muteAllOriginalAudio", false),
                 windNoiseFilterEnabled = tlObj.optBoolean("windNoiseFilterEnabled", true),
                 autoDynamicPacing = tlObj.optBoolean("autoDynamicPacing", true),
+                autoRemixMusicEnabled = tlObj.optBoolean("autoRemixMusicEnabled", false),
                 overlays = overlays,
                 musicPlan = musicPlan,
                 clips = clips,

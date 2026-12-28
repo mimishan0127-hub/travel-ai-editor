@@ -18,7 +18,9 @@ class EnvelopeAudioProcessor(
     private val fadeInSec: Float,
     private val fadeOutSec: Float,
     private val totalDurationSec: Float,
-    private val highPassWindFilter: Boolean = false // 120Hz High-Pass DSP filter to cut outdoor wind roar!
+    private val highPassWindFilter: Boolean = false, // 120Hz High-Pass DSP filter to cut outdoor wind roar!
+    private val duckWindows: List<Pair<Float, Float>> = emptyList(), // v7.0 Smooth sidechain ducking windows (startSec, endSec)
+    private val duckAttenuation: Float = 0.56f       // Gentle -5dB music dip during speech/laughter/exclamations
 ) : BaseAudioProcessor() {
 
     private var processedFrames: Long = 0L
@@ -53,8 +55,9 @@ class EnvelopeAudioProcessor(
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
         val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(1).toFloat()
         val safeTotal = totalDurationSec.coerceAtLeast(0.2f)
-        val effFadeIn = min(fadeInSec, safeTotal * 0.45f)
-        val effFadeOut = min(fadeOutSec, safeTotal * 0.45f)
+        // v7.0 Anti-Pop Micro-Crossfade: enforce >= 35ms edge taper to eliminate cut clicks/pops!
+        val effFadeIn = min(fadeInSec.coerceAtLeast(0.035f), safeTotal * 0.45f)
+        val effFadeOut = min(fadeOutSec.coerceAtLeast(0.035f), safeTotal * 0.45f)
         // 120Hz RC High-Pass coefficient: alpha = RC / (RC + dt)
         val rc = 1f / (2f * Math.PI.toFloat() * 120f)
         val dt = 1f / sampleRate
@@ -67,17 +70,40 @@ class EnvelopeAudioProcessor(
             val tSec = frameIdx / sampleRate
 
             var env = gain
-            if (effFadeIn > 0.04f && tSec < effFadeIn) {
-                env *= (tSec / effFadeIn).coerceIn(0f, 1f)
+            if (effFadeIn > 0.01f && tSec < effFadeIn) {
+                val r = (tSec / effFadeIn).coerceIn(0f, 1f)
+                env *= r * (2f - r) // Smooth ease-out fade-in
             }
-            if (effFadeOut > 0.04f) {
+            if (effFadeOut > 0.01f) {
                 val remain = (safeTotal - tSec).coerceAtLeast(0f)
                 if (remain < effFadeOut) {
-                    env *= (remain / effFadeOut).coerceIn(0f, 1f)
+                    val r = (remain / effFadeOut).coerceIn(0f, 1f)
+                    // v7.0 Logarithmic-feel perceptual fade-out curve
+                    env *= r * r
                 }
             }
+            // v7.0 Smooth Sidechain Ducking (0.30s gentle ramp-down, 0.50s gentle ramp-up)
+            if (duckWindows.isNotEmpty()) {
+                var duckMul = 1.0f
+                for (w in duckWindows) {
+                    val s = w.first
+                    val e = w.second
+                    when {
+                        tSec in s..e -> duckMul = min(duckMul, duckAttenuation)
+                        tSec in (s - 0.30f)..s -> {
+                            val p = ((tSec - (s - 0.30f)) / 0.30f).coerceIn(0f, 1f)
+                            duckMul = min(duckMul, 1f - (1f - duckAttenuation) * p)
+                        }
+                        tSec in e..(e + 0.50f) -> {
+                            val p = ((tSec - e) / 0.50f).coerceIn(0f, 1f)
+                            duckMul = min(duckMul, duckAttenuation + (1f - duckAttenuation) * p)
+                        }
+                    }
+                }
+                env *= duckMul
+            }
 
-            // Apply optional 120Hz Wind High-Pass DSP + smooth envelope to all channels
+            // Apply optional 120Hz Wind High-Pass DSP + smooth envelope + soft true-peak limiter (-1 dBTP)
             for (ch in 0 until channels) {
                 if (i + 1 >= limit) break
                 val lo = inputBuffer.get(i).toInt() and 0xFF
@@ -89,7 +115,12 @@ class EnvelopeAudioProcessor(
                     prevOut[ch] = y
                     y
                 } else rawSample
-                val scaled = (filtered * env).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                var v = filtered * env
+                // Soft-knee limiter above 29200 (~-1 dBTP) to prevent harsh digital clipping
+                val knee = 29200f
+                if (v > knee) v = knee + (v - knee) / (1f + (v - knee) / 3500f)
+                else if (v < -knee) v = -knee + (v + knee) / (1f + (-v - knee) / 3500f)
+                val scaled = v.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 out.put((scaled and 0xFF).toByte())
                 out.put(((scaled shr 8) and 0xFF).toByte())
                 i += 2

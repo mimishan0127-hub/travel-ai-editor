@@ -12,7 +12,8 @@ data class AudioSceneResult(
     val audioSceneTag: String = "clean", // clean | wind_noise | laughter | nature | speech
     val displayLabel: String = "",
     val lufsNormGain: Float = 1.0f,      // Auto -14 LUFS broadcast loudness normalization multiplier (0.40..1.40)
-    val deadLeadingSec: Float = 0f       // Leading dead-silence seconds before speech starts (for auto-trim!)
+    val deadLeadingSec: Float = 0f,      // Leading dead-silence seconds before speech starts (for auto-trim!)
+    val exclamationSec: Float = -1f      // v7.0 Full-duration peak vocal exclamation / laughter timestamp!
 )
 
 /**
@@ -50,7 +51,9 @@ object OnDeviceAudioAI {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val maxSamples = sampleRate * 3
+            // v7.0 Full-Duration Audio Scan (up to 45s across the video instead of legacy 3s cap!)
+            // Captures late laughter, excited exclamations ("哇超美的!"), and voice segments anywhere in clip.
+            val maxSamples = sampleRate * 45
             var totalSamples = 0
             var lowEnergySum = 0.0
             var midEnergySum = 0.0
@@ -63,14 +66,16 @@ object OnDeviceAudioAI {
             val alphaMid = 0.28f   // ~2200 Hz mid-band (human voice/laughter band)
 
             val chunkEnergies = mutableListOf<Float>()
+            val chunkMidEnergies = mutableListOf<Float>()
             var chunkSumSq = 0.0
+            var chunkMidSq = 0.0
             var chunkCnt = 0
             val chunkSize = (sampleRate / 20).coerceAtLeast(512) // 50ms windows
 
             val info = MediaCodec.BufferInfo()
             var sawInputEOS = false
             var loops = 0
-            while (totalSamples < maxSamples && loops < 120) {
+            while (totalSamples < maxSamples && loops < 1600) {
                 loops++
                 if (!sawInputEOS) {
                     val inIdx = codec.dequeueInputBuffer(4000)
@@ -112,10 +117,13 @@ object OnDeviceAudioAI {
                             highEnergySum += high * high
 
                             chunkSumSq += s * s
+                            chunkMidSq += mid * mid
                             chunkCnt++
                             if (chunkCnt >= chunkSize) {
                                 chunkEnergies.add(sqrt((chunkSumSq / chunkCnt).toFloat()))
+                                chunkMidEnergies.add(sqrt((chunkMidSq / chunkCnt).toFloat()))
                                 chunkSumSq = 0.0
+                                chunkMidSq = 0.0
                                 chunkCnt = 0
                             }
                             totalSamples++
@@ -143,23 +151,30 @@ object OnDeviceAudioAI {
             val firstActiveIdx = chunkEnergies.indexOfFirst { it >= rms * 0.45f && it >= 0.02f }
             val deadLeading = if (firstActiveIdx in 6..30) firstActiveIdx * 0.05f else 0f
 
+            // v7.0 Exclamation / Peak Vocal Emotion Detector (scans full clip for sudden voice/laughter burst!)
+            val meanMid = chunkMidEnergies.average().toFloat().coerceAtLeast(1e-4f)
+            val peakMidIdx = chunkMidEnergies.indices.maxByOrNull { chunkMidEnergies[it] } ?: -1
+            val exclamationSec = if (peakMidIdx >= 0 && chunkMidEnergies[peakMidIdx] >= meanMid * 1.85f && chunkMidEnergies[peakMidIdx] >= 0.045f && midRatio >= 0.28f) {
+                (peakMidIdx * 0.05f)
+            } else -1f
+
             val meanChunk = chunkEnergies.average().toFloat().coerceAtLeast(1e-4f)
             val stdChunk = sqrt(chunkEnergies.map { (it - meanChunk) * (it - meanChunk) }.average().toFloat())
             val modIndex = stdChunk / meanChunk
 
             if (rms >= 0.085f && lowRatio >= 0.72f && zcr < 0.06f) {
-                return AudioSceneResult(false, "wind_noise", "💨風切降噪", 0.08f, deadLeading)
+                return AudioSceneResult(false, "wind_noise", "💨風切降噪", 0.08f, deadLeading, -1f)
             }
             if (rms >= 0.055f && midRatio >= 0.34f && modIndex >= 0.68f && highRatio >= 0.14f) {
-                return AudioSceneResult(true, "laughter", "😄歡笑聲", lufsGain, deadLeading)
+                return AudioSceneResult(true, "laughter", "😄歡笑聲", lufsGain, deadLeading, exclamationSec)
             }
             if (rms >= 0.032f && midRatio >= 0.36f && modIndex in 0.38f..0.78f) {
-                return AudioSceneResult(true, "speech", "🗣️人聲", lufsGain, deadLeading)
+                return AudioSceneResult(true, "speech", "🗣️人聲", lufsGain, deadLeading, exclamationSec)
             }
             if (rms >= 0.025f && modIndex <= 0.34f && highRatio >= 0.16f) {
-                return AudioSceneResult(false, "nature", "🌊自然環境音", lufsGain, deadLeading)
+                return AudioSceneResult(false, "nature", "🌊自然環境音", lufsGain, deadLeading, -1f)
             }
-            AudioSceneResult(false, "clean", "", lufsGain, deadLeading)
+            AudioSceneResult(false, "clean", "", lufsGain, deadLeading, exclamationSec)
         } catch (_: Exception) {
             AudioSceneResult()
         } finally {

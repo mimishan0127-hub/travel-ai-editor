@@ -244,7 +244,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v6.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v7.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -1170,6 +1170,43 @@ private fun DirectorTimelineScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (clip.matchedCueTier.isNotBlank()) {
+                                        val tierShort = when {
+                                            clip.matchedCueTier.startsWith("S_") -> "🔥S級"
+                                            clip.matchedCueTier.startsWith("A_") -> "🎯A級"
+                                            else -> "🥁B級"
+                                        }
+                                        Text(
+                                            "$tierShort · ±${clip.cutErrorMs}ms",
+                                            fontSize = 9.sp,
+                                            color = if (clip.cutErrorMs <= 80) TealAccent else AmberAccent,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (idx == state.selectedClipIdx) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                "⬅",
+                                                fontSize = 11.sp,
+                                                color = if (idx > 0) TealAccent else MutedText,
+                                                modifier = Modifier.clickable(enabled = idx > 0) { vm.moveClip(idx, idx - 1) }.padding(horizontal = 4.dp)
+                                            )
+                                            Text(
+                                                if (clip.locked) "🔒" else "軟鏡",
+                                                fontSize = 9.sp,
+                                                color = if (clip.locked) AmberAccent else MutedText
+                                            )
+                                            Text(
+                                                "➡",
+                                                fontSize = 11.sp,
+                                                color = if (idx < doc.clips.lastIndex) TealAccent else MutedText,
+                                                modifier = Modifier.clickable(enabled = idx < doc.clips.lastIndex) { vm.moveClip(idx, idx + 1) }.padding(horizontal = 4.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1226,6 +1263,54 @@ private fun DirectorTimelineScreen(
                         color = TealAccent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                // v7.0 High-Res Audio Waveform + Vocal Tension + S/A Cut Cue Color Strip
+                if (activeMusic != null && (activeMusic.lufsCurve.isNotEmpty() || activeMusic.energyCurve.isNotEmpty())) {
+                    val bars = remember(activeMusic.id, activeMusic.lufsCurve.size, activeMusic.energyCurve.size) {
+                        val src = if (activeMusic.lufsCurve.size >= 16) activeMusic.lufsCurve else activeMusic.energyCurve
+                        val step = (src.size / 48).coerceAtLeast(1)
+                        (0 until src.size step step).take(48).map { src[it].coerceIn(0.08f, 1f) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(22.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        val totalDur = activeMusic.durationSec.coerceAtLeast(1f)
+                        bars.forEachIndexed { bIdx, hVal ->
+                            val barSec = (bIdx.toFloat() / bars.size.coerceAtLeast(1)) * totalDur
+                            val nearS = activeMusic.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX && kotlin.math.abs(it.timeSec - barSec) <= totalDur / 50f }
+                            val nearA = activeMusic.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE && kotlin.math.abs(it.timeSec - barSec) <= totalDur / 55f }
+                            val barColor = when {
+                                nearS -> Color(0xFFFF5C72) // Red/Coral = S-tier Drop/Stutter/Climax
+                                nearA -> AmberAccent       // Gold = A-tier Bar-1 Downbeat / Vocal Phrase
+                                else -> TealAccent.copy(alpha = 0.65f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(hVal)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(barColor)
+                            )
+                        }
+                    }
+                    Text(
+                        "🔴 S級頓點/副歌(${activeMusic.cutCues.count { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX }}) · 🟡 A級重拍/樂句(${activeMusic.cutCues.count { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE }}) · 20ms高解析",
+                        fontSize = 9.sp,
+                        color = MutedText
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "",
+                        fontSize = 1.sp,
                         modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {

@@ -375,9 +375,23 @@ object VideoExporter {
 
         // Optional Background Music Track (Supports Multi-Segment Chaining for 10m+ films OR single track!)
         val totalVideoMs = (doc.totalPlaySec * 1000f).toLong().coerceAtLeast(2000L)
+        // v7.0 Build smooth sidechain ducking windows for speech / laughter clips when original audio is active
+        val timelineDuckWindows = mutableListOf<Pair<Float, Float>>()
+        if (!doc.muteAllOriginalAudio && doc.musicPlan.duckingEnabled) {
+            var tCur = 0f
+            doc.clips.forEach { cl ->
+                val dur = cl.playDurationSec
+                if (cl.keepOriginalAudio && (cl.hasSpeech || cl.audioSceneTag == "laughter" || cl.audioSceneTag == "speech")) {
+                    timelineDuckWindows.add(tCur to (tCur + dur))
+                }
+                tCur += dur
+            }
+        }
+
         if (doc.musicPlan.segments.isNotEmpty()) {
             val chainedItems = mutableListOf<EditedMediaItem>()
             var remainingMs = totalVideoMs
+            var timelineCursorSec = 0f
             doc.musicPlan.segments.forEachIndexed { sIdx, seg ->
                 if (remainingMs <= 400L) return@forEachIndexed
                 val segStartMs = (seg.startSec * 1000f).toLong().coerceAtLeast(0L)
@@ -387,6 +401,11 @@ object VideoExporter {
                     val spanSec = (segEndMs - segStartMs) / 1000f
                     val isFirst = sIdx == 0
                     val isLast = sIdx == doc.musicPlan.segments.lastIndex || (segEndMs - segStartMs) >= remainingMs - 200L
+                    val segDuck = timelineDuckWindows.mapNotNull { (s, e) ->
+                        val rs = (s - timelineCursorSec).coerceIn(0f, spanSec)
+                        val re = (e - timelineCursorSec).coerceIn(0f, spanSec)
+                        if (re - rs >= 0.25f) rs to re else null
+                    }
                     val mItem = MediaItem.Builder()
                         .setUri(seg.uri)
                         .setClippingConfiguration(
@@ -400,7 +419,8 @@ object VideoExporter {
                         gain = seg.gain.coerceIn(0.05f, 1.25f),
                         fadeInSec = if (isFirst) doc.musicPlan.fadeInSec else seg.crossfadeSec.coerceAtMost(spanSec * 0.35f),
                         fadeOutSec = if (isLast) doc.musicPlan.fadeOutSec else seg.crossfadeSec.coerceAtMost(spanSec * 0.35f),
-                        totalDurationSec = spanSec
+                        totalDurationSec = spanSec,
+                        duckWindows = segDuck
                     )
                     chainedItems.add(
                         EditedMediaItem.Builder(mItem)
@@ -409,6 +429,7 @@ object VideoExporter {
                             .build()
                     )
                     remainingMs -= (segEndMs - segStartMs)
+                    timelineCursorSec += spanSec
                 }
             }
             if (chainedItems.isNotEmpty()) {
@@ -434,7 +455,8 @@ object VideoExporter {
                         gain = doc.musicPlan.musicGain,
                         fadeInSec = doc.musicPlan.fadeInSec,
                         fadeOutSec = doc.musicPlan.fadeOutSec,
-                        totalDurationSec = musicSpanSec
+                        totalDurationSec = musicSpanSec,
+                        duckWindows = timelineDuckWindows
                     )
                     val editedMusic = EditedMediaItem.Builder(musicMediaItem)
                         .setEffects(Effects(listOf(musicEnv), emptyList()))

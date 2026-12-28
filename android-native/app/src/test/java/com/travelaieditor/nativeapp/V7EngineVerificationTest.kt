@@ -1,0 +1,206 @@
+package com.travelaieditor.nativeapp
+
+import android.net.Uri
+import com.travelaieditor.nativeapp.engine.BeatCutPlannerV7
+import com.travelaieditor.nativeapp.engine.MusicAnalyzerV7
+import com.travelaieditor.nativeapp.engine.SelfReviewEngineV7
+import com.travelaieditor.nativeapp.model.BeatCutMode
+import com.travelaieditor.nativeapp.model.ClipLockLevel
+import com.travelaieditor.nativeapp.model.ColorTag
+import com.travelaieditor.nativeapp.model.CutCueTier
+import com.travelaieditor.nativeapp.model.MusicItem
+import com.travelaieditor.nativeapp.model.MusicPlan
+import com.travelaieditor.nativeapp.model.MusicalCutCue
+import com.travelaieditor.nativeapp.model.PacingDensity
+import com.travelaieditor.nativeapp.model.SelectClip
+import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.TimelineClip
+import com.travelaieditor.nativeapp.model.TimelineDoc
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.mockito.Mockito
+import kotlin.math.abs
+
+class V7EngineVerificationTest {
+
+    private val dummyUri: Uri = Mockito.mock(Uri::class.java)
+
+    private fun buildSyntheticMusicFrames(durSec: Float = 45f): List<MusicAnalyzerV7.FrameFeatures> {
+        val frames = mutableListOf<MusicAnalyzerV7.FrameFeatures>()
+        val n = (durSec / MusicAnalyzerV7.FRAME_HOP_SEC).toInt()
+        for (i in 0 until n) {
+            val t = i * MusicAnalyzerV7.FRAME_HOP_SEC
+            // 120 BPM = beat every 0.50s (every 25 frames), bar-1 every 2.0s (every 100 frames)
+            val isBeat = (i % 25 == 0)
+            val isDownbeat = (i % 100 == 0)
+            val inQuietIntro = t < 8.0f
+            val inSilenceDrop = t in 14.20f..14.60f
+            val inChorus = t >= 24.36f && t < 38.0f
+            val isVocalClimax = t in 30.40f..30.80f
+
+            val baseLevel = when {
+                inSilenceDrop -> 0.04f
+                inQuietIntro -> 0.22f
+                inChorus -> 0.78f
+                else -> 0.48f
+            }
+            val kick = when {
+                inSilenceDrop -> 0.02f
+                isDownbeat -> baseLevel * 1.45f
+                isBeat -> baseLevel * 1.10f
+                else -> baseLevel * 0.35f
+            }
+            val mid = when {
+                inSilenceDrop -> 0.02f
+                isVocalClimax -> 0.92f
+                inChorus -> 0.62f
+                else -> baseLevel * 0.55f
+            }
+            val high = if (isBeat && !isDownbeat && !inSilenceDrop) baseLevel * 0.85f else baseLevel * 0.28f
+            val pitch = if (isVocalClimax) 0.92f else if (inChorus) 0.45f else 0.20f
+
+            frames.add(
+                MusicAnalyzerV7.FrameFeatures(
+                    timeSec = t,
+                    totalRms = (kick + mid + high) / 3f,
+                    lowBand = kick,
+                    midBand = mid,
+                    highBand = high,
+                    zcr = 0.08f,
+                    pitchHint = pitch
+                )
+            )
+        }
+        return frames
+    }
+
+    @Test
+    fun testMusicAnalyzerV7_HighResSubSecondStutterAndAutoRemix() {
+        val frames = buildSyntheticMusicFrames(45f)
+        val res = MusicAnalyzerV7.analyzeFrames(frames, 45f)
+
+        assertTrue("BPM should be detected near 120 BPM, got ${res.bpm}", res.bpm in 114f..126f)
+        assertTrue("v7 cutCues should be non-empty", res.cutCues.size >= 15)
+        assertTrue("S-tier cues should exist", res.cutCues.any { it.tier == CutCueTier.S_CLIMAX })
+        assertTrue("A-tier cues should exist", res.cutCues.any { it.tier == CutCueTier.A_PHRASE })
+        assertTrue("Vocal & LUFS 4Hz curves should be populated", res.vocalCurve.size >= 100 && res.lufsCurve.size >= 100)
+        assertTrue("Sections should be segmented", res.sections.size >= 3)
+
+        // Verify sub-second precision: silence-drop return near 14.60s (NOT whole integer 14.0 or 15.0!)
+        val hasNearStutter = res.pauseStutterPoints.any { abs(it - 14.60f) <= 0.35f }
+        assertTrue("Expected sub-second stutter near 14.60s, got ${res.pauseStutterPoints}", hasNearStutter)
+
+        // Verify Auto-Remix on a 180s song targeting 45s
+        val longMusic = MusicItem(
+            uri = dummyUri,
+            displayName = "long_song.mp3",
+            durationSec = 180f,
+            bpm = res.bpm,
+            dropSec = 68f,
+            introEndSec = 10f,
+            outroStartSec = 162f,
+            strongDownbeats = (0..88).map { it * 2.0f }
+        )
+        val remixSegs = MusicAnalyzerV7.buildAutoRemixSegments(longMusic, 45f)
+        assertTrue("Auto-Remix should create 2..3 seamless segments for 180s->45s", remixSegs.size in 2..3)
+    }
+
+    @Test
+    fun testBeatCutPlannerV7_DynamicStutterHitsAutomaticCuesAndProtectsHardLock() {
+        val cues = listOf(
+            MusicalCutCue(2.40f, CutCueTier.A_PHRASE, "downbeat", 0.85f),
+            MusicalCutCue(5.24f, CutCueTier.S_CLIMAX, "stutter_return", 0.98f),
+            MusicalCutCue(8.12f, CutCueTier.S_CLIMAX, "dynamic_shift", 0.95f),
+            MusicalCutCue(11.00f, CutCueTier.A_PHRASE, "downbeat", 0.85f),
+            MusicalCutCue(14.62f, CutCueTier.S_CLIMAX, "drop", 1.0f),
+            MusicalCutCue(17.50f, CutCueTier.B_BEAT, "beat", 0.72f),
+            MusicalCutCue(20.40f, CutCueTier.A_PHRASE, "phrase", 0.88f)
+        )
+        val music = MusicItem(
+            uri = dummyUri,
+            displayName = "test.mp3",
+            durationSec = 40f,
+            bpm = 120f,
+            dropSec = 14.62f,
+            cutCues = cues
+        )
+
+        val clips = (0 until 6).map { i ->
+            TimelineClip(
+                selectId = "s$i",
+                videoId = "v$i",
+                uri = dummyUri,
+                displayName = "clip_$i.mp4",
+                sourceDurationSec = 10f,
+                inSec = 1.0f,
+                outSec = 4.2f,
+                coreStartSec = 2.0f,
+                coreEndSec = 3.0f,
+                actionHoldEndSec = 3.2f,
+                shotScale = if (i % 2 == 0) ShotScale.WIDE else ShotScale.CLOSE_UP,
+                locked = (i == 2),
+                lockLevel = if (i == 2) ClipLockLevel.HARD_USER else ClipLockLevel.NONE,
+                transitionIn = if (i == 3) "cross_dissolve" else "hard_cut",
+                transitionDurSec = 0.60f
+            )
+        }
+
+        val doc = TimelineDoc(
+            targetDurationSec = 20,
+            beatCutMode = BeatCutMode.DYNAMIC_STUTTER,
+            pacingDensity = PacingDensity.BALANCED,
+            musicPlan = MusicPlan(musicItem = music),
+            clips = clips
+        )
+
+        val planned = BeatCutPlannerV7.planGlobalBeatCuts(doc, listOf(music), 20f)
+        assertTrue("Global DP should align clips to cues", planned.alignedCuts >= 3)
+        assertTrue("DYNAMIC_STUTTER should hit automatic S-tier cues", planned.sTierHits >= 1)
+        assertTrue("Average cut error should be tight (<120ms), got ${planned.avgCutErrorMs}ms", planned.avgCutErrorMs <= 120)
+
+        // Verify Hard-Locked clip #2 was NOT modified at all!
+        val lockedAfter = planned.timeline.clips[2]
+        assertEquals(1.0f, lockedAfter.inSec, 0.001f)
+        assertEquals(4.2f, lockedAfter.outSec, 0.001f)
+    }
+
+    @Test
+    fun testSelfReviewEngineV7_MonotonicImprovementAndHardLockSafety() {
+        val music = MusicItem(
+            uri = dummyUri,
+            displayName = "test.mp3",
+            durationSec = 40f,
+            bpm = 120f,
+            dropSec = 10f,
+            cutCues = (1..15).map { i ->
+                MusicalCutCue(i * 2.0f, if (i % 4 == 0) CutCueTier.S_CLIMAX else CutCueTier.A_PHRASE, "downbeat", 0.9f)
+            }
+        )
+        // Create a deliberately flawed timeline: clip 0 has clipped actionHoldEndSec, clip 1&2 are duplicates, clip 3 is HARD_USER locked!
+        val clips = listOf(
+            TimelineClip(selectId = "s0", videoId = "v0", uri = dummyUri, displayName = "c0", sourceDurationSec = 8f, inSec = 1f, outSec = 2.6f, coreStartSec = 1.2f, coreEndSec = 2.5f, actionHoldEndSec = 3.4f, shotScale = ShotScale.WIDE, aestheticScore = 0.70f, colorTemp = 0.1f),
+            TimelineClip(selectId = "s1", videoId = "v1", uri = dummyUri, displayName = "c1", sourceDurationSec = 8f, inSec = 1f, outSec = 3.2f, coreStartSec = 1.5f, coreEndSec = 2.8f, actionHoldEndSec = 2.8f, shotScale = ShotScale.WIDE, aestheticScore = 0.55f, colorTemp = 0.1f),
+            TimelineClip(selectId = "s2", videoId = "v1", uri = dummyUri, displayName = "c2_dup", sourceDurationSec = 8f, inSec = 2f, outSec = 4.2f, coreStartSec = 2.5f, coreEndSec = 3.8f, actionHoldEndSec = 3.8f, shotScale = ShotScale.WIDE, aestheticScore = 0.50f, colorTemp = 0.6f),
+            TimelineClip(selectId = "s3", videoId = "v3", uri = dummyUri, displayName = "c3_locked", sourceDurationSec = 8f, inSec = 0.5f, outSec = 3.5f, coreStartSec = 1.0f, coreEndSec = 2.5f, actionHoldEndSec = 2.5f, shotScale = ShotScale.CLOSE_UP, locked = true, lockLevel = ClipLockLevel.HARD_USER, aestheticScore = 0.85f)
+        )
+        val spareSelect = SelectClip(
+            id = "s_spare", videoId = "v_spare", uri = dummyUri, displayName = "spare.mp4",
+            sourceDurationSec = 8f, inSec = 1f, outSec = 3.5f, colorTag = ColorTag.RED, rollType = "A",
+            qualityScore = 0.90f, highlightScore = 0.92f, aestheticScore = 0.92f, shotScale = ShotScale.CLOSE_UP,
+            summary = "spare"
+        )
+        val doc = TimelineDoc(targetDurationSec = 12, musicPlan = MusicPlan(musicItem = music), clips = clips)
+        val (initScore, _) = SelfReviewEngineV7.evaluateDiagnostics(doc, listOf(music), 12f)
+        val outcome = SelfReviewEngineV7.runClosedLoopReview(doc, listOf(spareSelect), listOf(music), 12f)
+
+        assertTrue("Closed-loop review must never degrade score ($initScore -> ${outcome.score})", outcome.score >= initScore)
+        assertTrue("Action completion should be recovered", outcome.report.actionIntactPct >= 75)
+        assertTrue("Stop reason should be populated", outcome.report.stopReason.isNotBlank())
+        // Verify HARD_USER locked clip #3 is 100% untouched
+        val lockedClip = outcome.timeline.clips[3]
+        assertEquals("v3", lockedClip.videoId)
+        assertEquals(0.5f, lockedClip.inSec, 0.001f)
+        assertEquals(3.5f, lockedClip.outSec, 0.001f)
+    }
+}

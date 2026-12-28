@@ -502,4 +502,75 @@ object AestheticMemory {
             emptyMap()
         }
     }
+
+    // ==================== v7.0 ZERO-FRICTION IMPLICIT LEARNING (L1/L2/L3 + SNAPSHOTS) ====================
+
+    /** L1: Learn personal cut-timing early/late preference via bounded EMA (max ±0.12s). */
+    fun recordCutTimingOffset(context: Context, deltaSec: Float) {
+        if (kotlin.math.abs(deltaSec) > 0.45f) return
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val cur = sp.getFloat("v7_cut_offset_sec", 0f)
+        val next = (cur * 0.92f + deltaSec.coerceIn(-0.15f, 0.15f) * 0.08f).coerceIn(-0.12f, 0.12f)
+        sp.edit().putFloat("v7_cut_offset_sec", next).apply()
+    }
+
+    fun getLearnedCutOffsetSec(context: Context): Float {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat("v7_cut_offset_sec", 0f).coerceIn(-0.12f, 0.12f)
+    }
+
+    /** L2: Zero-friction A/B Variation preference learning (chosen vs skipped variation avg clip length). */
+    fun recordVariationPreference(context: Context, themeId: String, chosenAvgSec: Float, skippedAvgSec: Float) {
+        if (kotlin.math.abs(chosenAvgSec - skippedAvgSec) < 0.15f) return
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = "v7_theme_avg_sec_$themeId"
+        val cur = sp.getFloat(key, chosenAvgSec)
+        val next = (cur * 0.94f + chosenAvgSec.coerceIn(1.2f, 6.0f) * 0.06f).coerceIn(1.2f, 6.0f)
+        sp.edit().putFloat(key, next).apply()
+    }
+
+    /** L3: Export Exemplar Fingerprint per ContentTheme + Automatic Rollback Snapshot! */
+    fun recordExportExemplar(context: Context, doc: com.travelaieditor.nativeapp.model.TimelineDoc) {
+        if (doc.clips.isEmpty()) return
+        saveMemorySnapshot(context)
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val themeKey = "v7_exemplar_${doc.theme.id}"
+        val avgSec = doc.totalPlaySec / doc.clips.size.coerceAtLeast(1)
+        val curAvg = sp.getFloat("${themeKey}_avg_sec", avgSec)
+        val nextAvg = (curAvg * 0.90f + avgSec.coerceIn(1.2f, 6.5f) * 0.10f).coerceIn(1.2f, 6.5f)
+        val exports = sp.getInt("${themeKey}_count", 0) + 1
+        sp.edit()
+            .putFloat("${themeKey}_avg_sec", nextAvg)
+            .putInt("${themeKey}_count", exports)
+            .putString("${themeKey}_fav_lut", doc.lutId)
+            .putString("${themeKey}_fav_beat_mode", doc.beatCutMode.name)
+            .apply()
+    }
+
+    /** Versioned snapshot so user can 1-tap restore memory if preferences ever drift. */
+    fun saveMemorySnapshot(context: Context) {
+        try {
+            val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val snap = org.json.JSONObject().apply {
+                put("cut_offset", sp.getFloat("v7_cut_offset_sec", 0f).toDouble())
+                put("label_matrix", sp.getString("label_correction_matrix", "{}") ?: "{}")
+                put("savedAt", System.currentTimeMillis())
+            }
+            sp.edit().putString("v7_last_snapshot", snap.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun restoreLastMemorySnapshot(context: Context): Boolean {
+        return try {
+            val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val raw = sp.getString("v7_last_snapshot", null) ?: return false
+            val snap = org.json.JSONObject(raw)
+            sp.edit()
+                .putFloat("v7_cut_offset_sec", snap.optDouble("cut_offset", 0.0).toFloat())
+                .putString("label_correction_matrix", snap.optString("label_matrix", "{}"))
+                .apply()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 }

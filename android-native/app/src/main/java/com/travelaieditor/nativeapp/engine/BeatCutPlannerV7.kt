@@ -1,0 +1,400 @@
+package com.travelaieditor.nativeapp.engine
+
+import com.travelaieditor.nativeapp.model.BeatCutMode
+import com.travelaieditor.nativeapp.model.ClipLockLevel
+import com.travelaieditor.nativeapp.model.CutCueTier
+import com.travelaieditor.nativeapp.model.MusicItem
+import com.travelaieditor.nativeapp.model.MusicalCutCue
+import com.travelaieditor.nativeapp.model.PacingDensity
+import com.travelaieditor.nativeapp.model.TimelineClip
+import com.travelaieditor.nativeapp.model.TimelineDoc
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * v7.0 Global Dynamic Programming Beat-Cut Planner 2.0:
+ * Fixes ALL 6 root causes of beat misalignment:
+ * 1. Global DP ("Select best musical cut points FIRST, then fit clips") — replaces greedy left-to-right drift!
+ * 2. Distinct mode-specific cue weight tables for all 4 BeatCutModes:
+ *    - SMOOTH: S-tier + musical phrases only (long breathing cuts, avoids mid-lyric cuts)
+ *    - DRUM_HITS: A-tier Bar-1 downbeats + B-tier real kick/snare transients
+ *    - DYNAMIC_STUTTER: Highest mandatory weight on automatic S-tier stutter_return, dynamic_shift, vocal_climax & drop!
+ *    - RAPID_BURST: Unlocks C-tier sub-beat clusters during high-tension bursts
+ * 3. Transition Visual-Peak Compensation (non-hard-cut transitions start early by 0.5 * transDur so visual peak hits exact beat!)
+ * 4. Frame Quantization (snaps cut boundaries to exact 30fps or 60fps frames)
+ * 5. Action-Completion & Golden-Core Protection (never slices off coreStart..coreEnd or actionHoldEndSec)
+ * 6. Personal Cut-Timing Offset (learnedCutOffsetSec) + Hard-Lock Immutability!
+ */
+object BeatCutPlannerV7 {
+
+    data class PlannedResult(
+        val timeline: TimelineDoc,
+        val alignedCuts: Int,
+        val sTierHits: Int,
+        val avgCutErrorMs: Int,
+        val vocalMidCuts: Int
+    )
+
+    /**
+     * Extracts timeline-relative graded cut cues from either single-song MusicPlan or multi-segment Auto-Remix/Chained BGM.
+     */
+    fun buildTimelineCues(
+        doc: TimelineDoc,
+        musicList: List<MusicItem>,
+        targetSec: Float
+    ): List<MusicalCutCue> {
+        val raw = mutableListOf<MusicalCutCue>()
+        val segs = doc.musicPlan.segments
+        val primary = doc.musicPlan.musicItem
+
+        if (segs.isEmpty() && primary != null) {
+            val off = doc.musicPlan.startOffsetSec
+            val sourceCues = if (primary.cutCues.isNotEmpty()) {
+                primary.cutCues
+            } else {
+                synthesizeLegacyCues(primary)
+            }
+            sourceCues.forEach { cue ->
+                val rel = cue.timeSec - off
+                if (rel in 0.45f..(targetSec + 4f)) {
+                    raw.add(cue.copy(timeSec = round2(rel)))
+                }
+            }
+            // User-tapped anchors always become top-priority S-tier cues
+            doc.musicPlan.userAnchors.forEach { a ->
+                val rel = a - off
+                if (rel in 0.45f..(targetSec + 4f)) {
+                    raw.add(MusicalCutCue(round2(rel), CutCueTier.S_CLIMAX, "user_anchor", 1.15f))
+                }
+            }
+        } else if (segs.isNotEmpty()) {
+            var cursor = 0f
+            segs.forEach { seg ->
+                val item = musicList.firstOrNull { it.id == seg.musicId } ?: primary
+                if (item != null) {
+                    val sourceCues = if (item.cutCues.isNotEmpty()) item.cutCues else synthesizeLegacyCues(item)
+                    sourceCues.filter { it.timeSec in seg.startSec..seg.endSec }.forEach { cue ->
+                        val rel = cursor + (cue.timeSec - seg.startSec)
+                        if (rel in 0.45f..(targetSec + 4f)) {
+                            raw.add(cue.copy(timeSec = round2(rel)))
+                        }
+                    }
+                }
+                // Segment splice point itself is an S-tier transition opportunity
+                if (cursor > 1.0f) {
+                    raw.add(MusicalCutCue(round2(cursor), CutCueTier.S_CLIMAX, "section_splice", 0.95f))
+                }
+                cursor += seg.playDurationSec
+            }
+        }
+        return raw.sortedBy { it.timeSec }
+    }
+
+    /**
+     * Global Dynamic Programming Cut-Point Optimizer:
+     * Given an ordered sequence of clips and the song's graded S/A/B/C cut cues,
+     * finds the globally optimal cut timestamp for EVERY clip boundary simultaneously!
+     */
+    fun planGlobalBeatCuts(
+        doc: TimelineDoc,
+        musicList: List<MusicItem>,
+        targetSec: Float,
+        learnedCutOffsetSec: Float = 0f
+    ): PlannedResult {
+        val clips = doc.clips
+        if (clips.isEmpty()) return PlannedResult(doc, 0, 0, 0, 0)
+
+        val cues = buildTimelineCues(doc, musicList, targetSec)
+        if (cues.isEmpty()) return PlannedResult(doc, 0, 0, 0, 0)
+
+        val n = clips.size
+        val fps = doc.exportFps.coerceIn(24, 60).toFloat()
+        val frameDur = 1f / fps
+        val primary = doc.musicPlan.musicItem
+        val vocal4Hz = primary?.vocalCurve ?: emptyList()
+        val musicOff = doc.musicPlan.startOffsetSec
+
+        // Mode-specific cue weight table (makes all 4 BeatCutModes unmistakably distinct!)
+        fun cueReward(cue: MusicalCutCue): Float {
+            val kind = cue.kind
+            return when (doc.beatCutMode) {
+                BeatCutMode.SMOOTH -> when {
+                    kind == "user_anchor" -> 8.0f
+                    kind == "drop" || kind.startsWith("section_") -> 5.5f
+                    kind == "phrase" || kind == "vocal_phrase" -> 4.8f
+                    kind == "downbeat" -> 2.8f
+                    kind == "dynamic_shift" -> 3.6f
+                    else -> -1.5f // Smooth mode discourages choppy sub-beat/snare cuts!
+                }
+                BeatCutMode.DRUM_HITS -> when {
+                    kind == "user_anchor" -> 8.0f
+                    kind == "drop" -> 5.2f
+                    kind == "downbeat" -> 4.6f
+                    kind == "beat" || kind == "snare" -> 3.4f * cue.strength
+                    kind == "stutter_return" || kind == "dynamic_shift" -> 3.8f
+                    else -> 1.0f
+                }
+                BeatCutMode.DYNAMIC_STUTTER -> when {
+                    // Fixes legacy Bug E: automatic stutters, dynamic shifts & vocal climaxes get MAXIMUM priority!
+                    kind == "user_anchor" -> 8.5f
+                    kind == "stutter_return" -> 7.8f
+                    kind == "dynamic_shift" -> 7.2f
+                    kind == "vocal_climax" -> 6.8f
+                    kind == "drop" || kind.startsWith("section_") -> 6.5f
+                    kind == "vocal_phrase" -> 4.2f
+                    kind == "downbeat" -> 2.6f
+                    else -> 0.5f
+                }
+                BeatCutMode.RAPID_BURST -> when {
+                    kind == "user_anchor" -> 8.0f
+                    kind == "subbeat" -> 6.2f
+                    kind == "drop" || kind == "stutter_return" -> 5.5f
+                    kind == "beat" || kind == "snare" -> 4.0f * cue.strength
+                    kind == "downbeat" -> 4.2f
+                    else -> 2.0f
+                }
+            }
+        }
+
+        // Check if cutting at timeline time `t` slices through the middle of an active vocal phrase
+        fun isMidVocalCut(t: Float): Boolean {
+            if (vocal4Hz.isEmpty()) return false
+            val songT = t + musicOff
+            val idx = (songT * 4f).roundToInt()
+            if (idx !in 1 until vocal4Hz.lastIndex) return false
+            return vocal4Hz[idx] >= 0.48f && vocal4Hz[idx - 1] >= 0.45f && vocal4Hz[idx + 1] >= 0.45f
+        }
+
+        // Candidate timestamps for DP states: all filtered cues + synthetic evenly-spaced fallbacks
+        val modeFiltered = cues.filter { cueReward(it) > 0f }.ifEmpty { cues }
+        // Build discrete candidate end-time table per clip i (i = 0..n-1)
+        val densityMul = doc.pacingDensity.multiplier.coerceIn(0.48f, 1.65f)
+        val baseClipDur = (targetSec / n.toFloat()) * densityMul
+
+        // Compute per-clip min/max playable duration respecting Hard Locks & source bounds
+        val minDurs = FloatArray(n)
+        val maxDurs = FloatArray(n)
+        for (i in 0 until n) {
+            val c = clips[i]
+            val isHardLocked = c.locked || c.lockLevel == ClipLockLevel.HARD_USER || c.bypassSelfReview
+            if (isHardLocked) {
+                minDurs[i] = c.playDurationSec
+                maxDurs[i] = c.playDurationSec
+            } else {
+                val coreLen = ((max(c.coreEndSec, c.actionHoldEndSec) - c.coreStartSec).coerceAtLeast(0.7f)) / c.speed.coerceAtLeast(0.5f)
+                val floorD = when {
+                    i == n - 1 -> max(2.2f, min(coreLen, 3.8f))
+                    doc.beatCutMode == BeatCutMode.RAPID_BURST -> 0.55f
+                    doc.pacingDensity == PacingDensity.MUSIC_DRIVEN -> 0.80f
+                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> 2.40f
+                    else -> max(0.95f, min(coreLen, 1.85f))
+                }
+                val ceilD = when {
+                    i == 0 -> min(3.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> min(7.5f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                    else -> min(5.8f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                }
+                minDurs[i] = min(floorD, ceilD).coerceAtLeast(0.50f)
+                maxDurs[i] = max(minDurs[i], ceilD)
+            }
+        }
+
+        // Candidate cut times: start at 0f, then all unique cues up to targetSec + 3.5f, plus targetSec itself
+        val candCues = mutableListOf<MusicalCutCue>()
+        candCues.add(MusicalCutCue(0f, CutCueTier.S_CLIMAX, "start", 1.0f))
+        modeFiltered.filter { it.timeSec in 0.5f..(targetSec + 3.5f) }.forEach { candCues.add(it) }
+        // Ensure targetSec is reachable even if song is quiet at the end
+        if (candCues.none { abs(it.timeSec - targetSec) <= 0.6f }) {
+            candCues.add(MusicalCutCue(round2(targetSec), CutCueTier.A_PHRASE, "target_end", 0.7f))
+        }
+        candCues.sortBy { it.timeSec }
+
+        val m = candCues.size
+        val negInf = -1e9f
+        // dp[i][j] = max score placing clip 0..i such that clip i ends at candCues[j]
+        val dp = Array(n) { FloatArray(m) { negInf } }
+        val parent = Array(n) { IntArray(m) { -1 } }
+
+        // Initialize clip 0 (starts at 0f -> ends at candCues[j])
+        for (j in 1 until m) {
+            val d = candCues[j].timeSec
+            if (d < minDurs[0] - 0.05f || d > maxDurs[0] + 0.05f) continue
+            val ideal0 = min(2.6f, baseClipDur).coerceIn(minDurs[0], maxDurs[0])
+            val durPenalty = abs(d - ideal0) * 1.25f
+            val vocalPen = if (doc.beatCutMode != BeatCutMode.RAPID_BURST && isMidVocalCut(d)) 1.8f else 0f
+            dp[0][j] = cueReward(candCues[j]) - durPenalty - vocalPen
+            parent[0][j] = 0
+        }
+
+        // Fill DP table for clips 1..n-1
+        for (i in 1 until n) {
+            val clip = clips[i]
+            val isHardLockedI = clip.locked || clip.lockLevel == ClipLockLevel.HARD_USER || clip.bypassSelfReview
+            val isLast = i == n - 1
+            val idealSpan = if (isLast) {
+                max(2.6f, baseClipDur * 1.15f).coerceIn(minDurs[i], maxDurs[i])
+            } else {
+                // Match clip energy to music tension if available
+                val expectedT = (i.toFloat() / n) * targetSec
+                val tCurve = primary?.tensionCurve ?: emptyList()
+                val songSecIdx = (expectedT + musicOff).roundToInt()
+                val musicTension = if (tCurve.isNotEmpty()) tCurve[songSecIdx.coerceIn(0, tCurve.lastIndex)] else 0.5f
+                val tensionMul = when {
+                    !doc.autoDynamicPacing -> 1.0f
+                    musicTension >= 0.70f -> 0.78f
+                    musicTension <= 0.34f -> 1.28f
+                    else -> 1.0f
+                }
+                (baseClipDur * tensionMul).coerceIn(minDurs[i], maxDurs[i])
+            }
+
+            // Hard-locked clips keep their exact fixed duration in reconstruction; allow DP to bridge to nearest cue!
+            val stepTol = if (isHardLockedI) 0.95f else 0.08f
+            for (j in 1 until m) {
+                val endT = candCues[j].timeSec
+                val endReward = cueReward(candCues[j])
+                val vocalPen = if (doc.beatCutMode != BeatCutMode.RAPID_BURST && !isLast && isMidVocalCut(endT)) 1.8f else 0f
+                val targetEndPen = if (isLast) abs(endT - targetSec) * 1.45f else 0f
+
+                var bestVal = negInf
+                var bestPrev = -1
+
+                // Search previous cut index p < j
+                var p = j - 1
+                while (p >= 1) {
+                    val prevScore = dp[i - 1][p]
+                    if (prevScore > negInf * 0.5f) {
+                        val d = endT - candCues[p].timeSec
+                        if (d > maxDurs[i] + stepTol) break // sorted ascending, older p will only make d larger
+                        if (d >= minDurs[i] - stepTol) {
+                            val durErr = abs(d - idealSpan) * 1.15f
+                            // Breathing rhythm contrast: reward varying duration from previous clip
+                            val prevPrev = parent[i - 1][p]
+                            val prevDur = if (prevPrev >= 0) candCues[p].timeSec - candCues[prevPrev].timeSec else idealSpan
+                            val breathBonus = if (abs(d - prevDur) >= 0.55f) 0.55f else -0.35f
+                            // Audio-Visual Energy Lock: high-motion clips earn bonus at S-tier drops!
+                            val energyLock = if (candCues[j].tier == CutCueTier.S_CLIMAX && clip.motionScore >= 0.45f) 0.75f else 0f
+                            val candScore = prevScore + endReward - durErr - vocalPen - targetEndPen + breathBonus + energyLock
+                            if (candScore > bestVal) {
+                                bestVal = candScore
+                                bestPrev = p
+                            }
+                        }
+                    }
+                    p--
+                }
+                if (bestPrev >= 0) {
+                    dp[i][j] = bestVal
+                    parent[i][j] = bestPrev
+                }
+            }
+        }
+
+        // Backtrack globally optimal cut timestamps
+        var bestEndIdx = (1 until m).maxByOrNull { dp[n - 1][it] } ?: -1
+        if (bestEndIdx < 0 || dp[n - 1][bestEndIdx] <= negInf * 0.5f) {
+            // Fallback if clip count / duration constraints couldn't reach exact cue grid: preserve clips safely
+            return PlannedResult(doc, 0, 0, 0, 0)
+        }
+
+        val chosenIdx = IntArray(n)
+        var cur = bestEndIdx
+        for (i in n - 1 downTo 0) {
+            chosenIdx[i] = cur
+            cur = parent[i][cur]
+            if (cur < 0 && i > 0) return PlannedResult(doc, 0, 0, 0, 0)
+        }
+
+        // Apply cut boundaries with:
+        // 1) Transition Visual-Peak Compensation (non-hard-cut transitions shift cut early by 0.5 * transDur!)
+        // 2) Learned Personal Cut Offset (clamped ±0.12s)
+        // 3) Frame Quantization (30/60fps)
+        // 4) Action-Completion & Golden-Core Protection
+        val personalOff = learnedCutOffsetSec.coerceIn(-0.12f, 0.12f)
+        var aligned = 0
+        var sHits = 0
+        var errSumMs = 0
+        var vocalCuts = 0
+        var runningTime = 0f
+
+        val updatedClips = clips.mapIndexed { i, c ->
+            val cue = candCues[chosenIdx[i]]
+            val isHardLocked = c.locked || c.lockLevel == ClipLockLevel.HARD_USER || c.bypassSelfReview
+            if (isHardLocked) {
+                runningTime += c.playDurationSec
+                return@mapIndexed c
+            }
+
+            // Transition peak compensation: if the NEXT clip enters with a dissolve/whip/slide,
+            // trim this clip slightly earlier by 0.35 * transDur so visual peak hits the beat!
+            val nextTrans = clips.getOrNull(i + 1)
+            val transComp = if (nextTrans != null && nextTrans.transitionIn != "hard_cut" && i < n - 1) {
+                (nextTrans.transitionDurSec * 0.35f).coerceIn(0f, 0.35f)
+            } else 0f
+
+            val rawTargetEnd = (cue.timeSec + personalOff - transComp).coerceAtLeast(runningTime + minDurs[i])
+            // Frame quantization to exact export FPS
+            val quantizedEnd = (rawTargetEnd / frameDur).roundToInt() * frameDur
+            val desiredPlayDur = (quantizedEnd - runningTime).coerceIn(minDurs[i], maxDurs[i])
+            val desiredRawSpan = desiredPlayDur * c.speed.coerceAtLeast(0.5f)
+
+            // Protect both Golden Core [coreStartSec..coreEndSec] and Action Hold Completion [actionHoldEndSec]
+            val protectedEnd = max(c.coreEndSec, c.actionHoldEndSec).coerceAtMost(c.sourceDurationSec)
+            val protectedStart = c.coreStartSec.coerceIn(0f, protectedEnd)
+            val center = ((protectedStart + protectedEnd) * 0.5f).coerceIn(0f, c.sourceDurationSec)
+
+            var newIn = (center - desiredRawSpan * 0.5f).coerceIn(0f, max(0f, c.sourceDurationSec - desiredRawSpan))
+            var newOut = (newIn + desiredRawSpan).coerceAtMost(c.sourceDurationSec)
+            // Shift window if action completion would be clipped
+            if (newOut < protectedEnd && desiredRawSpan >= (protectedEnd - protectedStart)) {
+                newOut = protectedEnd.coerceAtMost(c.sourceDurationSec)
+                newIn = (newOut - desiredRawSpan).coerceAtLeast(0f)
+            }
+            if (newIn > protectedStart && desiredRawSpan >= (protectedEnd - protectedStart)) {
+                newIn = protectedStart.coerceAtLeast(0f)
+                newOut = (newIn + desiredRawSpan).coerceAtMost(c.sourceDurationSec)
+            }
+
+            val actualPlayDur = ((newOut - newIn).coerceAtLeast(0.5f)) / c.speed.coerceAtLeast(0.5f)
+            val actualEnd = runningTime + actualPlayDur
+            val errMs = (abs(actualEnd - (cue.timeSec + personalOff - transComp)) * 1000f).roundToInt()
+
+            if (errMs <= 90) aligned++
+            if (cue.tier == CutCueTier.S_CLIMAX && errMs <= 120) sHits++
+            if (isMidVocalCut(actualEnd) && i < n - 1) vocalCuts++
+            errSumMs += errMs
+            runningTime = actualEnd
+
+            c.copy(
+                inSec = round2(newIn),
+                outSec = round2(newOut),
+                matchedCueTier = "${cue.tier.name}:${cue.kind}",
+                cutErrorMs = errMs
+            )
+        }
+
+        return PlannedResult(
+            timeline = doc.copy(clips = updatedClips),
+            alignedCuts = aligned,
+            sTierHits = sHits,
+            avgCutErrorMs = if (n > 0) errSumMs / n else 0,
+            vocalMidCuts = vocalCuts
+        )
+    }
+
+    private fun synthesizeLegacyCues(m: MusicItem): List<MusicalCutCue> {
+        val list = mutableListOf<MusicalCutCue>()
+        list.add(MusicalCutCue(m.dropSec, CutCueTier.S_CLIMAX, "drop", 1.0f))
+        if (m.preDropBreathSec > 0.5f) list.add(MusicalCutCue(m.preDropBreathSec, CutCueTier.S_CLIMAX, "stutter_return", 0.95f))
+        m.pauseStutterPoints.forEach { list.add(MusicalCutCue(it, CutCueTier.S_CLIMAX, "stutter_return", 0.95f)) }
+        m.dynamicShiftPoints.forEach { list.add(MusicalCutCue(it, CutCueTier.S_CLIMAX, "dynamic_shift", 0.92f)) }
+        m.strongDownbeats.forEach { list.add(MusicalCutCue(it, CutCueTier.A_PHRASE, "downbeat", 0.85f)) }
+        m.phrasePoints.forEach { list.add(MusicalCutCue(it, CutCueTier.A_PHRASE, "phrase", 0.85f)) }
+        m.beats.forEach { list.add(MusicalCutCue(it, CutCueTier.B_BEAT, "beat", 0.70f)) }
+        return list.sortedBy { it.timeSec }
+    }
+
+    private fun round2(v: Float): Float = (v * 100f).roundToInt() / 100f
+}

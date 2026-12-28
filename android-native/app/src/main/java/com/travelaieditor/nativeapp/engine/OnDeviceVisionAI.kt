@@ -586,6 +586,81 @@ object OnDeviceVisionAI {
         return Triple(waterRatio, hasOcean, gravelNoise)
     }
 
+    data class DepthAndCompositionMetrics(
+        val shallowDepthScore: Float = 0.5f, // >0.68 = crisp foreground + soft background bokeh!
+        val horizonTiltDeg: Float = 0f,      // Estimated roll tilt in degrees (>12 deg = severe tilt)
+        val isBokeh: Boolean = false,        // Soft dreamy out-of-focus light orbs ("瑕疵裡的金子")
+        val visualLuminance: Float = 0.5f    // Mean scene brightness (for dark->bright beat contrast!)
+    )
+
+    /**
+     * v7.0 Spatial Depth-Proxy, Horizon Tilt & Golden-Defect (Bokeh) Analyzer:
+     * 1. Compares center-subject edge sharpness vs peripheral edge sharpness to estimate shallow depth-of-field.
+     * 2. Estimates left-vs-right sky/ground horizon transition height to detect tilted camera shots.
+     * 3. Detects soft bokeh frames (low overall edge sharpness + bright highlight orbs) usable as title backdrops.
+     */
+    fun analyzeDepthAndComposition(bmp: Bitmap): DepthAndCompositionMetrics {
+        if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return DepthAndCompositionMetrics()
+        val w = bmp.width
+        val h = bmp.height
+        val sx = max(2, w / 28)
+        val sy = max(2, h / 28)
+
+        var centerEdge = 0f; var centerCnt = 0
+        var borderEdge = 0f; var borderCnt = 0
+        var brightOrbs = 0; var totalCnt = 0
+        var lumSum = 0f
+
+        var leftSkyY = 0f; var leftSkyCnt = 0
+        var rightSkyY = 0f; var rightSkyCnt = 0
+
+        var y = sy
+        while (y < h - sy) {
+            var x = sx
+            while (x < w - sx) {
+                val c = bmp.getPixel(x, y)
+                val lum = (Color.red(c) * 0.299f + Color.green(c) * 0.587f + Color.blue(c) * 0.114f) / 255f
+                val cR = bmp.getPixel(x + sx, y)
+                val lumR = (Color.red(cR) * 0.299f + Color.green(cR) * 0.587f + Color.blue(cR) * 0.114f) / 255f
+                val cD = bmp.getPixel(x, y + sy)
+                val lumD = (Color.red(cD) * 0.299f + Color.green(cD) * 0.587f + Color.blue(cD) * 0.114f) / 255f
+                val grad = abs(lum - lumR) + abs(lum - lumD)
+
+                val inCenter = x in (w / 4)..(w * 3 / 4) && y in (h / 4)..(h * 3 / 4)
+                if (inCenter) { centerEdge += grad; centerCnt++ } else { borderEdge += grad; borderCnt++ }
+
+                if (lum >= 0.86f && grad < 0.08f) brightOrbs++
+                if (y < h / 2 && abs(lum - lumD) >= 0.18f) {
+                    if (x < w / 3) { leftSkyY += y.toFloat() / h; leftSkyCnt++ }
+                    else if (x > w * 2 / 3) { rightSkyY += y.toFloat() / h; rightSkyCnt++ }
+                }
+                lumSum += lum
+                totalCnt++
+                x += sx
+            }
+            y += sy
+        }
+
+        val cAvg = if (centerCnt > 0) centerEdge / centerCnt else 0.08f
+        val bAvg = if (borderCnt > 0) borderEdge / borderCnt else 0.08f
+        val shallowDepth = ((cAvg / (bAvg + 0.015f)) * 0.45f).coerceIn(0.15f, 0.98f)
+        val overallEdge = (centerEdge + borderEdge) / max(1, centerCnt + borderCnt)
+        val orbRatio = brightOrbs.toFloat() / max(1, totalCnt)
+        val isBokeh = overallEdge < 0.055f && orbRatio >= 0.06f
+
+        val tiltDeg = if (leftSkyCnt >= 4 && rightSkyCnt >= 4) {
+            val dy = (rightSkyY / rightSkyCnt) - (leftSkyY / leftSkyCnt)
+            (kotlin.math.atan2(dy.toDouble(), 0.66) * 180.0 / Math.PI).toFloat().coerceIn(-35f, 35f)
+        } else 0f
+
+        return DepthAndCompositionMetrics(
+            shallowDepthScore = shallowDepth,
+            horizonTiltDeg = tiltDeg,
+            isBokeh = isBokeh,
+            visualLuminance = (lumSum / max(1, totalCnt)).coerceIn(0f, 1f)
+        )
+    }
+
     /**
      * v6.0 Multi-Frame Consensus Vision Analyzer (Pass 3 Verification):
      * Evaluates 3..5 frames across a clip and votes on the true subject (prevents 1-frame fluke mislabels

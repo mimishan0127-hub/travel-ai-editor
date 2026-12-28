@@ -385,6 +385,27 @@ private fun AiDirectorSection(
                 }
                 Text("↳ $beatHint", fontSize = 10.sp, color = AmberAccent)
 
+                // v7.0 Auto-Remix (Edit-to-Length) + v7 20ms High-Res Music Re-Analysis
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StudioPill(
+                        label = if (doc.autoRemixMusicEnabled) "🎛️ Auto-Remix 已開（自動拼接前奏→副歌→尾奏）" else "🎛️ Auto-Remix 自動音樂剪接",
+                        selected = doc.autoRemixMusicEnabled,
+                        onClick = { vm.toggleAutoRemixMusic(!doc.autoRemixMusicEnabled) },
+                        accentColor = TealAccent
+                    )
+                    if (doc.musicPlan.musicItem != null) {
+                        StudioPill(
+                            label = "🔄 v7 20ms 重算配樂",
+                            selected = false,
+                            onClick = { vm.reanalyzeMusicV7() },
+                            accentColor = AmberAccent
+                        )
+                    }
+                }
+
                 // Collapsible Advanced Director Drawer
                 Row(
                     modifier = Modifier

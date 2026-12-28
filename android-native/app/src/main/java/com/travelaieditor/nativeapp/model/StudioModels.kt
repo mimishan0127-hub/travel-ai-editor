@@ -109,6 +109,48 @@ enum class SubjectType(val id: String, val label: String, val icon: String) {
     NO_SUBJECT_DEFECT("defect", "無效淘汰", "⚠️")
 }
 
+enum class CutCueTier(val weight: Float, val label: String) {
+    S_CLIMAX(3.0f, "S級高潮／頓點"),
+    A_PHRASE(2.0f, "A級重拍／樂句"),
+    B_BEAT(1.0f, "B級鼓點"),
+    C_SUBBEAT(0.45f, "C級快閃連擊")
+}
+
+data class MusicalCutCue(
+    val timeSec: Float,
+    val tier: CutCueTier,
+    val kind: String,     // "drop" | "stutter_return" | "dynamic_shift" | "vocal_climax" | "vocal_phrase" | "downbeat" | "beat" | "snare" | "subbeat"
+    val strength: Float = 0.8f
+)
+
+data class MusicSection(
+    val label: String,    // "intro" | "verse" | "pre_chorus" | "chorus" | "bridge" | "outro"
+    val startSec: Float,
+    val endSec: Float,
+    val avgEnergy: Float,
+    val avgVocal: Float
+)
+
+enum class ClipLockLevel(val label: String) {
+    NONE("未鎖定"),
+    SOFT_AI("AI 軟鎖定"),
+    HARD_USER("🔒 使用者硬鎖定")
+}
+
+data class DiagnosticReport(
+    val avgCutErrorMs: Int = 0,
+    val sTierHitRatePct: Int = 0,
+    val energyCorrPct: Int = 0,
+    val actionIntactPct: Int = 100,
+    val vocalMidCuts: Int = 0,
+    val adjSemanticDupCount: Int = 0,
+    val scaleVarietyPct: Int = 0,
+    val eyeMotionSmoothPct: Int = 0,
+    val colorMoodFlowPct: Int = 0,
+    val breathingContrastPct: Int = 0,
+    val stopReason: String = ""
+)
+
 data class MusicTransient(
     val timeSec: Float,
     val strength: Float, // 0.3..1.0
@@ -163,7 +205,15 @@ data class MusicItem(
     val pauseStutterPoints: List<Float> = emptyList(),// Sudden quiet pause/stutter drops (卡頓點)
     val dynamicShiftPoints: List<Float> = emptyList(),// Quiet<->Loud volume shifts (大小聲轉換點)
     val startSuggestions: List<MusicStartSuggestion> = emptyList(), // Color-coded AI-recommended song entry points!
-    val moodLabel: String = ""                        // Auto-classified song mood (e.g. 🎹溫柔抒情 / 🎸輕快旅拍 / 🥁動感節拍)
+    val moodLabel: String = "",                        // Auto-classified song mood (e.g. 🎹溫柔抒情 / 🎸輕快旅拍 / 🥁動感節拍)
+    // v7.0 High-Res Music Engine 2.0 fields (20ms DSP + HPSS Vocal/Drum + YIN F0 + SSM + S/A/B/C Cues)
+    val vocalCurve: List<Float> = emptyList(),         // Per-0.25s vocal activity & loudness curve (0..1)
+    val drumCurve: List<Float> = emptyList(),          // Per-0.25s percussive drum impulse curve (0..1)
+    val pitchTensionCurve: List<Float> = emptyList(),  // Per-0.25s vocal pitch climax / soaring tension (0..1)
+    val lufsCurve: List<Float> = emptyList(),          // Per-0.25s short-term LUFS perceptual loudness (0..1)
+    val cutCues: List<MusicalCutCue> = emptyList(),    // Graded S/A/B/C cut cues with ±0.02s precision!
+    val sections: List<MusicSection> = emptyList(),    // Intro / Verse / Pre-Chorus / Chorus / Bridge / Outro
+    val analysisVersion: Int = 7
 )
 
 enum class ShotScale(val label: String) {
@@ -235,7 +285,18 @@ data class SelectClip(
     val summary: String,
     val thumbnail: Bitmap? = null,
     val mustInclude: Boolean = false,
-    val excluded: Boolean = false
+    val excluded: Boolean = false,
+    // v7.0 Deep Vision & Action Envelope fields
+    val actionStartSec: Float = inSec,
+    val actionHoldEndSec: Float = outSec,
+    val horizonTiltDeg: Float = 0f,
+    val isWhipPan: Boolean = false,
+    val isBokeh: Boolean = false,
+    val shallowDepthScore: Float = 0.5f,
+    val foregroundWipeSec: Float = -1f,
+    val headYawDeg: Float = 0f,
+    val exclamationSec: Float = -1f,
+    val visualLuminance: Float = 0.5f
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
 }
@@ -297,6 +358,11 @@ data class TimelineClip(
     val originalAudioGain: Float = 0.45f,
     val subtitleText: String = "",
     val locked: Boolean = false,
+    val lockLevel: ClipLockLevel = if (locked) ClipLockLevel.HARD_USER else ClipLockLevel.NONE,
+    val colorTemp: Float = 0f,
+    val actionHoldEndSec: Float = outSec,
+    val matchedCueTier: String = "",
+    val cutErrorMs: Int = 0,
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
@@ -406,6 +472,7 @@ data class TimelineDoc(
     val muteAllOriginalAudio: Boolean = false,
     val windNoiseFilterEnabled: Boolean = true, // 120Hz High-Pass DSP + auto wind-noise attenuation!
     val autoDynamicPacing: Boolean = true,      // Auto-accelerate on chorus drop, slow down on calm intro/outro!
+    val autoRemixMusicEnabled: Boolean = false, // v7.0 Auto-Remix seamless Intro -> Pre-Chorus -> Chorus -> Outro!
     val overlays: List<TextOverlayLayer> = emptyList(),
     val musicPlan: MusicPlan = MusicPlan(),
     val clips: List<TimelineClip> = emptyList(),
@@ -413,7 +480,8 @@ data class TimelineDoc(
     val ratioReport: String = "",
     val reviewScore: Int = 0,
     val reviewRounds: Int = 0,
-    val reviewAuditLog: List<String> = emptyList()
+    val reviewAuditLog: List<String> = emptyList(),
+    val diagnosticReport: DiagnosticReport? = null
 ) {
     val totalPlaySec: Float get() = clips.sumOf { it.playDurationSec.toDouble() }.toFloat()
 }

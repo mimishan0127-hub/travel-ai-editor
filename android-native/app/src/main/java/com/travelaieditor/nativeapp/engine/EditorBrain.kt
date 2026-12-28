@@ -953,6 +953,8 @@ object EditorBrain {
                 peakSec = sel.peakSec,
                 coreStartSec = sel.coreStartSec,
                 coreEndSec = sel.coreEndSec,
+                colorTemp = sel.colorTemp,
+                actionHoldEndSec = sel.actionHoldEndSec,
                 actLabel = actLabel,
                 reason = reason,
                 transitionIn = transIn,
@@ -1253,58 +1255,19 @@ object EditorBrain {
     }
 
     /**
-     * Manual 1-click Beat-Snap alignment (now prefers User Anchors + real 3-band drum transients!).
+     * v7.0 Manual 1-click Beat-Snap alignment: delegates directly to BeatCutPlannerV7 Global DP Engine!
      */
-    fun snapTimelineToBeats(doc: TimelineDoc, toleranceSec: Float = 0.62f): Pair<TimelineDoc, Int> {
-        val music = doc.musicPlan.musicItem ?: return doc to 0
-        if (doc.clips.isEmpty()) return doc to 0
-
-        val offset = doc.musicPlan.startOffsetSec
-        val shiftedAnchors = doc.musicPlan.userAnchors.map { it - offset }.filter { it >= 0.8f }
-        val rawTargets = if (music.transients.size >= 8) {
-            music.transients.filter { it.strength >= 0.44f }.map { it.timeSec }
-        } else {
-            music.beats
-        }
-        val shiftedBeats = rawTargets.map { it - offset }.filter { it >= 0.3f }
-        if (shiftedBeats.isEmpty() && shiftedAnchors.isEmpty()) return doc to 0
-
-        var cursor = 0f
-        var snapped = 0
-        val updatedClips = doc.clips.map { clip ->
-            val spd = clip.speed.coerceAtLeast(0.5f)
-            val idealEnd = cursor + clip.playDurationSec
-            val nearestAnchor = shiftedAnchors.minByOrNull { abs(it - idealEnd) }
-            val nearestBeat = shiftedBeats.minByOrNull { abs(it - idealEnd) }
-            val targetSnap = if (nearestAnchor != null && abs(nearestAnchor - idealEnd) <= max(0.95f, toleranceSec + 0.25f)) {
-                nearestAnchor
-            } else if (nearestBeat != null && abs(nearestBeat - idealEnd) <= toleranceSec) {
-                nearestBeat
-            } else null
-            var newClip = clip
-            if (targetSnap != null) {
-                val newPlayDur = targetSnap - cursor
-                // Strict >=1.05s floor + Intelligent Peak-Centered two-sided trim/extend around clip.peakSec!
-                if (newPlayDur >= 1.05f) {
-                    val newRawSpan = newPlayDur * spd
-                    val (newIn, newOut) = computePeakCenteredWindow(
-                        sourceDur = clip.sourceDurationSec,
-                        origIn = clip.inSec,
-                        origOut = clip.outSec,
-                        peakSec = clip.peakSec,
-                        desiredSpan = newRawSpan,
-                        minSpan = 1.0f
-                    )
-                    if (newOut - newIn >= 1.0f && (abs(newIn - clip.inSec) >= 0.05f || abs(newOut - clip.outSec) >= 0.05f)) {
-                        newClip = clip.copy(inSec = newIn, outSec = newOut)
-                        snapped++
-                    }
-                }
-            }
-            cursor += newClip.playDurationSec
-            newClip
-        }
-        return doc.copy(clips = updatedClips) to snapped
+    fun snapTimelineToBeats(doc: TimelineDoc, toleranceSec: Float = 0.62f, learnedCutOffsetSec: Float = 0f): Pair<TimelineDoc, Int> {
+        val music = doc.musicPlan.musicItem
+        if (doc.clips.isEmpty() || (music == null && doc.musicPlan.segments.isEmpty())) return doc to 0
+        val musicList = listOfNotNull(music)
+        val res = BeatCutPlannerV7.planGlobalBeatCuts(
+            doc = doc,
+            musicList = musicList,
+            targetSec = doc.totalPlaySec.coerceAtLeast(doc.targetDurationSec.toFloat()),
+            learnedCutOffsetSec = learnedCutOffsetSec
+        )
+        return res.timeline to res.alignedCuts
     }
 
     data class ReviewStageUpdate(
@@ -1776,6 +1739,8 @@ object EditorBrain {
                 peakSec = sel.peakSec,
                 coreStartSec = sel.coreStartSec,
                 coreEndSec = sel.coreEndSec,
+                colorTemp = sel.colorTemp,
+                actionHoldEndSec = sel.actionHoldEndSec,
                 actLabel = actLabel,
                 reason = reason,
                 transitionIn = defaultTrans(),
@@ -2302,18 +2267,45 @@ object EditorBrain {
             }
         }
 
+        // v7.0 Auto-Remix (Edit-to-Length) if enabled and single long song exceeds target duration
+        var v7ReadyDoc = bestDoc
+        val primarySong = v7ReadyDoc.musicPlan.musicItem
+        if (v7ReadyDoc.autoRemixMusicEnabled && v7ReadyDoc.musicPlan.segments.isEmpty() && primarySong != null) {
+            val remixSegs = MusicAnalyzerV7.buildAutoRemixSegments(primarySong, targetSec)
+            if (remixSegs.isNotEmpty()) {
+                v7ReadyDoc = v7ReadyDoc.copy(musicPlan = v7ReadyDoc.musicPlan.copy(segments = remixSegs))
+                auditLog.add("🎛️ v7 Auto-Remix：自動無縫拼接 ${remixSegs.size} 段（前奏→副歌高潮→尾奏）")
+            }
+        }
+
+        // v7.0 Closed-Loop Structural Beam-Search & Global DP Beat-Cut Pass (10 Objective Metrics!)
+        val learnedOffset = if (context != null) AestheticMemory.getLearnedCutOffsetSec(context) else 0f
+        val v7Outcome = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = v7ReadyDoc,
+            allSelects = rawUsable,
+            musicList = musicList,
+            targetSec = targetSec,
+            learnedCutOffsetSec = learnedOffset,
+            maxRounds = 6
+        )
+        val mergedScore = max(bestScore, v7Outcome.score)
+        val mergedRounds = finalRound + v7Outcome.rounds
+        val mergedAudit = (auditLog + v7Outcome.auditLog).takeLast(14)
+
         if (context != null) {
-            AestheticMemory.recordSelfReviewLearning(context, allFixedCodes, bestScore)
+            AestheticMemory.recordSelfReviewLearning(context, allFixedCodes, mergedScore)
             AestheticMemory.recordDefectLedger(context, allFixedCodes)
         }
 
-        val learnSuffix = if (allFixedCodes.isNotEmpty()) " · 精修${allFixedCodes.size}項" else ""
-        val finalReport = "🧠 因果閉環自評 $bestScore/100分（第${finalRound}輪$learnSuffix）｜$bestBreakdown"
-        return bestDoc.copy(
-            reviewScore = bestScore,
-            reviewRounds = finalRound,
+        val diag = v7Outcome.report
+        val v7Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
+        val finalReport = "🧠 v7 雙核閉環 $mergedScore/100分（共${mergedRounds}輪）｜$v7Summary"
+        return v7Outcome.timeline.copy(
+            reviewScore = mergedScore,
+            reviewRounds = mergedRounds,
             ratioReport = finalReport,
-            reviewAuditLog = auditLog.takeLast(12)
+            reviewAuditLog = mergedAudit,
+            diagnosticReport = diag
         )
     }
 }

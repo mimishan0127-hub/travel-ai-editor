@@ -563,6 +563,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             st.timeline.copy(variationSeed = 0)
         }
+        val prevAvgSec = if (nextVariation && st.timeline.clips.isNotEmpty()) {
+            st.timeline.totalPlaySec / st.timeline.clips.size
+        } else 0f
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             _state.update {
@@ -593,6 +596,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 )
+            }
+            if (nextVariation && prevAvgSec > 0f && next.clips.isNotEmpty()) {
+                val nextAvgSec = next.totalPlaySec / next.clips.size
+                AestheticMemory.recordVariationPreference(ctx, next.theme.id, nextAvgSec, prevAvgSec)
             }
             undoStack.addLast(st.timeline)
             if (undoStack.size > 30) undoStack.removeFirst()
@@ -763,7 +770,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun learnFromManualTrim(oldClip: TimelineClip, newClip: TimelineClip) {
         val ctx = getApplication<Application>()
         AestheticMemory.recordManualClipTrim(ctx, oldClip.playDurationSec, newClip.playDurationSec)
+        AestheticMemory.recordCutTimingOffset(ctx, newClip.playDurationSec - oldClip.playDurationSec)
         _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
+    }
+
+    /** v7.0 1-Tap Timeline Clip Reorder (marks moved clip as HARD_USER lock so self-review preserves user order!) */
+    fun moveClip(fromIdx: Int, toIdx: Int) {
+        val clips = _state.value.timeline.clips
+        if (fromIdx !in clips.indices || toIdx !in clips.indices || fromIdx == toIdx) return
+        updateTimeline { cur ->
+            val mut = cur.clips.toMutableList()
+            val item = mut.removeAt(fromIdx).copy(
+                locked = true,
+                lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER
+            )
+            mut.add(toIdx, item)
+            cur.copy(clips = mut)
+        }
+        selectClip(toIdx)
+        notify("🔀 已將鏡頭移至 #${toIdx + 1}（並鎖定為使用者硬鎖定）")
     }
 
     /**
@@ -1110,10 +1135,74 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun snapToMusicBeats() {
-        val (updated, count) = EditorBrain.snapTimelineToBeats(_state.value.timeline)
+        val ctx = getApplication<Application>()
+        val learnedOff = AestheticMemory.getLearnedCutOffsetSec(ctx)
+        val (updated, count) = EditorBrain.snapTimelineToBeats(_state.value.timeline, learnedCutOffsetSec = learnedOff)
         updateTimeline { updated }
         val bpm = updated.musicPlan.musicItem?.bpm?.toInt() ?: 115
-        notify("🧲 已將 $count 顆鏡頭切點對齊配樂重拍（$bpm BPM）")
+        val avgErr = if (updated.clips.isNotEmpty()) updated.clips.map { it.cutErrorMs }.average().toInt() else 0
+        notify("🧲 v7 全域 DP 已對齊 $count 顆切點（$bpm BPM · 平均誤差 ${avgErr}ms）")
+    }
+
+    /** v7.0 Auto-Remix (Edit-to-Length): seamlessly splices Intro -> Pre-Chorus -> Chorus Drop -> Natural Outro! */
+    fun toggleAutoRemixMusic(enabled: Boolean) {
+        updateTimeline { doc ->
+            val primary = doc.musicPlan.musicItem
+            val nextSegs = if (enabled && primary != null) {
+                com.travelaieditor.nativeapp.engine.MusicAnalyzerV7.buildAutoRemixSegments(primary, doc.targetDurationSec.toFloat())
+            } else {
+                emptyList()
+            }
+            doc.copy(
+                autoRemixMusicEnabled = enabled,
+                musicPlan = doc.musicPlan.copy(segments = nextSegs)
+            )
+        }
+        val segCount = _state.value.timeline.musicPlan.segments.size
+        notify(
+            if (enabled && segCount > 0) "🎛️ 已啟用 Auto-Remix（自動無縫拼接 $segCount 段：前奏→副歌高潮→尾奏）"
+            else if (enabled) "🎛️ 已開啟 Auto-Remix（目前歌曲長度剛好，不需截短拼接）"
+            else "🎛️ 已關閉 Auto-Remix，恢復單曲連續播放"
+        )
+    }
+
+    /** v7.0 Force re-analyze current music with 20ms MusicAnalyzerV7 engine (upgrades old v6 drafts in 1 tap!). */
+    fun reanalyzeMusicV7() {
+        val currentMusic = _state.value.timeline.musicPlan.musicItem ?: _state.value.musicList.firstOrNull() ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(analyzingMsg = "🎵 v7 20ms 高解析音源／歌聲／頓點分析中...") }
+            try {
+                val upgraded = com.travelaieditor.nativeapp.engine.MusicAnalyzerV7.analyzeMusic(
+                    context = getApplication(),
+                    uri = currentMusic.uri,
+                    forceRecompute = true
+                ).copy(id = currentMusic.id)
+                _state.update { st ->
+                    val newList = st.musicList.map { if (it.id == upgraded.id) upgraded else it }
+                    val newTl = if (st.timeline.musicPlan.musicItem?.id == upgraded.id) {
+                        st.timeline.copy(musicPlan = st.timeline.musicPlan.copy(musicItem = upgraded))
+                    } else st.timeline
+                    st.copy(musicList = newList, timeline = newTl, analyzingMsg = "")
+                }
+                autoSaveDraft(immediate = true)
+                notify("🎵 v7 升級完成！偵測到 ${upgraded.cutCues.size} 個分級切點（${upgraded.pauseStutterPoints.size} 頓點 · ${upgraded.dynamicShiftPoints.size} 大小聲）")
+            } catch (e: Exception) {
+                _state.update { it.copy(analyzingMsg = "") }
+                notify("⚠️ 音樂重新分析失敗：${e.message ?: "請確認音檔權限"}")
+            }
+        }
+    }
+
+    /** v7.0 L1 Zero-Friction Cut-Timing Learning + Hard-Lock Protection */
+    fun recordManualCutTimingFeedback(deltaSec: Float) {
+        AestheticMemory.recordCutTimingOffset(getApplication(), deltaSec)
+    }
+
+    /** v7.0 Restore previous AestheticMemory snapshot in 1 tap */
+    fun restoreLastMemorySnapshot() {
+        val ok = AestheticMemory.restoreLastMemorySnapshot(getApplication())
+        _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(getApplication())) }
+        notify(if (ok) "🕰️ 已還原至上一份審美記憶快照！" else "目前尚無可還原的歷史快照")
     }
 
     fun addMusicSegment(music: MusicItem, startSec: Float = 0f, endSec: Float = music.durationSec) {
@@ -1345,6 +1434,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         primaryUri = uri
                         primaryName = fileName
                         AestheticMemory.recordExportStyle(ctx, st.timeline.lutId, st.timeline.theme.id)
+                        AestheticMemory.recordExportExemplar(ctx, st.timeline)
                     }
                     if (idx + 1 < jobs.size) {
                         runJob(idx + 1)
@@ -1391,12 +1481,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             (clip.inSec + clip.outSec) * 0.5f
         }
         val splitPt = ((midRaw * 10f).toInt()) / 10f
-        val leftClip = clip.copy(outSec = splitPt, locked = true)
+        val leftClip = clip.copy(outSec = splitPt, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER)
         val rightClip = clip.copy(
             clipId = java.util.UUID.randomUUID().toString(),
             inSec = splitPt,
             transitionIn = "hard_cut",
-            locked = true
+            locked = true,
+            lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER
         )
         updateTimeline { cur ->
             val mut = cur.clips.toMutableList()

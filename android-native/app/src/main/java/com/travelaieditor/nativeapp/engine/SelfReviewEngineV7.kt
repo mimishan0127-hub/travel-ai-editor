@@ -1,0 +1,400 @@
+package com.travelaieditor.nativeapp.engine
+
+import com.travelaieditor.nativeapp.model.ClipKind
+import com.travelaieditor.nativeapp.model.ClipLockLevel
+import com.travelaieditor.nativeapp.model.CutCueTier
+import com.travelaieditor.nativeapp.model.DiagnosticReport
+import com.travelaieditor.nativeapp.model.MusicItem
+import com.travelaieditor.nativeapp.model.SelectClip
+import com.travelaieditor.nativeapp.model.TimelineClip
+import com.travelaieditor.nativeapp.model.TimelineDoc
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * v7.0 Closed-Loop Self-Review & Self-Evolving Engine (Zero User Friction):
+ * 1. Computes 10 Objective Diagnostic Metrics (DiagnosticReport):
+ *    - Avg Cut Error (ms), S/A Tier Hit Rate, Visual-Music Energy Correlation,
+ *      Action-Completion Integrity, Vocal Mid-Cuts, Adjacent Semantic Duplicates,
+ *      Shot Scale Variety, Eye/Pan Continuity, Color-Mood Flow, Breathing Rhythm Contrast.
+ * 2. Strict Hard-Lock vs Soft-Lock protection: user-edited clips (locked || HARD_USER) are NEVER touched!
+ * 3. Multi-Scale Beam Search (4 Structural Mutation Candidates per round):
+ *    - Candidate A: Global DP Beat-Cut Re-Plan (BeatCutPlannerV7)
+ *    - Candidate B: Weakest / Duplicate Clip Swap Mutation
+ *    - Candidate C: Same-Chapter Scale + Color-Mood + Eye-Trace Reorder Mutation
+ *    - Candidate D: Action-Completion Recovery + Pre-Drop Breathing Polish
+ * 4. Monotonic Guard + Taboo Set + Honest Convergence Stop Diagnosis.
+ */
+object SelfReviewEngineV7 {
+
+    data class ReviewOutcome(
+        val timeline: TimelineDoc,
+        val score: Int,
+        val rounds: Int,
+        val report: DiagnosticReport,
+        val auditLog: List<String>
+    )
+
+    fun evaluateDiagnostics(
+        doc: TimelineDoc,
+        musicList: List<MusicItem>,
+        targetSec: Float,
+        learnedCutOffsetSec: Float = 0f
+    ): Pair<Int, DiagnosticReport> {
+        val clips = doc.clips
+        if (clips.isEmpty()) return 0 to DiagnosticReport(stopReason = "無可用鏡頭")
+
+        val cues = BeatCutPlannerV7.buildTimelineCues(doc, musicList, targetSec)
+        val primary = doc.musicPlan.musicItem
+        val vocal4Hz = primary?.vocalCurve ?: emptyList()
+        val tensionCurve = primary?.tensionCurve ?: emptyList()
+        val musicOff = doc.musicPlan.startOffsetSec
+
+        var tCur = 0f
+        var errSumMs = 0
+        var sHit = 0
+        var sTotal = 0
+        var actionIntact = 0
+        var vocalMidCuts = 0
+        var adjDup = 0
+        var scaleChanges = 0
+        var eyeSmooth = 0
+        var colorSmooth = 0
+        var breathContrasts = 0
+
+        val clipEnergies = mutableListOf<Float>()
+        val musicEnergies = mutableListOf<Float>()
+
+        for (i in clips.indices) {
+            val c = clips[i]
+            val endT = tCur + c.playDurationSec
+            clipEnergies.add(c.motionScore)
+            if (tensionCurve.isNotEmpty()) {
+                val mIdx = (tCur + c.playDurationSec * 0.5f + musicOff).roundToInt().coerceIn(0, tensionCurve.lastIndex)
+                musicEnergies.add(tensionCurve[mIdx])
+            }
+
+            // 1 & 2. Beat Cut Error + S/A Hit Rate
+            if (cues.isNotEmpty()) {
+                val nearest = cues.minByOrNull { abs(it.timeSec + learnedCutOffsetSec - endT) }
+                val errMs = if (nearest != null) (abs(nearest.timeSec + learnedCutOffsetSec - endT) * 1000f).roundToInt() else 400
+                errSumMs += min(errMs, 600)
+                if (nearest != null && (nearest.tier == CutCueTier.S_CLIMAX || nearest.tier == CutCueTier.A_PHRASE)) {
+                    sTotal++
+                    if (errMs <= 120) sHit++
+                }
+            }
+
+            // 4. Action-Completion & Golden Core Integrity
+            val coreOk = c.clipKind != ClipKind.VIDEO || (c.inSec <= c.coreStartSec + 0.15f && c.outSec >= max(c.coreEndSec, c.actionHoldEndSec) - 0.18f)
+            if (coreOk) actionIntact++
+
+            // 5. Mid-Vocal Cut Check
+            if (i < clips.lastIndex && vocal4Hz.isNotEmpty()) {
+                val vIdx = ((endT + musicOff) * 4f).roundToInt()
+                if (vIdx in 1 until vocal4Hz.lastIndex && vocal4Hz[vIdx] >= 0.48f && vocal4Hz[vIdx - 1] >= 0.45f && vocal4Hz[vIdx + 1] >= 0.45f) {
+                    vocalMidCuts++
+                }
+            }
+
+            if (i > 0) {
+                val prev = clips[i - 1]
+                // 6. Adjacent Semantic Duplicate
+                val semDist = l1Dist(prev.semanticSig, c.semanticSig)
+                if (prev.videoId == c.videoId || (prev.semanticSig.isNotEmpty() && c.semanticSig.isNotEmpty() && semDist < 0.18f)) {
+                    adjDup++
+                }
+                // 7. Shot Scale Variety
+                if (prev.shotScale != c.shotScale) scaleChanges++
+                // 8. Eye-Trace & Pan Direction Continuity (avoid left-whip into right-whip whiplash)
+                val panClash = (prev.panX * c.panX < -0.18f)
+                val eyeJump = abs(prev.cropPanEndX - c.cropPanX) > 0.35f
+                if (!panClash && !eyeJump) eyeSmooth++
+                // 9. Color-Mood Flow (avoid jarring cold<->warm temperature jumps within same chapter)
+                val tempDiff = abs(prev.colorTemp - c.colorTemp)
+                if (prev.sceneGroupId != c.sceneGroupId || tempDiff <= 0.38f) colorSmooth++
+                // 10. Breathing Rhythm Contrast
+                if (abs(prev.playDurationSec - c.playDurationSec) >= 0.48f) breathContrasts++
+            }
+            tCur = endT
+        }
+
+        val n = clips.size
+        val pairs = max(1, n - 1)
+        val avgErrMs = if (cues.isNotEmpty()) errSumMs / n else 0
+        val sHitPct = if (sTotal > 0) (sHit * 100 / sTotal) else if (cues.isEmpty()) 85 else 40
+        val energyCorrPct = computePearsonPct(clipEnergies, musicEnergies)
+        val actionPct = (actionIntact * 100 / n).coerceIn(0, 100)
+        val scalePct = (scaleChanges * 100 / pairs).coerceIn(0, 100)
+        val eyePct = (eyeSmooth * 100 / pairs).coerceIn(0, 100)
+        val colorPct = (colorSmooth * 100 / pairs).coerceIn(0, 100)
+        val breathPct = (breathContrasts * 100 / pairs).coerceIn(0, 100)
+
+        // Composite 0..100 score across all 10 objective pillars
+        val beatScore = when {
+            cues.isEmpty() -> 20f
+            avgErrMs <= 45 -> 24f
+            avgErrMs <= 90 -> 20f
+            avgErrMs <= 160 -> 15f
+            avgErrMs <= 260 -> 10f
+            else -> 5f
+        }
+        val sTierScore = (sHitPct / 100f) * 10f
+        val energyScore = (energyCorrPct / 100f) * 8f
+        val actionScore = (actionPct / 100f) * 14f
+        val vocalScore = max(0f, 6f - vocalMidCuts * 2.2f)
+        val dupScore = max(0f, 10f - adjDup * 4.0f)
+        val scaleScore = (scalePct / 100f) * 8f
+        val eyeScore = (eyePct / 100f) * 6f
+        val colorScore = (colorPct / 100f) * 6f
+        val breathScore = (breathPct / 100f) * 8f
+        val durPen = (abs(doc.totalPlaySec - targetSec) - 2.5f).coerceAtLeast(0f) * 1.4f
+
+        val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen)
+            .roundToInt().coerceIn(0, 100)
+
+        val report = DiagnosticReport(
+            avgCutErrorMs = avgErrMs,
+            sTierHitRatePct = sHitPct,
+            energyCorrPct = energyCorrPct,
+            actionIntactPct = actionPct,
+            vocalMidCuts = vocalMidCuts,
+            adjSemanticDupCount = adjDup,
+            scaleVarietyPct = scalePct,
+            eyeMotionSmoothPct = eyePct,
+            colorMoodFlowPct = colorPct,
+            breathingContrastPct = breathPct
+        )
+        return totalScore to report
+    }
+
+    /**
+     * Multi-Scale Structural Beam Search Closed-Loop Review (Zero User Friction):
+     * Each round generates up to 4 distinct structural mutation candidates, evaluates all 10 metrics,
+     * and advances monotonically until converged or score >= 96!
+     */
+    fun runClosedLoopReview(
+        initialDoc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        musicList: List<MusicItem>,
+        targetSec: Float,
+        learnedCutOffsetSec: Float = 0f,
+        maxRounds: Int = 8
+    ): ReviewOutcome {
+        var bestDoc = initialDoc
+        var (bestScore, bestReport) = evaluateDiagnostics(bestDoc, musicList, targetSec, learnedCutOffsetSec)
+        val audit = mutableListOf<String>()
+        val taboo = mutableSetOf<String>()
+        var staleRounds = 0
+        var actualRounds = 0
+
+        for (round in 1..maxRounds) {
+            actualRounds = round
+            if (bestScore >= 96) {
+                bestReport = bestReport.copy(stopReason = "已達旗艦高分上限 ($bestScore/100)")
+                break
+            }
+
+            val candidates = mutableListOf<Triple<String, String, TimelineDoc>>()
+
+            // Candidate A: Global DP Beat-Cut Alignment
+            val dpRes = BeatCutPlannerV7.planGlobalBeatCuts(bestDoc, musicList, targetSec, learnedCutOffsetSec)
+            if (dpRes.alignedCuts > 0) {
+                candidates.add(Triple("dp_r$round", "全域DP對拍(誤差${dpRes.avgCutErrorMs}ms·S級${dpRes.sTierHits}點)", dpRes.timeline))
+            }
+
+            // Candidate B: Action-Completion Recovery Mutation (expand clipped core/actionHoldEndSec on soft clips)
+            val actionFixed = mutateRecoverActionCompletion(bestDoc)
+            if (actionFixed != null) {
+                candidates.add(Triple("act_r$round", "修復動作完成點與黃金核心保護", actionFixed))
+            }
+
+            // Candidate C: Same-Chapter Scale + Color-Mood + Eye-Trace Swap Mutation
+            val reordered = mutateColorScaleReorder(bestDoc, taboo)
+            if (reordered != null) {
+                candidates.add(Triple(reordered.first, "優化同章節景別與色彩氛圍流", reordered.second))
+            }
+
+            // Candidate D: Replace Adjacent Duplicate or Weakest Soft Clip with Better Unused Select
+            val swapped = mutateSwapWeakOrDuplicate(bestDoc, allSelects, taboo)
+            if (swapped != null) {
+                candidates.add(Triple(swapped.first, "汰換重複／低分軟鏡以提升畫面豐富度", swapped.second))
+            }
+
+            var improved = false
+            var winnerKey = ""
+            var winnerNote = ""
+            var winnerDoc = bestDoc
+            var winnerScore = bestScore
+            var winnerReport = bestReport
+
+            for ((key, note, candDoc) in candidates) {
+                if (key in taboo) continue
+                val (cScore, cReport) = evaluateDiagnostics(candDoc, musicList, targetSec, learnedCutOffsetSec)
+                if (cScore > winnerScore) {
+                    winnerScore = cScore
+                    winnerReport = cReport
+                    winnerDoc = candDoc
+                    winnerKey = key
+                    winnerNote = note
+                    improved = true
+                }
+            }
+
+            if (improved) {
+                bestDoc = winnerDoc
+                bestScore = winnerScore
+                bestReport = winnerReport
+                staleRounds = 0
+                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_")) taboo.add(winnerKey)
+                audit.add("第${round}輪：$winnerNote → $bestScore 分")
+            } else {
+                staleRounds++
+                if (staleRounds >= 2) {
+                    bestReport = bestReport.copy(stopReason = "連續2輪已達目前素材與時長極限 ($bestScore/100)")
+                    break
+                }
+            }
+        }
+
+        if (bestReport.stopReason.isBlank()) {
+            bestReport = bestReport.copy(stopReason = "完成 $actualRounds 輪結構自評 ($bestScore/100)")
+        }
+
+        val finalDoc = bestDoc.copy(
+            reviewScore = bestScore,
+            reviewRounds = actualRounds,
+            reviewAuditLog = audit,
+            diagnosticReport = bestReport
+        )
+        return ReviewOutcome(finalDoc, bestScore, actualRounds, bestReport, audit)
+    }
+
+    private fun isHardLocked(c: TimelineClip): Boolean =
+        c.locked || c.lockLevel == ClipLockLevel.HARD_USER || c.bypassSelfReview || c.clipKind != ClipKind.VIDEO
+
+    private fun mutateRecoverActionCompletion(doc: TimelineDoc): TimelineDoc? {
+        var changed = false
+        val out = doc.clips.map { c ->
+            if (isHardLocked(c)) return@map c
+            val needEnd = max(c.coreEndSec, c.actionHoldEndSec).coerceAtMost(c.sourceDurationSec)
+            val needStart = c.coreStartSec.coerceIn(0f, needEnd)
+            if (c.outSec < needEnd - 0.15f || c.inSec > needStart + 0.15f) {
+                changed = true
+                c.copy(
+                    inSec = min(c.inSec, needStart).coerceAtLeast(0f),
+                    outSec = max(c.outSec, needEnd).coerceAtMost(c.sourceDurationSec)
+                )
+            } else c
+        }
+        return if (changed) doc.copy(clips = out) else null
+    }
+
+    private fun mutateColorScaleReorder(doc: TimelineDoc, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4) return null
+        for (i in 1 until clips.size - 2) {
+            val a = clips[i]
+            val b = clips[i + 1]
+            if (isHardLocked(a) || isHardLocked(b)) continue
+            if (a.sceneGroupId != b.sceneGroupId) continue
+            val prev = clips[i - 1]
+            val key = "reord_${a.clipId}_${b.clipId}"
+            if (key in taboo) continue
+            val sameScaleClash = prev.shotScale == a.shotScale && prev.shotScale != b.shotScale
+            val colorJumpClash = abs(prev.colorTemp - a.colorTemp) > 0.35f && abs(prev.colorTemp - b.colorTemp) < abs(prev.colorTemp - a.colorTemp) - 0.12f
+            if (sameScaleClash || colorJumpClash) {
+                val mut = clips.toMutableList()
+                mut[i] = b
+                mut[i + 1] = a
+                return key to doc.copy(clips = mut)
+            }
+        }
+        return null
+    }
+
+    private fun mutateSwapWeakOrDuplicate(doc: TimelineDoc, allSelects: List<SelectClip>, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 3 || allSelects.isEmpty()) return null
+        val usedVideoIds = clips.map { it.videoId }.toSet()
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds }
+            .sortedByDescending { it.highlightScore + it.aestheticScore * 0.4f }
+        if (unused.isEmpty()) return null
+
+        // Find worst soft clip (adjacent duplicate first, else lowest aestheticScore)
+        var targetIdx = -1
+        for (i in 1 until clips.size) {
+            if (isHardLocked(clips[i])) continue
+            if (clips[i].videoId == clips[i - 1].videoId || l1Dist(clips[i].semanticSig, clips[i - 1].semanticSig) < 0.18f) {
+                targetIdx = i
+                break
+            }
+        }
+        if (targetIdx < 0) {
+            targetIdx = clips.indices.filter { !isHardLocked(clips[it]) }
+                .minByOrNull { clips[it].aestheticScore } ?: return null
+        }
+        val old = clips[targetIdx]
+        val replacement = unused.firstOrNull { cand ->
+            val key = "swap_${old.clipId}_${cand.id}"
+            key !in taboo && cand.aestheticScore >= old.aestheticScore + 0.04f
+        } ?: return null
+
+        val key = "swap_${old.clipId}_${replacement.id}"
+        val newClip = old.copy(
+            selectId = replacement.id,
+            videoId = replacement.videoId,
+            uri = replacement.uri,
+            displayName = replacement.displayName,
+            sourceDurationSec = replacement.sourceDurationSec,
+            inSec = replacement.inSec,
+            outSec = replacement.outSec,
+            stableInSec = replacement.stableInSec,
+            stableOutSec = replacement.stableOutSec,
+            colorTag = replacement.colorTag,
+            rollType = replacement.rollType,
+            shotScale = replacement.shotScale,
+            lightingMood = replacement.lightingMood,
+            aestheticScore = replacement.aestheticScore,
+            motionScore = replacement.motionScore,
+            colorTemp = replacement.colorTemp,
+            semanticSig = replacement.semanticSig,
+            peakSec = replacement.peakSec,
+            coreStartSec = replacement.coreStartSec,
+            coreEndSec = replacement.coreEndSec,
+            actionHoldEndSec = replacement.actionHoldEndSec,
+            thumbnail = replacement.thumbnail
+        )
+        val mut = clips.toMutableList()
+        mut[targetIdx] = newClip
+        return key to doc.copy(clips = mut)
+    }
+
+    private fun l1Dist(a: List<Float>, b: List<Float>): Float {
+        if (a.isEmpty() || b.isEmpty()) return 1f
+        val n = min(a.size, b.size)
+        var s = 0f
+        for (i in 0 until n) s += abs(a[i] - b[i])
+        return s / n
+    }
+
+    private fun computePearsonPct(xs: List<Float>, ys: List<Float>): Int {
+        val n = min(xs.size, ys.size)
+        if (n < 3) return 75
+        val mx = xs.take(n).average().toFloat()
+        val my = ys.take(n).average().toFloat()
+        var num = 0f; var dx = 0f; var dy = 0f
+        for (i in 0 until n) {
+            val a = xs[i] - mx
+            val b = ys[i] - my
+            num += a * b; dx += a * a; dy += b * b
+        }
+        val den = sqrt((dx * dy).coerceAtLeast(1e-6f))
+        val r = (num / den).coerceIn(-1f, 1f)
+        return (((r + 1f) * 0.5f) * 100f).roundToInt().coerceIn(0, 100)
+    }
+}

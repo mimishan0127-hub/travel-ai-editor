@@ -76,6 +76,22 @@ enum class PersonRole(val id: String, val label: String, val icon: String) {
     NONE("none", "無人物", "")
 }
 
+enum class ClipKind(val id: String, val label: String) {
+    VIDEO("video", "一般影片"),
+    SOLID_COLOR("solid_color", "純色幕"),
+    GRADIENT("gradient", "漸層幕"),
+    CUSTOM_MEDIA("custom_media", "自訂免分析片")
+}
+
+data class SolidCardPreset(
+    val id: String,
+    val label: String,
+    val kind: ClipKind,
+    val startColorHex: Long,
+    val endColorHex: Long,
+    val defaultTextHex: Long = 0xFFFFFFFF
+)
+
 enum class SubjectType(val id: String, val label: String, val icon: String) {
     PEOPLE_INTERACTION("people", "主角互動", "🥰"),
     FOOD_SHOP("food_shop", "美食特寫", "🍜"),
@@ -184,6 +200,11 @@ data class SelectClip(
     val fastPanBlur: Boolean = false,
     val endsWithSettle: Boolean = false,
     val peakSec: Float = (inSec + outSec) * 0.5f,
+    val coreStartSec: Float = (peakSec - 0.60f).coerceAtLeast(inSec),
+    val coreEndSec: Float = (peakSec + 0.60f).coerceAtMost(outSec),
+    val rawLabels: List<String> = emptyList(),
+    val subClusterTag: String = "",
+    val isMemoryLocked: Boolean = false,
     val panX: Float = 0f,
     val focusX: Float = 0.5f,
     val focusY: Float = 0.5f,
@@ -252,8 +273,18 @@ data class TimelineClip(
     val cropPanY: Float = 0f, // -0.45..+0.45
     val sceneGroupId: Int = 0,
     val motionScore: Float = 0.45f,
+    val panX: Float = 0f,
+    val semanticSig: List<Float> = emptyList(),
     val endsWithSettle: Boolean = false,
     val peakSec: Float = (inSec + outSec) * 0.5f,
+    val coreStartSec: Float = inSec,
+    val coreEndSec: Float = outSec,
+    val clipKind: ClipKind = ClipKind.VIDEO,
+    val bgColorStartHex: Long = 0xFF0A0C12,
+    val bgColorEndHex: Long = 0xFF1A2236,
+    val cardTitle: String = "",
+    val cardSubtitle: String = "",
+    val bypassSelfReview: Boolean = false,
     val actLabel: String = "",
     val reason: String = "",
     val transitionIn: String = "hard_cut",
@@ -376,7 +407,8 @@ data class TimelineDoc(
     val directorNote: String = "",
     val ratioReport: String = "",
     val reviewScore: Int = 0,
-    val reviewRounds: Int = 0
+    val reviewRounds: Int = 0,
+    val reviewAuditLog: List<String> = emptyList()
 ) {
     val totalPlaySec: Float get() = clips.sumOf { it.playDurationSec.toDouble() }.toFloat()
 }
@@ -511,6 +543,17 @@ object StudioCatalogs {
         "zoom_in" to "🔍 微縮放彈入",
         "typewriter" to "⌨️ 打字機逐字浮現",
         "none" to "⏹️ 無動畫（常駐）"
+    )
+
+    val SOLID_CARD_PRESETS: List<SolidCardPreset> = listOf(
+        SolidCardPreset("pure_black", "🎬 電影純黑幕", ClipKind.SOLID_COLOR, 0xFF06070A, 0xFF06070A, 0xFFFFFFFF),
+        SolidCardPreset("cream_white", "🤍 奶油文青白", ClipKind.SOLID_COLOR, 0xFFF6F1E7, 0xFFF6F1E7, 0xFF1E222B),
+        SolidCardPreset("midnight_blue", "🌌 深夜電影藍", ClipKind.GRADIENT, 0xFF0B132B, 0xFF1C2541, 0xFFFFFFFF),
+        SolidCardPreset("sunset_gold", "🌇 日落暖金漸層", ClipKind.GRADIENT, 0xFF2B1B17, 0xFF8C4A27, 0xFFFFF5E1),
+        SolidCardPreset("kyoto_moss", "🍵 京都茶綠漸層", ClipKind.GRADIENT, 0xFF132A13, 0xFF31572C, 0xFFF3F6F1),
+        SolidCardPreset("morandi_gray", "🌫️ 莫蘭迪暖灰", ClipKind.GRADIENT, 0xFF2B2D42, 0xFF5C6274, 0xFFFFFFFF),
+        SolidCardPreset("sakura_mist", "🌸 櫻花霧粉漸層", ClipKind.GRADIENT, 0xFF3D2636, 0xFF8E5572, 0xFFFFF5F8),
+        SolidCardPreset("aurora_teal", "🌊 極光青藍漸層", ClipKind.GRADIENT, 0xFF082032, 0xFF1B4965, 0xFFE0F7FA)
     )
 
     fun lutById(id: String): LutPreset = LUTS.firstOrNull { it.id == id } ?: LUTS.first()

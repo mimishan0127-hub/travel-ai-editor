@@ -36,6 +36,7 @@ import androidx.media3.transformer.VideoEncoderSettings
 import com.travelaieditor.nativeapp.model.StudioCatalogs
 import com.travelaieditor.nativeapp.model.SubtitleMode
 import com.travelaieditor.nativeapp.model.TextOverlayLayer
+import com.travelaieditor.nativeapp.model.TimelineClip
 import com.travelaieditor.nativeapp.model.TimelineDoc
 import com.travelaieditor.nativeapp.model.VideoCodecMode
 import java.io.File
@@ -171,17 +172,29 @@ object VideoExporter {
         }
 
         val videoItems = doc.clips.mapIndexed { idx, clip ->
-            val startMs = (clip.inSec * 1000f).toLong().coerceAtLeast(0L)
-            val endMs = (clip.outSec * 1000f).toLong().coerceAtLeast(startMs + 400L)
-            val mediaItem = MediaItem.Builder()
-                .setUri(clip.uri)
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(startMs)
-                        .setEndPositionMs(endMs)
-                        .build()
-                )
-                .build()
+            val isStaticCard = clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.SOLID_COLOR ||
+                clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT
+            val isCustomImage = clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.CUSTOM_MEDIA &&
+                (context.contentResolver.getType(clip.uri)?.startsWith("image/") == true)
+
+            val mediaItem = if (isStaticCard) {
+                val cardFile = renderSolidOrGradientCardPng(context, clip, doc, outW, outH, cleanNoText)
+                MediaItem.Builder().setUri(Uri.fromFile(cardFile)).build()
+            } else if (isCustomImage) {
+                MediaItem.Builder().setUri(clip.uri).build()
+            } else {
+                val startMs = (clip.inSec * 1000f).toLong().coerceAtLeast(0L)
+                val endMs = (clip.outSec * 1000f).toLong().coerceAtLeast(startMs + 400L)
+                MediaItem.Builder()
+                    .setUri(clip.uri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(startMs)
+                            .setEndPositionMs(endMs)
+                            .build()
+                    )
+                    .build()
+            }
 
             val perClipVideoEffects = mutableListOf<Effect>()
             val perClipAudio = mutableListOf<AudioProcessor>()
@@ -227,10 +240,10 @@ object VideoExporter {
             val effExposure = (clip.exposure + autoExpNudge).coerceIn(-0.45f, 0.45f)
             val effWarmth = (clip.warmth + autoWarmNudge).coerceIn(-0.45f, 0.45f)
 
-            if (doc.lutIntensity > 0.02f ||
+            if (!isStaticCard && (doc.lutIntensity > 0.02f ||
                 kotlin.math.abs(effExposure) > 0.01f ||
                 kotlin.math.abs(clip.contrast) > 0.01f ||
-                kotlin.math.abs(effWarmth) > 0.01f
+                kotlin.math.abs(effWarmth) > 0.01f)
             ) {
                 perClipVideoEffects.add(
                     LutGlEffect(
@@ -326,7 +339,7 @@ object VideoExporter {
                 }
             }
 
-            val keepAudio = !doc.muteAllOriginalAudio && clip.keepOriginalAudio
+            val keepAudio = !isStaticCard && !isCustomImage && !doc.muteAllOriginalAudio && clip.keepOriginalAudio
             if (keepAudio) {
                 val voiceBoost = if (clip.hasSpeech) 1.35f else 1.0f
                 val duckFactor = if (hasMusic && doc.musicPlan.duckingEnabled && !clip.hasSpeech) 0.55f else 1.0f
@@ -346,10 +359,15 @@ object VideoExporter {
                 )
             }
 
-            EditedMediaItem.Builder(mediaItem)
+            val builder = EditedMediaItem.Builder(mediaItem)
                 .setEffects(Effects(if (keepAudio) perClipAudio else emptyList(), perClipVideoEffects))
                 .setRemoveAudio(!keepAudio)
-                .build()
+            if (isStaticCard || isCustomImage) {
+                builder
+                    .setDurationUs((clip.playDurationSec * 1_000_000L).toLong().coerceAtLeast(500_000L))
+                    .setFrameRate(doc.exportFps.coerceIn(24, 60))
+            }
+            builder.build()
         }
 
         val sequences = mutableListOf<EditedMediaItemSequence>()
@@ -652,5 +670,85 @@ object VideoExporter {
                 else -> C.TIME_UNSET
             }
         }
+    }
+
+    /**
+     * v6.0 High-Resolution Solid / Gradient Intro/Interlude/Outro Card Generator:
+     * Renders exact target resolution (1080p/4K) with smooth LinearGradient + subtle anti-banding dithering
+     * and optional centered title/subtitle text overlays!
+     */
+    private fun renderSolidOrGradientCardPng(
+        context: Context,
+        clip: TimelineClip,
+        doc: TimelineDoc,
+        outW: Int,
+        outH: Int,
+        cleanNoText: Boolean
+    ): File {
+        val bmp = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG)
+        val startCol = (clip.bgColorStartHex and 0xFFFFFFFFL).toInt()
+        val endCol = (clip.bgColorEndHex and 0xFFFFFFFFL).toInt()
+
+        if (clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT && startCol != endCol) {
+            paint.shader = android.graphics.LinearGradient(
+                0f, 0f, outW * 0.35f, outH.toFloat(),
+                startCol, endCol, android.graphics.Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), paint)
+        } else {
+            canvas.drawColor(startCol)
+        }
+
+        // Render optional centered title & subtitle directly onto the card
+        if (!cleanNoText && (clip.cardTitle.isNotBlank() || clip.cardSubtitle.isNotBlank())) {
+            val isLightBg = android.graphics.Color.luminance(startCol) > 0.55f
+            val txtHex = if (isLightBg) 0xFF1A1D24L else 0xFFFFFFFFL
+            val subHex = if (isLightBg) 0xFF475569L else 0xFFE2E8F0L
+            val cardLayers = mutableListOf<TextOverlayLayer>()
+            if (clip.cardTitle.isNotBlank()) {
+                cardLayers.add(
+                    TextOverlayLayer(
+                        role = "title",
+                        text = clip.cardTitle,
+                        fontId = doc.mainFontId,
+                        fontSizePct = 120f * doc.subtitleScale,
+                        colorHex = txtHex,
+                        bgStyle = if (isLightBg) "none" else "shadow",
+                        posXPct = 50f,
+                        posYPct = if (clip.cardSubtitle.isNotBlank()) 46f else 50f,
+                        bold = true
+                    )
+                )
+            }
+            if (clip.cardSubtitle.isNotBlank()) {
+                cardLayers.add(
+                    TextOverlayLayer(
+                        role = "subtitle",
+                        text = clip.cardSubtitle,
+                        fontId = doc.mainFontId,
+                        fontSizePct = 86f * doc.subtitleScale,
+                        colorHex = subHex,
+                        bgStyle = if (isLightBg) "none" else "shadow",
+                        posXPct = 50f,
+                        posYPct = 56f,
+                        bold = false
+                    )
+                )
+            }
+            val txtBmp = TextOverlayRenderer.renderOverlaysBitmap(context, cardLayers, outW, outH)
+            if (txtBmp != null) {
+                canvas.drawBitmap(txtBmp, 0f, 0f, null)
+                txtBmp.recycle()
+            }
+        }
+
+        val outFile = File(context.cacheDir, "card_${clip.clipId}_${outW}x${outH}.png")
+        outFile.outputStream().use { fos ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 95, fos)
+        }
+        bmp.recycle()
+        return outFile
     }
 }

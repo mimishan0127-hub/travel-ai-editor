@@ -1,5 +1,6 @@
 package com.travelaieditor.nativeapp.engine
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -18,6 +19,7 @@ import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.travelaieditor.nativeapp.model.SubjectType
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
@@ -93,6 +95,10 @@ object OnDeviceVisionAI {
 
     private val japaneseOcr by lazy {
         TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+    }
+
+    private val koreanOcr by lazy {
+        TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
     }
 
     private val poseDetector by lazy {
@@ -309,7 +315,11 @@ object OnDeviceVisionAI {
         }
     }
 
-    suspend fun analyzeFrame(bitmap: Bitmap?): VisionAnalysisResult {
+    suspend fun analyzeFrame(
+        bitmap: Bitmap?,
+        context: Context? = null,
+        motionScore: Float = 0.35f
+    ): VisionAnalysisResult {
         if (bitmap == null || bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) {
             return VisionAnalysisResult()
         }
@@ -320,7 +330,7 @@ object OnDeviceVisionAI {
             val image = InputImage.fromBitmap(bitmap, 0)
             val semanticSig = extractSemanticEmbedding(bitmap)
 
-            // Thread-safe ML Kit Neural Inference Block (prevents singleton pipeline contention across 3-4 CPU workers!)
+            // Thread-safe ML Kit Neural Inference Block (ZH / JA / KO / EN / VI OCR + Face + 400-Class + Object + Pose)
             mlMutex.lock()
             val faces: List<Face>
             val labels: List<com.google.mlkit.vision.label.ImageLabel>
@@ -332,9 +342,9 @@ object OnDeviceVisionAI {
                 labels = runCatching { imageLabeler.process(image).await() }.getOrDefault(emptyList())
                 objects = runCatching { objectDetector.process(image).await() }.getOrDefault(emptyList())
                 val ocrCn = runCatching { chineseOcr.process(image).await().text }.getOrDefault("")
-                ocrRaw = if (ocrCn.isNotBlank()) ocrCn else {
-                    runCatching { japaneseOcr.process(image).await().text }.getOrDefault("")
-                }
+                val ocrJp = if (ocrCn.isBlank()) runCatching { japaneseOcr.process(image).await().text }.getOrDefault("") else ""
+                val ocrKo = if (ocrCn.isBlank() && ocrJp.isBlank()) runCatching { koreanOcr.process(image).await().text }.getOrDefault("") else ""
+                ocrRaw = listOf(ocrCn, ocrJp, ocrKo).firstOrNull { it.isNotBlank() } ?: ""
                 val hasPersonSignal = faces.isNotEmpty() || labels.any { lbl -> PEOPLE_KEYWORDS.any { lbl.text.lowercase(Locale.US).contains(it) } }
                 if (hasPersonSignal) {
                     pose = runCatching { poseDetector.process(image).await() }.getOrNull()
@@ -379,46 +389,50 @@ object OnDeviceVisionAI {
                 hasActionPose = raisedL || raisedR || wideArms
             }
 
-            // 6. 10-Class Fine-Grained Travel Scene Scoring + Dead-Surface Useless-Shot Check
-            var foodScore = 0f
-            var shopScore = if (signText.isNotBlank()) 0.60f else 0f
-            var transportScore = 0f
-            var waterScore = 0f
-            var animalScore = 0f
-            var natureScore = 0f
-            var archScore = if (signText.isNotBlank()) 0.68f else 0f
-            var peopleScore = if (isForegroundFace) 0.95f else if (faceCount > 0) 0.55f else 0f
-            var ambientScore = 0f
-            var deadSurfaceHits = 0
-
-            val labelTexts = labels.sortedByDescending { it.confidence }.map { it.text }
-            for (lbl in labels) {
-                val lower = lbl.text.lowercase(Locale.US)
-                val conf = lbl.confidence
-                if (FOOD_KEYWORDS.any { lower.contains(it) }) foodScore = maxOf(foodScore, conf)
-                if (SHOP_CAFE_KEYWORDS.any { lower.contains(it) }) shopScore = maxOf(shopScore, conf)
-                if (TRANSPORT_KEYWORDS.any { lower.contains(it) }) transportScore = maxOf(transportScore, conf)
-                if (WATER_KEYWORDS.any { lower.contains(it) }) waterScore = maxOf(waterScore, conf)
-                if (ANIMAL_KEYWORDS.any { lower.contains(it) }) animalScore = maxOf(animalScore, conf)
-                if (NATURE_KEYWORDS.any { lower.contains(it) }) natureScore = maxOf(natureScore, conf)
-                if (ARCH_KEYWORDS.any { lower.contains(it) }) archScore = maxOf(archScore, conf)
-                if (PEOPLE_KEYWORDS.any { lower.contains(it) }) peopleScore = maxOf(peopleScore, conf * 0.80f)
-                if (AMBIENT_KEYWORDS.any { lower.contains(it) }) ambientScore = maxOf(ambientScore, conf)
-                if (DEAD_SURFACE_KEYWORDS.any { lower.contains(it) } && conf >= 0.62f) deadSurfaceHits++
+            // 6. v6.0 3-Tier Precision Scoring across ALL 10 targets + 5-Language OCR + Learned Label-Pair Matrix
+            val labelsWithConf = labels.sortedByDescending { it.confidence }.map { it.text to it.confidence }
+            val labelTexts = labelsWithConf.map { it.first }
+            val penaltyFn: ((String, SubjectType) -> Float)? = context?.let { ctx ->
+                { lblLower, subj -> AestheticMemory.getLabelCorrectionDelta(ctx, lblLower, subj) }
             }
+            val scores = VisionTaxonomyCatalog.scoreAllTargets(
+                labelsWithConf = labelsWithConf,
+                ocrText = ocrRaw,
+                isForegroundFace = isForegroundFace,
+                faceCount = faceCount,
+                motionScore = motionScore,
+                learnedPenaltyFn = penaltyFn
+            )
+            var deadSurfaceHits = 0
+            for ((txt, conf) in labelsWithConf) {
+                val lower = txt.lowercase(Locale.US)
+                if (VisionTaxonomyCatalog.DEAD_SURFACE_KEYWORDS.any { lower.contains(it) } && conf >= 0.62f) {
+                    deadSurfaceHits++
+                }
+            }
+
+            val foodScore = scores[SubjectType.FOOD_SHOP] ?: 0f
+            val shopScore = scores[SubjectType.SHOP_CAFE] ?: 0f
+            val transportScore = scores[SubjectType.TRANSPORT_RIDE] ?: 0f
+            val waterScore = scores[SubjectType.NATURE_WATER] ?: 0f
+            val animalScore = scores[SubjectType.ANIMAL_PET] ?: 0f
+            val natureScore = scores[SubjectType.NATURE_SCENERY] ?: 0f
+            val archScore = scores[SubjectType.ARCHITECTURE_LANDMARK] ?: 0f
+            val peopleScore = scores[SubjectType.PEOPLE_INTERACTION] ?: 0f
+            val ambientScore = scores[SubjectType.AMBIENT_BROLL] ?: 0f
 
             val bestMeaningful = maxOf(foodScore, shopScore, transportScore, waterScore, animalScore, natureScore, archScore, peopleScore)
             val isDeadUselessSurface = deadSurfaceHits > 0 && faceCount == 0 && signText.isBlank() && bestMeaningful < 0.54f
 
+            // Strict precision hierarchy: living animal MUST beat arch/nature/shop/food AND reach >= 0.78f!
+            val nonAnimalTop = maxOf(foodScore, shopScore, transportScore, waterScore, natureScore, archScore, peopleScore)
             val (subject, conf, hint) = when {
                 isDeadUselessSurface ->
                     Triple(SubjectType.NO_SUBJECT_DEFECT, 0.25f, "空地面/牆面")
-                foodScore >= 0.60f && !isForegroundFace ->
-                    Triple(SubjectType.FOOD_SHOP, foodScore, "美食")
-                isForegroundFace ->
+                isForegroundFace && peopleScore >= 0.62f ->
                     Triple(
                         SubjectType.PEOPLE_INTERACTION,
-                        0.95f,
+                        peopleScore.coerceIn(0.65f, 0.99f),
                         when {
                             isSmiling && hasActionPose -> "人臉×$faceCount·歡笑動作"
                             isSmiling -> "人臉×$faceCount·微笑"
@@ -426,27 +440,26 @@ object OnDeviceVisionAI {
                             else -> "人臉×$faceCount"
                         }
                     )
-                animalScore >= 0.60f ->
-                    Triple(SubjectType.ANIMAL_PET, animalScore, "動物萌寵")
-                foodScore >= 0.52f ->
-                    Triple(SubjectType.FOOD_SHOP, foodScore, "美食")
-                transportScore >= 0.58f && transportScore >= archScore ->
-                    Triple(SubjectType.TRANSPORT_RIDE, transportScore, "交通移動")
-                waterScore >= 0.58f && waterScore >= natureScore ->
-                    Triple(SubjectType.NATURE_WATER, waterScore, "海岸湖泊")
-                shopScore >= 0.62f && shopScore >= archScore ->
-                    Triple(SubjectType.SHOP_CAFE, shopScore, if (signText.isNotBlank()) "🪧$signText" else "探店")
-                archScore >= natureScore && archScore >= 0.52f ->
-                    Triple(SubjectType.ARCHITECTURE_LANDMARK, archScore, if (signText.isNotBlank()) "🪧$signText" else "地標建築")
-                natureScore >= 0.52f ->
-                    Triple(SubjectType.NATURE_SCENERY, natureScore, "山林自然")
+                foodScore >= 0.60f && foodScore >= shopScore ->
+                    Triple(SubjectType.FOOD_SHOP, foodScore.coerceAtMost(0.99f), "美食")
+                transportScore >= 0.66f && transportScore >= archScore && transportScore >= natureScore ->
+                    Triple(SubjectType.TRANSPORT_RIDE, transportScore.coerceAtMost(0.99f), "交通移動")
+                waterScore >= 0.64f && waterScore >= natureScore && waterScore >= archScore ->
+                    Triple(SubjectType.NATURE_WATER, waterScore.coerceAtMost(0.99f), "海岸湖泊")
+                shopScore >= 0.64f && shopScore >= archScore ->
+                    Triple(SubjectType.SHOP_CAFE, shopScore.coerceAtMost(0.99f), if (signText.isNotBlank()) "🪧$signText" else "探店")
+                archScore >= natureScore && archScore >= 0.56f ->
+                    Triple(SubjectType.ARCHITECTURE_LANDMARK, archScore.coerceAtMost(0.99f), if (signText.isNotBlank()) "🪧$signText" else "地標建築")
+                natureScore >= 0.56f ->
+                    Triple(SubjectType.NATURE_SCENERY, natureScore.coerceAtMost(0.99f), "山林自然")
+                animalScore >= 0.78f && animalScore > nonAnimalTop + 0.08f ->
+                    Triple(SubjectType.ANIMAL_PET, animalScore.coerceAtMost(0.99f), "活體萌寵")
                 faceCount > 0 ->
-                    // Small/distant background face -> tentatively AMBIENT_BROLL until cross-video Protagonist check!
                     Triple(SubjectType.AMBIENT_BROLL, 0.58f, "遠景路人")
-                ambientScore >= 0.50f ->
-                    Triple(SubjectType.AMBIENT_BROLL, ambientScore, "空景")
+                ambientScore >= 0.54f ->
+                    Triple(SubjectType.AMBIENT_BROLL, ambientScore.coerceAtMost(0.95f), "空景")
                 labels.isNotEmpty() || objects.isNotEmpty() ->
-                    Triple(SubjectType.ARCHITECTURE_LANDMARK, maxOf(labels.firstOrNull()?.confidence ?: 0.58f, 0.58f), "實景")
+                    Triple(SubjectType.ARCHITECTURE_LANDMARK, maxOf(labels.firstOrNull()?.confidence ?: 0.56f, 0.56f), "實景")
                 else ->
                     Triple(SubjectType.AMBIENT_BROLL, 0.45f, "")
             }
@@ -488,5 +501,55 @@ object OnDeviceVisionAI {
         } catch (_: Exception) {
             VisionAnalysisResult()
         }
+    }
+
+    /**
+     * v6.0 Multi-Frame Consensus Vision Analyzer (Pass 3 Verification):
+     * Evaluates 3..5 frames across a clip and votes on the true subject (prevents 1-frame fluke mislabels
+     * such as fleeting dolls/animals/blinks!).
+     */
+    suspend fun analyzeMultiFrameConsensus(
+        bitmaps: List<Bitmap>,
+        context: Context? = null,
+        motionScore: Float = 0.35f
+    ): VisionAnalysisResult {
+        val valid = bitmaps.filter { !it.isRecycled && it.width >= 32 && it.height >= 32 }
+        if (valid.isEmpty()) return VisionAnalysisResult()
+        if (valid.size == 1) return analyzeFrame(valid[0], context, motionScore)
+
+        val results = valid.map { analyzeFrame(it, context, motionScore) }
+        val voteCounts = results.groupingBy { it.subjectType }.eachCount()
+        val avgConfBySubject = results.groupBy { it.subjectType }
+            .mapValues { (_, list) -> list.map { it.subjectConfidence }.average().toFloat() }
+
+        // Require >= 2 frame consensus for ANIMAL_PET or NO_SUBJECT_DEFECT!
+        val winningSubject = voteCounts.entries
+            .filter { (subj, cnt) ->
+                if (subj == SubjectType.ANIMAL_PET || subj == SubjectType.NO_SUBJECT_DEFECT) {
+                    cnt >= 2 || (results.size <= 2 && (avgConfBySubject[subj] ?: 0f) >= 0.86f)
+                } else true
+            }
+            .maxByOrNull { (subj, cnt) ->
+                cnt * 1.0f + (avgConfBySubject[subj] ?: 0f) * 0.65f +
+                    (if (subj == SubjectType.PEOPLE_INTERACTION && results.any { it.isForegroundFace }) 0.8f else 0f)
+            }?.key ?: results[results.size / 2].subjectType
+
+        val anchor = results.filter { it.subjectType == winningSubject }.maxByOrNull { it.aestheticScore }
+            ?: results[results.size / 2]
+        val mergedLabels = results.flatMap { it.rawLabels }.groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }.map { it.key }.take(8)
+        val mergedOcr = results.map { it.detectedSignText }.firstOrNull { it.isNotBlank() } ?: ""
+
+        return anchor.copy(
+            subjectType = winningSubject,
+            subjectConfidence = (avgConfBySubject[winningSubject] ?: anchor.subjectConfidence).coerceIn(0.30f, 0.99f),
+            rawLabels = mergedLabels,
+            detectedSignText = mergedOcr,
+            isSmiling = results.any { it.isSmiling },
+            hasActionPose = results.any { it.hasActionPose },
+            isForegroundFace = results.any { it.isForegroundFace },
+            faceCount = results.maxOf { it.faceCount },
+            aestheticScore = results.map { it.aestheticScore }.average().toFloat().coerceIn(0.35f, 0.99f)
+        )
     }
 }

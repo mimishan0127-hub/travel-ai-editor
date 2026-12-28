@@ -92,25 +92,36 @@ object EditorBrain {
         desiredSpan: Float,
         minSpan: Float,
         stableIn: Float = 0f,
-        stableOut: Float = sourceDur
+        stableOut: Float = sourceDur,
+        coreStart: Float = 0f,
+        coreEnd: Float = 0f
     ): Pair<Float, Float> {
         val baseHead = if (sourceDur >= 5.0f) 0.55f else 0.10f
         val baseTail = if (sourceDur >= 5.0f) (sourceDur - 0.55f) else sourceDur
         val safeHead = if (stableOut - stableIn >= minSpan) max(baseHead, stableIn) else baseHead
         val safeTail = if (stableOut - stableIn >= minSpan) min(baseTail, stableOut.coerceAtLeast(safeHead + minSpan)) else baseTail
         val maxAvail = (safeTail - safeHead).coerceAtLeast(minSpan)
-        val span = desiredSpan.coerceIn(minSpan, min(6.8f, maxAvail))
+        val hasCore = coreEnd > coreStart + 0.2f && coreEnd <= sourceDur
+        val effectiveMin = if (hasCore) max(minSpan, (coreEnd - coreStart).coerceAtMost(maxAvail)) else minSpan
+        val span = desiredSpan.coerceIn(effectiveMin, min(6.8f, maxAvail))
 
         val origSpan = (origOut - origIn).coerceAtLeast(0.5f)
-        // Preserve where the peak naturally lives inside the clip:
-        // - Peak near back (~0.78): allocates ~72% before peak, ~28% after peak -> trims front buildup first!
-        // - Peak near front (~0.22): allocates ~28% before peak, ~72% after peak -> trims trailing tail first!
-        // - Peak in middle (~0.50): symmetrically trims/extends both sides around the middle climax!
         val relPeak = ((peakSec - origIn) / origSpan).coerceIn(0.22f, 0.78f)
         val clampedPeak = peakSec.coerceIn(safeHead + 0.25f, max(safeHead + 0.25f, safeTail - 0.25f))
 
         var inPt = clampedPeak - span * relPeak
         var outPt = inPt + span
+        // v6.0 Strict Golden Core Protection: NEVER trim inside [coreStart, coreEnd]!
+        if (hasCore) {
+            if (inPt > coreStart) {
+                inPt = max(safeHead, coreStart)
+                outPt = min(safeTail, inPt + span)
+            }
+            if (outPt < coreEnd) {
+                outPt = min(safeTail, coreEnd)
+                inPt = max(safeHead, outPt - span)
+            }
+        }
         if (inPt < safeHead) {
             inPt = safeHead
             outPt = min(safeTail, inPt + span)
@@ -119,7 +130,7 @@ object EditorBrain {
             outPt = safeTail
             inPt = max(safeHead, outPt - span)
         }
-        val finalOut = max(inPt + minSpan, outPt).coerceAtMost(sourceDur)
+        val finalOut = max(inPt + effectiveMin, outPt).coerceAtMost(sourceDur)
         return ((inPt * 10f).roundToInt() / 10f) to ((finalOut * 10f).roundToInt() / 10f)
     }
 
@@ -922,8 +933,12 @@ object EditorBrain {
                 cropPanEndX = autoPanEndX,
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
+                panX = sel.panX,
+                semanticSig = sel.semanticSig,
                 endsWithSettle = sel.endsWithSettle,
                 peakSec = sel.peakSec,
+                coreStartSec = sel.coreStartSec,
+                coreEndSec = sel.coreEndSec,
                 actLabel = actLabel,
                 reason = reason,
                 transitionIn = transIn,
@@ -1360,24 +1375,49 @@ object EditorBrain {
             critiques.add("順序跑偏($chronoViolations 處)")
         }
 
-        // A3: 景別視覺節奏 + 光影平滑連貫 (12 pts — respects physical material diversity limit!)
+        // A3: 景別視覺節奏 + 光影平滑 + 語意防跳針 + 運鏡順向 + 1%黃金核心完整性 (12 pts)
+        val videoClipsOnly = clips.filter { !it.bypassSelfReview }
         val rawScaleDiversity = rawUsable.map { it.shotScale }.distinct().size
         var tripleSameScale = 0
         var lightingJumps = 0
-        for (i in 2 until clips.size) {
-            if (clips[i].shotScale == clips[i - 1].shotScale && clips[i].shotScale == clips[i - 2].shotScale) {
-                tripleSameScale++
-            }
-            // Detect harsh Day -> Night -> Day sandwich jump inside the same body
-            if (clips[i - 2].lightingMood == LightingMood.DAYLIGHT &&
-                clips[i - 1].lightingMood == LightingMood.NIGHT &&
-                clips[i].lightingMood == LightingMood.DAYLIGHT
+        var semanticNearDups = 0
+        var motionWhiplashes = 0
+        var coreTruncated = 0
+        for (i in videoClipsOnly.indices) {
+            val cur = videoClipsOnly[i]
+            if (!cur.locked && cur.coreEndSec > cur.coreStartSec + 0.2f &&
+                (cur.inSec > cur.coreStartSec + 0.18f || cur.outSec < cur.coreEndSec - 0.18f)
             ) {
-                lightingJumps++
+                coreTruncated++
+            }
+            if (i >= 1) {
+                val prev = videoClipsOnly[i - 1]
+                if (prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() &&
+                    colorL1Distance(prev.semanticSig, cur.semanticSig) <= 0.13f
+                ) {
+                    semanticNearDups++
+                }
+                if ((prev.panX < -0.35f && cur.panX > 0.35f) || (prev.panX > 0.35f && cur.panX < -0.35f)) {
+                    motionWhiplashes++
+                }
+            }
+            if (i >= 2) {
+                if (videoClipsOnly[i].shotScale == videoClipsOnly[i - 1].shotScale &&
+                    videoClipsOnly[i].shotScale == videoClipsOnly[i - 2].shotScale
+                ) {
+                    tripleSameScale++
+                }
+                if (videoClipsOnly[i - 2].lightingMood == LightingMood.DAYLIGHT &&
+                    videoClipsOnly[i - 1].lightingMood == LightingMood.NIGHT &&
+                    videoClipsOnly[i].lightingMood == LightingMood.DAYLIGHT
+                ) {
+                    lightingJumps++
+                }
             }
         }
-        val a3 = if (rawScaleDiversity <= 1) (12 - lightingJumps * 2).coerceIn(6, 12)
-        else (12 - tripleSameScale * 3 - lightingJumps * 2).coerceIn(4, 12)
+        val extraVisualPenalty = semanticNearDups * 2 + motionWhiplashes + coreTruncated * 2
+        val a3 = if (rawScaleDiversity <= 1) (12 - lightingJumps * 2 - extraVisualPenalty).coerceIn(5, 12)
+        else (12 - tripleSameScale * 3 - lightingJumps * 2 - extraVisualPenalty).coerceIn(3, 12)
         if (tripleSameScale > 0 && rawScaleDiversity >= 2) {
             diagCodes.add("TRIPLE_SAME_SCALE")
             critiques.add("局部同景別($tripleSameScale 處)")
@@ -1385,6 +1425,18 @@ object EditorBrain {
         if (lightingJumps > 0) {
             diagCodes.add("LIGHTING_JUMP")
             critiques.add("日夜光影跳躍($lightingJumps 處)")
+        }
+        if (semanticNearDups > 0) {
+            diagCodes.add("SEMANTIC_NEAR_DUP")
+            critiques.add("相鄰視覺雷同($semanticNearDups 處)")
+        }
+        if (motionWhiplashes > 0) {
+            diagCodes.add("MOTION_WHIPLASH")
+            critiques.add("運鏡反向撞牆($motionWhiplashes 處)")
+        }
+        if (coreTruncated > 0) {
+            diagCodes.add("CORE_TRUNCATED")
+            critiques.add("傷及黃金中心核($coreTruncated 鏡)")
         }
 
         // R1: 流暢防卡頓 (10 pts)
@@ -1574,7 +1626,9 @@ object EditorBrain {
                 desiredSpan = desiredPlayDur * c.speed,
                 minSpan = min(minD, c.sourceDurationSec),
                 stableIn = c.stableInSec,
-                stableOut = c.stableOutSec
+                stableOut = c.stableOutSec,
+                coreStart = c.coreStartSec,
+                coreEnd = c.coreEndSec
             )
             val updated = c.copy(inSec = ni, outSec = no)
             curT += updated.playDurationSec
@@ -1701,8 +1755,12 @@ object EditorBrain {
                 cropPanEndX = panEnd,
                 sceneGroupId = sel.sceneGroupId,
                 motionScore = sel.motionScore,
+                panX = sel.panX,
+                semanticSig = sel.semanticSig,
                 endsWithSettle = sel.endsWithSettle,
                 peakSec = sel.peakSec,
+                coreStartSec = sel.coreStartSec,
+                coreEndSec = sel.coreEndSec,
                 actLabel = actLabel,
                 reason = reason,
                 transitionIn = defaultTrans(),
@@ -1896,6 +1954,70 @@ object EditorBrain {
             }
         }
 
+        // 2E. v6.0 Causal Healers for CORE_TRUNCATED, SEMANTIC_NEAR_DUP, and MOTION_WHIPLASH!
+        if ("CORE_TRUNCATED" in codes) {
+            var restored = 0
+            for (i in mut.indices) {
+                val c = mut[i]
+                if (!c.locked && !c.bypassSelfReview && c.coreEndSec > c.coreStartSec + 0.2f &&
+                    (c.inSec > c.coreStartSec + 0.18f || c.outSec < c.coreEndSec - 0.18f)
+                ) {
+                    val (ni, no) = computePeakCenteredWindow(
+                        c.sourceDurationSec, c.inSec, c.outSec, c.peakSec,
+                        max(c.rawDurationSec, (c.coreEndSec - c.coreStartSec) + 0.35f),
+                        1.05f, c.stableInSec, c.stableOutSec, c.coreStartSec, c.coreEndSec
+                    )
+                    mut[i] = c.copy(inSec = ni, outSec = no)
+                    restored++
+                }
+            }
+            if (restored > 0) actions.add("還原1%黃金保護核($restored 鏡)")
+        }
+        if ("SEMANTIC_NEAR_DUP" in codes && mut.size >= 3) {
+            var dupFixed = 0
+            for (i in 1 until mut.size) {
+                val prev = mut[i - 1]
+                val cur = mut[i]
+                if (!cur.locked && !cur.bypassSelfReview && !prev.bypassSelfReview &&
+                    prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() &&
+                    colorL1Distance(prev.semanticSig, cur.semanticSig) <= 0.13f
+                ) {
+                    val alt = rawUsable.filter { s ->
+                        s.videoId !in usedVids && !s.fastPanBlur &&
+                            (s.semanticSig.isEmpty() || colorL1Distance(prev.semanticSig, s.semanticSig) > 0.18f) &&
+                            fitsChronoAt(s, i)
+                    }.maxByOrNull { it.highlightScore }
+                    if (alt != null) {
+                        usedVids.add(alt.videoId)
+                        mut[i] = toTimelineClip(alt, cur.playDurationSec, cur.actLabel, "🧠 因果精修：消除相鄰雷同鏡")
+                        dupFixed++
+                    }
+                }
+            }
+            if (dupFixed > 0) actions.add("消除相鄰視覺雷同($dupFixed 處)")
+        }
+        if ("MOTION_WHIPLASH" in codes && mut.size >= 3) {
+            var panFixed = 0
+            for (i in 1 until mut.size) {
+                val prev = mut[i - 1]
+                val cur = mut[i]
+                if (!cur.locked && !cur.bypassSelfReview &&
+                    ((prev.panX < -0.35f && cur.panX > 0.35f) || (prev.panX > 0.35f && cur.panX < -0.35f))
+                ) {
+                    val alt = rawUsable.filter { s ->
+                        s.videoId !in usedVids && !s.fastPanBlur &&
+                            abs(s.panX) <= 0.25f && fitsChronoAt(s, i)
+                    }.maxByOrNull { it.highlightScore + (if (it.endsWithSettle) 0.12f else 0f) }
+                    if (alt != null) {
+                        usedVids.add(alt.videoId)
+                        mut[i] = toTimelineClip(alt, cur.playDurationSec, cur.actLabel, "🧠 因果精修：平滑運鏡方向")
+                        panFixed++
+                    }
+                }
+            }
+            if (panFixed > 0) actions.add("消除運鏡反向撞牆($panFixed 處)")
+        }
+
         // 3. Duration Shortfall -> Smart Multi-Slice Unlock!
         // First uses unused video files; if ALL videos are used once (e.g. 2m-5m film with 32 videos!),
         // automatically unlocks distinct 2nd/3rd highlight slices (>=4.5s apart, never back-to-back!) at true chronological position!
@@ -2005,9 +2127,16 @@ object EditorBrain {
         var bestScore = 0
         var bestBreakdown = ""
         var finalRound = 1
-        val maxRounds = 20
+        val maxRounds = 24
         val targetPassScore = 95
         val allFixedCodes = mutableSetOf<String>()
+        val exhaustedCodes = mutableSetOf<String>() // Taboo set: issues verified to have hit physical footage limits!
+        val auditLog = mutableListOf<String>()
+        val pastDefectLedger = context?.let { AestheticMemory.getPersistentDefectLedger(it) }.orEmpty()
+        if (pastDefectLedger.isNotEmpty()) {
+            val topPast = pastDefectLedger.entries.sortedByDescending { it.value }.take(3).joinToString("、") { "${it.key}(${it.value}次)" }
+            auditLog.add("📚 讀取歷史缺陷帳本，已主動預防：$topPast")
+        }
         var lastFixSummary = ""
         var stagnantRounds = 0
 
@@ -2016,7 +2145,7 @@ object EditorBrain {
 
             // ===== STAGE 2-5: 聯合卡點＋多段解鎖防相鄰重複＋硬切基底鎖定 =====
             if (round <= 3 || round % 3 == 0) {
-                onStage(ReviewStageUpdate(2, round, "2. 聯合精修（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "聯合對齊鼓點、總長、題材主體與自然順敘..."))
+                onStage(ReviewStageUpdate(2, round, "2. 因果閉環精修（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "聯合對齊鼓點、保護核、題材主體與自然順敘..."))
                 kotlinx.coroutines.delay(30)
             }
             val (jointDoc, _) = jointBeatDurationPolish(
@@ -2031,7 +2160,7 @@ object EditorBrain {
             )
             working = if (round >= 5) rollingEditCutPointPolish(jointDoc, snapTargets, shiftedAnchors).first else jointDoc
 
-            // Smart Non-Adjacent Distinct-Slice Dedup (allows distinct 2nd/3rd slices from long videos for 2m-5m films, blocks duplicate selectId & back-to-back videoId!)
+            // Smart Non-Adjacent Distinct-Slice Dedup (ALWAYS preserves locked & bypassSelfReview custom cards!)
             val tensionCurve = chainedCues.tensionCurve
             val favTrans = context?.let { AestheticMemory.getPreferredTransitions(it) }.orEmpty()
             val peakTrans = (favTrans + listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve")).distinct()
@@ -2040,7 +2169,7 @@ object EditorBrain {
             val seenSelIds = mutableSetOf<String>()
             var lastVidId = ""
             val cleanClips = working.clips.filter { c ->
-                if (c.locked) {
+                if (c.locked || c.bypassSelfReview) {
                     seenSelIds.add(c.selectId)
                     lastVidId = c.videoId
                     true
@@ -2056,7 +2185,7 @@ object EditorBrain {
                 cursor2 += c.playDurationSec
                 val beatDur = (60f / (music?.bpm ?: 115f).coerceIn(70f, 170f)).coerceIn(0.50f, 1.0f)
                 val safeTransDur = min(beatDur, c.playDurationSec * 0.42f).coerceIn(0.50f, 1.20f)
-                if (c.locked || i == 0) c
+                if (c.locked || c.bypassSelfReview || i == 0) c
                 else when (current.transitionStrategy) {
                     TransitionStrategy.HARD_CUT_FOCUS -> c.copy(transitionIn = "hard_cut")
                     TransitionStrategy.CINEMATIC_DISSOLVE ->
@@ -2071,7 +2200,7 @@ object EditorBrain {
             }
             working = working.copy(clips = cleanClips)
 
-            // ===== STAGE 6: 雙核 95 分大師審片 (美感題材主體 40% + 節奏技術 60%) =====
+            // ===== STAGE 6: 雙核細粒度自評 (美感題材主體 40% + 節奏技術 60%) =====
             val eval = evaluateMasterScore(working, targetSec, snapTargets, rawUsable, selectScoreMap, current, learned, chainedCues.tensionCurve)
             if (eval.total > bestScore) {
                 bestScore = eval.total
@@ -2082,14 +2211,22 @@ object EditorBrain {
                 stagnantRounds++
             }
 
-            // Smart Early Convergence: stop immediately on >= 95 OR after 4 stagnant rounds past round 6!
-            val converged = stagnantRounds >= 4 && round >= 6 && "DURATION_SHORT" !in eval.diagCodes
-            val passed = eval.total >= targetPassScore || converged || round == maxRounds
+            val recoverableCodes = eval.diagCodes.filter { it !in exhaustedCodes }.toSet()
+            val allExhausted = eval.diagCodes.isNotEmpty() && recoverableCodes.isEmpty()
+            val converged = (stagnantRounds >= 5 && round >= 8 && "DURATION_SHORT" !in recoverableCodes) || allExhausted
+            val passed = (eval.total >= targetPassScore && recoverableCodes.isEmpty()) || eval.total >= 98 || converged || round == maxRounds
+
             if (passed) {
                 val passTag = when {
-                    bestScore >= targetPassScore -> "🏆 達成 95+ 雙核大師標準"
+                    bestScore >= targetPassScore -> "🏆 達成 95+ 因果閉環大師標準"
+                    allExhausted -> "🎯 剩餘項已達素材物理極限，交付最優解（$bestScore 分）"
                     converged -> "✨ 已收斂至目前素材最優解（$bestScore 分）"
                     else -> "已交付 $round 輪最優成片（最高 $bestScore 分）"
+                }
+                if (eval.critiques.isNotEmpty() && bestScore < 98) {
+                    auditLog.add("🏁 第 $round 輪終評 $bestScore 分（素材物理限制：${eval.critiques.take(2).joinToString("、")}）")
+                } else {
+                    auditLog.add("🏆 第 $round 輪終評 $bestScore 分：$passTag")
                 }
                 onStage(
                     ReviewStageUpdate(
@@ -2103,9 +2240,10 @@ object EditorBrain {
                 )
                 break
             } else {
+                val preSnapshot = working
                 val (healedDoc, fixActions) = applyTargetedSelfHealing(
                     doc = working,
-                    codes = eval.diagCodes,
+                    codes = recoverableCodes.ifEmpty { eval.diagCodes },
                     rawUsable = rawUsable,
                     selectScoreMap = selectScoreMap,
                     targetSec = targetSec,
@@ -2116,34 +2254,51 @@ object EditorBrain {
                     learned = learned,
                     tensionCurve = chainedCues.tensionCurve
                 )
-                working = healedDoc
-                allFixedCodes.addAll(eval.diagCodes)
-                lastFixSummary = fixActions.joinToString("、").ifBlank { "微調進退點與節拍" }
+                // Monotonic Re-Evaluation Guard: immediately verify whether healing actually improved or broke another dimension!
+                val postEval = evaluateMasterScore(healedDoc, targetSec, snapTargets, rawUsable, selectScoreMap, current, learned, chainedCues.tensionCurve)
+                if (postEval.total < eval.total - 1 && postEval.diagCodes.size >= eval.diagCodes.size) {
+                    // Rollback harmful edit and mark those codes as physically exhausted so we never loop aimlessly!
+                    working = preSnapshot
+                    exhaustedCodes.addAll(recoverableCodes)
+                    auditLog.add("↩️ 第 $round 輪(${eval.total}分)：嘗試修復後無正面收益，已回滾並確認達素材限制")
+                } else {
+                    working = healedDoc
+                    if (fixActions.isEmpty()) {
+                        exhaustedCodes.addAll(recoverableCodes)
+                    }
+                    allFixedCodes.addAll(recoverableCodes)
+                    lastFixSummary = fixActions.joinToString("、").ifBlank { "微調進退點與節拍" }
+                    if (round <= 6 || postEval.total > eval.total) {
+                        auditLog.add("🔧 第 $round 輪(${eval.total}→${postEval.total}分)：${eval.critiques.take(2).joinToString("、")} → $lastFixSummary")
+                    }
+                }
                 val reasonStr = eval.critiques.take(3).joinToString("、").ifBlank { "細部微調衝刺 95 分" }
                 onStage(
                     ReviewStageUpdate(
                         stage = 6,
                         round = round,
-                        title = "6.2 目前 ${eval.total} 分（最高 $bestScore）→ 衝刺 95 分",
+                        title = "6.2 目前 ${eval.total} 分（最高 $bestScore）→ 因果閉環精修",
                         detail = "診斷：$reasonStr｜🔧 $lastFixSummary → 第 ${round + 1}/$maxRounds 輪",
                         score = eval.total,
                         loopedBack = true
                     )
                 )
-                kotlinx.coroutines.delay(40)
+                kotlinx.coroutines.delay(35)
             }
         }
 
         if (context != null) {
             AestheticMemory.recordSelfReviewLearning(context, allFixedCodes, bestScore)
+            AestheticMemory.recordDefectLedger(context, allFixedCodes)
         }
 
         val learnSuffix = if (allFixedCodes.isNotEmpty()) " · 精修${allFixedCodes.size}項" else ""
-        val finalReport = "🧠 雙核自我進化 $bestScore/100分（第${finalRound}輪$learnSuffix）｜$bestBreakdown"
+        val finalReport = "🧠 因果閉環自評 $bestScore/100分（第${finalRound}輪$learnSuffix）｜$bestBreakdown"
         return bestDoc.copy(
             reviewScore = bestScore,
             reviewRounds = finalRound,
-            ratioReport = finalReport
+            ratioReport = finalReport,
+            reviewAuditLog = auditLog.takeLast(12)
         )
     }
 }

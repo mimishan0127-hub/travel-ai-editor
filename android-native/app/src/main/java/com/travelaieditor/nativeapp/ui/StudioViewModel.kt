@@ -767,13 +767,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 1-Tap Manual AI Subject & Person-Role Override (guarantees 100% Stage-1 data accuracy!).
+     * v6.0 1-Tap Manual AI Subject & Person-Role Override with DUAL-LAYER PERMANENT MEMORY:
+     * 1. Saves exact media fingerprint override so deleting & re-importing recalls it 100%!
+     * 2. Updates Label-Pair Correction Matrix so brand-new future trips avoid the same mislabel!
      */
     fun overrideSelectSubject(
         selectId: String,
         newSubject: com.travelaieditor.nativeapp.model.SubjectType,
         newRole: com.travelaieditor.nativeapp.model.PersonRole
     ) {
+        val targetClip = _state.value.selects.firstOrNull { it.id == selectId }
+        val newSubTag = "${newSubject.icon} ${newSubject.label}"
         _state.update { st ->
             st.copy(
                 selects = st.selects.map { s ->
@@ -788,8 +792,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             personRole = newRole,
                             hasPeople = hasP,
                             excluded = isDefect,
-                            subjectClarity = if (isDefect) 0.18f else maxOf(s.subjectClarity, 0.80f),
-                            summary = "$rolePrefix${newSubject.icon}${newSubject.label} · ${(s.highlightScore * 100).toInt()}分（已手動校正）"
+                            isMemoryLocked = true,
+                            subClusterTag = newSubTag,
+                            subjectClarity = if (isDefect) 0.18f else maxOf(s.subjectClarity, 0.85f),
+                            summary = "📌記憶·$rolePrefix${newSubject.icon}${newSubject.label} · ${(s.highlightScore * 100).toInt()}分"
                         )
                     }
                 }
@@ -797,10 +803,148 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         val ctx = getApplication<Application>()
         val isDefect = newSubject == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
+        if (targetClip != null) {
+            AestheticMemory.saveMediaLabelOverride(
+                context = ctx,
+                displayName = targetClip.displayName,
+                sourceDurationSec = targetClip.sourceDurationSec,
+                capturedAtMs = targetClip.capturedAtMs,
+                newSubject = newSubject,
+                newRole = newRole,
+                excluded = isDefect,
+                subClusterTag = newSubTag
+            )
+            AestheticMemory.recordLabelCorrection(
+                context = ctx,
+                rawLabels = targetClip.rawLabels,
+                oldSubject = targetClip.subjectType,
+                newSubject = newSubject
+            )
+        }
         AestheticMemory.recordSubjectPreference(ctx, newSubject, if (isDefect) -0.06f else +0.06f, _state.value.timeline.theme)
         _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
         autoSaveDraft()
-        notify("🏷️ 已更新主體分類：${newSubject.icon}${newSubject.label}（大腦已學習）")
+        notify("📌 已永久記憶標註：${newSubject.icon}${newSubject.label}（刪除重匯入也不會忘！）")
+    }
+
+    /**
+     * v6.0 Insert Solid Color / Gradient Intro/Interlude/Outro Card (with optional title & subtitle).
+     * Automatically marked locked + bypassSelfReview so AI Director & Self-Review never delete or penalize it!
+     */
+    fun insertSolidOrGradientCard(
+        preset: com.travelaieditor.nativeapp.model.SolidCardPreset,
+        durationSec: Float = 2.5f,
+        title: String = "",
+        subtitle: String = "",
+        position: String = "intro" // "intro" | "playhead" | "outro"
+    ) {
+        val safeDur = durationSec.coerceIn(1.0f, 10.0f)
+        val newCard = TimelineClip(
+            selectId = "card_${java.util.UUID.randomUUID()}",
+            videoId = "card_${java.util.UUID.randomUUID()}",
+            uri = Uri.EMPTY,
+            displayName = preset.label,
+            sourceDurationSec = safeDur,
+            inSec = 0f,
+            outSec = safeDur,
+            stableInSec = 0f,
+            stableOutSec = safeDur,
+            coreStartSec = 0f,
+            coreEndSec = safeDur,
+            clipKind = preset.kind,
+            bgColorStartHex = preset.startColorHex,
+            bgColorEndHex = preset.endColorHex,
+            cardTitle = title.trim(),
+            cardSubtitle = subtitle.trim(),
+            bypassSelfReview = true,
+            keepOriginalAudio = false,
+            originalAudioGain = 0f,
+            transitionIn = if (position == "intro") "fade_black" else "cross_dissolve",
+            transitionDurSec = 0.55f,
+            locked = true,
+            actLabel = if (position == "intro") "🎬 黑幕開場" else if (position == "outro") "🎬 片尾謝幕" else "✨ 章節字卡",
+            reason = "使用者自訂${preset.label}（已鎖定保護）"
+        )
+        insertClipAtPosition(newCard, position)
+        notify("🎨 已插入「${preset.label}」（${"%.1f".format(safeDur)}秒，已鎖定防AI更動）")
+    }
+
+    /**
+     * v6.0 Insert Custom Video or Image DIRECTLY without AI highlight slicing or shake rejection!
+     */
+    fun insertCustomMediaNoAnalysis(
+        uri: Uri,
+        position: String = "intro",
+        imageDurationSec: Float = 3.0f
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val isImg = ctx.contentResolver.getType(uri)?.startsWith("image/") == true
+            var durSec = imageDurationSec.coerceIn(1.0f, 15.0f)
+            var thumb: android.graphics.Bitmap? = null
+            var name = "自訂素材"
+            try {
+                ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) name = c.getString(0) ?: name
+                }
+                if (isImg) {
+                    ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                        val raw = android.graphics.BitmapFactory.decodeStream(ins)
+                        if (raw != null) thumb = android.graphics.Bitmap.createScaledBitmap(raw, 240, (240f * raw.height / raw.width.coerceAtLeast(1)).toInt().coerceAtLeast(120), true)
+                    }
+                } else {
+                    val mmr = android.media.MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(ctx, uri)
+                        val ms = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3000L
+                        durSec = (ms / 1000f).coerceAtLeast(1.0f)
+                        thumb = mmr.getFrameAtTime(0L)?.let { raw ->
+                            android.graphics.Bitmap.createScaledBitmap(raw, 240, (240f * raw.height / raw.width.coerceAtLeast(1)).toInt().coerceAtLeast(120), true)
+                        }
+                    } finally {
+                        try { mmr.release() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val customClip = TimelineClip(
+                selectId = "custom_${java.util.UUID.randomUUID()}",
+                videoId = "custom_${java.util.UUID.randomUUID()}",
+                uri = uri,
+                displayName = "📌 $name",
+                sourceDurationSec = durSec,
+                inSec = 0f,
+                outSec = durSec,
+                stableInSec = 0f,
+                stableOutSec = durSec,
+                coreStartSec = 0f,
+                coreEndSec = durSec,
+                clipKind = com.travelaieditor.nativeapp.model.ClipKind.CUSTOM_MEDIA,
+                bypassSelfReview = true,
+                keepOriginalAudio = !isImg,
+                originalAudioGain = if (isImg) 0f else 0.85f,
+                transitionIn = if (position == "intro") "fade_black" else "cross_dissolve",
+                locked = true,
+                thumbnail = thumb,
+                actLabel = "📌 自訂整片",
+                reason = "自訂免分析素材（完整保留，不經AI切片）"
+            )
+            insertClipAtPosition(customClip, position)
+            notify("📌 已整片插入自訂素材「$name」（${"%.1f".format(durSec)}秒，免AI切片）")
+        }
+    }
+
+    private fun insertClipAtPosition(clip: TimelineClip, position: String) {
+        updateTimeline { doc ->
+            val mut = doc.clips.toMutableList()
+            val idx = when (position) {
+                "intro" -> 0
+                "outro" -> mut.size
+                else -> (_state.value.selectedClipIdx + 1).coerceIn(0, mut.size)
+            }
+            mut.add(idx, clip)
+            doc.copy(clips = mut)
+        }
     }
 
     fun applyColorToSameScene(clipIdx: Int) {

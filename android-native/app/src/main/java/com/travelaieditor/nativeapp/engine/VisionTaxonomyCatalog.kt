@@ -1,0 +1,389 @@
+package com.travelaieditor.nativeapp.engine
+
+import com.travelaieditor.nativeapp.model.SubjectType
+import java.util.Locale
+
+/**
+ * Travel AI Studio v6.0 — Global 5-Language Vision & OCR Taxonomy Catalog
+ *
+ * Designed specifically around Google ML Kit's 400-class on-device English label vocabulary
+ * PLUS 5-language travel OCR keywords (Traditional Chinese, Japanese, Korean, English, Vietnamese).
+ *
+ * Each target uses a 3-tier precision rule:
+ * 1. corePositive  (weight 1.00): high-confidence direct visual indicators
+ * 2. supportContext (weight 0.58): secondary context clues (cannot override strong core subjects alone)
+ * 3. negativeVeto  (penalty/veto): explicit cross-class false-positive blockers
+ */
+object VisionTaxonomyCatalog {
+
+    data class TargetRule(
+        val subject: SubjectType,
+        val corePositive: Set<String>,
+        val supportContext: Set<String>,
+        val negativeVeto: Set<String>,
+        val ocrKeywords: Set<String>,
+        val minThreshold: Float
+    )
+
+    // Generic stop-labels that appear in almost every travel clip (excluded from TF-IDF Dynamic 12 Sub-Clusters)
+    val GENERIC_STOP_LABELS = setOf(
+        "fun", "event", "leisure", "recreation", "vacation", "tourism", "travel",
+        "daytime", "outdoor", "outdoors", "light", "color", "pattern", "design",
+        "space", "area", "line", "material", "wood", "metal", "plastic", "glass",
+        "hand", "finger", "arm", "leg", "clothing", "outerwear", "sleeve", "footwear",
+        "snapshot", "photography", "image", "world", "nature", "landscape"
+    )
+
+    val RULES: List<TargetRule> = listOf(
+        TargetRule(
+            subject = SubjectType.PEOPLE_INTERACTION,
+            corePositive = setOf(
+                "smile", "selfie", "portrait", "couple", "family", "friends", "crowd",
+                "audience", "cheer", "laugh", "hug", "wedding", "party", "concert", "festival"
+            ),
+            supportContext = setOf(
+                "person", "people", "human", "face", "hair", "beard", "hat", "beanie",
+                "scarf", "jacket", "sunglasses", "glasses", "dress", "jeans", "backpack"
+            ),
+            negativeVeto = setOf(
+                "poster", "billboard", "painting", "drawing", "illustration", "cartoon",
+                "statue", "sculpture", "mannequin", "figurine", "doll", "toy", "television", "monitor", "screen"
+            ),
+            ocrKeywords = setOf(),
+            minThreshold = 0.62f
+        ),
+        TargetRule(
+            subject = SubjectType.FOOD_SHOP,
+            corePositive = setOf(
+                "food", "dish", "cuisine", "meal", "noodle", "soup", "ramen", "sushi",
+                "cake", "dessert", "pastry", "coffee", "espresso", "latte", "tea",
+                "ice cream", "gelato", "pizza", "burger", "steak", "meat", "seafood",
+                "bread", "bakery", "snack", "fruit", "salad", "rice", "stew", "hot pot",
+                "barbecue", "grill", "sandwich", "pasta", "dumpling", "bento", "breakfast",
+                "brunch", "lunch", "dinner", "chocolate", "cookie", "donut", "waffle", "pancake"
+            ),
+            supportContext = setOf(
+                "drink", "beverage", "tableware", "bowl", "plate", "cup", "mug",
+                "cutlery", "chopsticks", "spoon", "fork", "baking", "cooking", "kitchenware", "tray"
+            ),
+            negativeVeto = setOf(
+                "menu", "billboard", "poster", "shelf", "supermarket", "aisle", "packaging", "vending"
+            ),
+            ocrKeywords = setOf(
+                // ZH / JA
+                "拉麵", "ラーメン", "壽司", "寿司", "燒肉", "焼肉", "定食", "丼", "鍋", "甜點", "蛋糕",
+                "抹茶", "冰淇淋", "美食", "料理", "食堂", "居酒屋", "麵", "飯", "茶", "點心", "小吃", "夜市",
+                // KO
+                "맛집", "식당", "고기", "라멘", "김치", "치킨", "디저트", "빵", "국수", "분식", "포차",
+                // EN / VI / TH-EN
+                "ramen", "sushi", "bbq", "grill", "noodle", "pho", "phở", "banh mi", "bánh mì",
+                "bun cha", "pad thai", "dim sum", "steak", "burger", "pizza", "bakery", "dessert", "gelato", "bistro"
+            ),
+            minThreshold = 0.56f
+        ),
+        TargetRule(
+            subject = SubjectType.SHOP_CAFE,
+            corePositive = setOf(
+                "cafe", "coffeehouse", "restaurant", "bakery", "bar", "pub", "bistro",
+                "boutique", "bookstore", "market", "bazaar", "mall", "shop", "store", "shopping"
+            ),
+            supportContext = setOf(
+                "counter", "interior", "shelf", "product", "lantern", "menu", "signage",
+                "chandelier", "furniture", "table", "chair", "window display", "souvenir", "gift"
+            ),
+            negativeVeto = setOf(
+                "station", "subway", "railway", "train", "airport", "highway", "mountain", "beach"
+            ),
+            ocrKeywords = setOf(
+                // ZH / JA
+                "咖啡", "珈琲", "喫茶", "茶屋", "商店", "百貨", "市場", "選物", "書店", "伴手禮", "免稅", "商店街",
+                // KO
+                "카페", "커피", "시장", "백화점", "상점", "면세", "베이커리",
+                // EN / VI
+                "cafe", "café", "coffee", "cà phê", "roastery", "market", "night market", "mall", "shop", "store", "plaza", "mart"
+            ),
+            minThreshold = 0.62f
+        ),
+        TargetRule(
+            subject = SubjectType.ARCHITECTURE_LANDMARK,
+            corePositive = setOf(
+                "temple", "shrine", "pagoda", "castle", "palace", "tower", "skyscraper",
+                "cathedral", "church", "mosque", "monument", "landmark", "museum",
+                "architecture", "building", "bridge", "arch", "gate", "torii", "ferris wheel",
+                "amusement", "theme park", "historic", "ruins", "fortress", "plaza", "alley", "street"
+            ),
+            supportContext = setOf(
+                "city", "urban", "town", "downtown", "house", "roof", "facade", "column",
+                "staircase", "balcony", "courtyard", "statue", "sculpture", "lantern", "sign"
+            ),
+            negativeVeto = setOf(
+                // Explicitly blocks TV/computer screens & plain indoor walls from masquerading as landmarks!
+                "television", "monitor", "screen", "computer", "laptop", "phone", "tablet",
+                "ceiling", "asphalt", "pavement", "bathroom", "toilet"
+            ),
+            ocrKeywords = setOf(
+                // ZH / JA
+                "神社", "寺", "大社", "神宮", "城", "天守", "塔", "展望台", "美術館", "博物館", "公園", "老街", "大橋", "廣場", "溫泉",
+                // KO
+                "궁", "타워", "박물관", "미술관", "전망대", "마을", "한옥", "광장", "사찰", "성",
+                // EN / VI / TH-EN
+                "temple", "wat", "shrine", "castle", "palace", "tower", "museum", "gallery",
+                "bridge", "pier", "square", "monument", "memorial", "cathedral", "church", "chùa", "old quarter"
+            ),
+            minThreshold = 0.56f
+        ),
+        TargetRule(
+            subject = SubjectType.TRANSPORT_RIDE,
+            corePositive = setOf(
+                "train", "railway", "locomotive", "subway", "tram", "cable car", "gondola",
+                "airplane", "aircraft", "jet", "helicopter", "ferry", "ship", "yacht",
+                "sailboat", "boat", "cruise", "bus", "coach", "motorcycle", "scooter", "bicycle"
+            ),
+            supportContext = setOf(
+                "station", "airport", "runway", "harbor", "port", "highway", "freeway",
+                "car", "vehicle", "taxi", "wheel", "steering", "cockpit", "cabin", "track"
+            ),
+            negativeVeto = setOf(
+                "food", "dish", "meal", "cafe", "museum", "temple", "bedroom", "living room"
+            ),
+            ocrKeywords = setOf(
+                // ZH / JA
+                "駅", "站", "新幹線", "電車", "地鐵", "捷運", "纜車", "空港", "機場", "航廈", "碼頭", "渡輪", "巴士",
+                // KO
+                "역", "공항", "지하철", "버스", "케이블카", "터미널",
+                // EN / VI
+                "station", "metro", "subway", "bts", "mrt", "airport", "terminal", "express", "ferry", "pier", "cable car"
+            ),
+            minThreshold = 0.66f
+        ),
+        TargetRule(
+            subject = SubjectType.NATURE_SCENERY,
+            corePositive = setOf(
+                "mountain", "peak", "summit", "volcano", "glacier", "canyon", "valley",
+                "cliff", "forest", "woodland", "jungle", "rainforest", "sakura", "cherry blossom",
+                "blossom", "flower", "garden", "meadow", "grassland", "hill", "highland",
+                "snow", "alps", "wilderness", "desert", "dune", "autumn", "foliage"
+            ),
+            supportContext = setOf(
+                "tree", "plant", "leaf", "branch", "park", "rock", "stone", "trail",
+                "scenery", "botanical", "bamboo", "pine", "moss", "fern"
+            ),
+            negativeVeto = setOf(
+                "food", "dish", "plate", "bowl", "interior", "room", "furniture", "television", "screen"
+            ),
+            ocrKeywords = setOf(
+                "山", "岳", "森", "林", "花", "櫻", "桜", "楓", "紅葉", "峽谷", "國家公園",
+                "산", "공원", "숲", "park", "mountain", "canyon", "forest", "garden", "valley", "trail"
+            ),
+            minThreshold = 0.56f
+        ),
+        TargetRule(
+            subject = SubjectType.NATURE_WATER,
+            corePositive = setOf(
+                "ocean", "sea", "beach", "coast", "coastline", "shore", "wave", "surf",
+                "waterfall", "cascade", "lake", "lagoon", "river", "stream", "creek",
+                "bay", "fjord", "island", "reef", "coral", "aquarium", "underwater", "pool"
+            ),
+            supportContext = setOf(
+                "water", "pond", "canal", "harbor", "marina", "sand", "tide", "reflection"
+            ),
+            negativeVeto = setOf(
+                // Blocks indoor drinking glasses / restaurant cups / sinks from triggering coastal water!
+                "cup", "mug", "glass", "bottle", "tableware", "dish", "bowl", "bathroom", "sink", "kitchen"
+            ),
+            ocrKeywords = setOf(
+                "海", "灘", "灣", "湖", "瀑布", "溪", "島", "港", "水族館",
+                "바다", "해변", "해수욕장", "폭포", "호수", "beach", "bay", "island", "falls", "lake", "ocean", "aquarium", "biển"
+            ),
+            minThreshold = 0.64f
+        ),
+        TargetRule(
+            subject = SubjectType.ANIMAL_PET,
+            corePositive = setOf(
+                // Specific living species ONLY (generic "animal" / "wildlife" moved to supportContext to kill plush/statue false positives!)
+                "dog", "puppy", "cat", "kitten", "deer", "fawn", "bird", "seagull", "pigeon",
+                "swan", "duck", "goose", "owl", "eagle", "horse", "pony", "monkey", "macaque",
+                "panda", "bear", "elephant", "giraffe", "zebra", "lion", "tiger", "penguin",
+                "dolphin", "whale", "turtle", "fish", "koi", "butterfly", "rabbit", "alpaca", "sheep", "cow", "capybara"
+            ),
+            supportContext = setOf(
+                "animal", "pet", "wildlife", "zoo", "mammal", "fur", "feather", "paw", "snout"
+            ),
+            negativeVeto = setOf(
+                // Strictly vetoes Daruma dolls, Maneki-neko, stone temple lions, plushies, souvenir shelves!
+                "toy", "plush", "stuffed", "figurine", "doll", "statue", "sculpture", "carving",
+                "monument", "temple", "shrine", "shelf", "shop", "store", "cartoon", "illustration",
+                "poster", "painting", "clothing", "bag", "keychain", "mascot", "ceramic", "pottery"
+            ),
+            ocrKeywords = setOf(
+                "動物園", "牧場", "貓咖啡", "柴犬", "鹿公園", "動物", "zoo", "safari", "aquarium", "동물원"
+            ),
+            minThreshold = 0.78f
+        ),
+        TargetRule(
+            subject = SubjectType.AMBIENT_BROLL,
+            corePositive = setOf(
+                "sunset", "sunrise", "dusk", "dawn", "twilight", "afterglow", "aurora",
+                "star", "night sky", "milky way", "rainbow", "fog", "mist", "cloudscape"
+            ),
+            supportContext = setOf(
+                "sky", "cloud", "sunlight", "sun", "moon", "night", "horizon", "shadow", "silhouette", "road"
+            ),
+            negativeVeto = setOf(
+                "asphalt", "pavement", "floor", "ceiling", "concrete", "dirt", "trash"
+            ),
+            ocrKeywords = setOf(),
+            minThreshold = 0.54f
+        )
+    )
+
+    val DEAD_SURFACE_KEYWORDS = setOf(
+        "asphalt", "pavement", "floor", "flooring", "concrete", "ceiling", "tile",
+        "gravel", "soil", "dirt", "carpet", "wall", "plaster", "drywall"
+    )
+
+    // Friendly Traditional Chinese sub-cluster label mapping for TF-IDF Dynamic 12 Sub-Clusters
+    private val DYNAMIC_CLUSTER_MAP: List<Pair<Set<String>, Pair<String, SubjectType>>> = listOf(
+        setOf("temple", "shrine", "pagoda", "torii", "神社", "寺", "神宮", "wat", "chùa") to ("⛩️ 神社古寺" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("castle", "palace", "fortress", "城", "궁", "palace") to ("🏯 城堡宮殿" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("tower", "skyscraper", "bridge", "ferris wheel", "塔", "展望台", "타워", "bridge") to ("🗼 地標高塔" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("street", "alley", "downtown", "urban", "city", "lantern", "老街", "廣場") to ("🏮 城市街景" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("ramen", "noodle", "soup", "pho", "phở", "拉麵", "麵", "라멘") to ("🍜 麵食湯品" to SubjectType.FOOD_SHOP),
+        setOf("sushi", "seafood", "sashimi", "壽司", "海鮮") to ("🍣 壽司海鮮" to SubjectType.FOOD_SHOP),
+        setOf("cake", "dessert", "pastry", "ice cream", "gelato", "waffle", "甜點", "蛋糕", "抹茶", "디저트") to ("🍰 甜點午茶" to SubjectType.FOOD_SHOP),
+        setOf("coffee", "espresso", "latte", "cafe", "café", "咖啡", "珈琲", "카페", "cà phê") to ("☕ 咖啡館" to SubjectType.SHOP_CAFE),
+        setOf("meat", "steak", "barbecue", "grill", "bbq", "燒肉", "고기", "burger", "pizza") to ("🥩 燒肉主餐" to SubjectType.FOOD_SHOP),
+        setOf("market", "bazaar", "shop", "store", "boutique", "mall", "市場", "夜市", "시장", "商店街") to ("🛍️ 市集探店" to SubjectType.SHOP_CAFE),
+        setOf("train", "railway", "subway", "tram", "station", "駅", "電車", "地鐵", "역") to ("🚃 電車鐵道" to SubjectType.TRANSPORT_RIDE),
+        setOf("cable car", "gondola", "airplane", "ferry", "ship", "boat", "纜車", "機場", "渡輪") to ("🚡 纜車航程" to SubjectType.TRANSPORT_RIDE),
+        setOf("beach", "ocean", "sea", "coast", "wave", "island", "海", "灘", "바다", "biển") to ("🌊 海岸沙灘" to SubjectType.NATURE_WATER),
+        setOf("waterfall", "lake", "river", "stream", "pond", "瀑布", "湖", "溪", "호수") to ("🏞️ 湖泊瀑布" to SubjectType.NATURE_WATER),
+        setOf("mountain", "peak", "volcano", "valley", "canyon", "cliff", "snow", "山", "산") to ("🏔️ 山岳壯景" to SubjectType.NATURE_SCENERY),
+        setOf("forest", "woodland", "flower", "blossom", "sakura", "garden", "tree", "櫻", "楓", "花") to ("🌸 森林花景" to SubjectType.NATURE_SCENERY),
+        setOf("sunset", "sunrise", "dusk", "dawn", "twilight", "sky", "cloud") to ("🌇 夕陽雲景" to SubjectType.AMBIENT_BROLL),
+        setOf("dog", "cat", "deer", "bird", "horse", "duck", "fish", "animal", "wildlife") to ("🐾 活體萌寵" to SubjectType.ANIMAL_PET),
+        setOf("smile", "selfie", "portrait", "couple", "family", "friends", "person", "people") to ("🥰 主角互動" to SubjectType.PEOPLE_INTERACTION)
+    )
+
+    /**
+     * Evaluates a single frame's ML Kit labels + OCR text against all 10 precision rules.
+     * Returns map of SubjectType -> refined score [0..1.2], applying negative vetoes and optional learned penalties.
+     */
+    fun scoreAllTargets(
+        labelsWithConf: List<Pair<String, Float>>,
+        ocrText: String,
+        isForegroundFace: Boolean,
+        faceCount: Int,
+        motionScore: Float = 0.35f,
+        learnedPenaltyFn: ((String, SubjectType) -> Float)? = null
+    ): Map<SubjectType, Float> {
+        val lowerLabels = labelsWithConf.map { it.first.lowercase(Locale.US) to it.second }
+        val lowerOcr = ocrText.lowercase(Locale.US)
+        val scores = mutableMapOf<SubjectType, Float>()
+
+        for (rule in RULES) {
+            var coreMax = 0f
+            var supportMax = 0f
+            var vetoHits = 0
+            var matchedTopLabel = ""
+
+            for ((lbl, conf) in lowerLabels) {
+                if (rule.corePositive.any { lbl.contains(it) }) {
+                    val adj = conf + (learnedPenaltyFn?.invoke(lbl, rule.subject) ?: 0f)
+                    if (adj > coreMax) {
+                        coreMax = adj
+                        matchedTopLabel = lbl
+                    }
+                } else if (rule.supportContext.any { lbl.contains(it) }) {
+                    val adj = conf * 0.58f + (learnedPenaltyFn?.invoke(lbl, rule.subject) ?: 0f)
+                    if (adj > supportMax) supportMax = adj
+                }
+                if (rule.negativeVeto.any { lbl.contains(it) } && conf >= 0.52f) {
+                    vetoHits++
+                }
+            }
+
+            // 5-Language OCR Boost (ZH / JA / KO / EN / VI)
+            var ocrBoost = 0f
+            if (lowerOcr.isNotBlank() && rule.ocrKeywords.isNotEmpty()) {
+                if (rule.ocrKeywords.any { lowerOcr.contains(it) }) {
+                    ocrBoost = 0.28f
+                }
+            }
+
+            var raw = maxOf(coreMax, supportMax) + ocrBoost
+
+            // Special domain precision guards
+            when (rule.subject) {
+                SubjectType.PEOPLE_INTERACTION -> {
+                    val faceBase = if (isForegroundFace) 0.94f else if (faceCount > 0) 0.50f else 0f
+                    raw = maxOf(raw, faceBase)
+                    // Poster / statue / screen fake face veto!
+                    if (vetoHits > 0 && !isForegroundFace) raw -= 0.45f
+                    else if (vetoHits >= 2) raw -= 0.38f
+                }
+                SubjectType.ANIMAL_PET -> {
+                    // Require specific living species OR strong animal with zero toy/statue/temple veto!
+                    if (vetoHits > 0) raw -= (0.35f * vetoHits)
+                    if (coreMax < 0.65f) raw *= 0.72f // generic "animal" alone cannot easily trigger!
+                }
+                SubjectType.TRANSPORT_RIDE -> {
+                    // Parked car in a static street scene should NOT hijack ARCHITECTURE_LANDMARK
+                    val onlyCarSupport = coreMax < 0.55f && supportMax > 0f
+                    if (onlyCarSupport && motionScore < 0.22f) raw -= 0.30f
+                    if (vetoHits > 0) raw -= 0.25f
+                }
+                SubjectType.NATURE_WATER -> {
+                    // Indoor cup / glass / tableware vetoes coastal water
+                    if (vetoHits > 0) raw -= 0.42f
+                }
+                SubjectType.ARCHITECTURE_LANDMARK -> {
+                    // TV / monitor / screen vetoes landmark
+                    if (vetoHits > 0) raw -= 0.45f
+                }
+                else -> {
+                    if (vetoHits > 0) raw -= (0.22f * vetoHits)
+                }
+            }
+
+            if (matchedTopLabel.isNotBlank() && learnedPenaltyFn != null) {
+                raw += learnedPenaltyFn(matchedTopLabel, rule.subject) * 0.5f
+            }
+            scores[rule.subject] = raw.coerceIn(0f, 1.20f)
+        }
+        return scores
+    }
+
+    /**
+     * Maps a clip's top distinctive labels + OCR + parent subject into a human-friendly
+     * Traditional Chinese sub-cluster tag for Pass 2 Dynamic 12 Sub-Clusters.
+     */
+    fun inferSubClusterTag(
+        rawLabels: List<String>,
+        ocrText: String,
+        parentSubject: SubjectType,
+        isNight: Boolean,
+        isGoldenHour: Boolean
+    ): String {
+        if (parentSubject == SubjectType.NO_SUBJECT_DEFECT) return "⚠️ 無效淘汰"
+        val combined = (rawLabels.map { it.lowercase(Locale.US) } + ocrText.lowercase(Locale.US)).joinToString(" ")
+        for ((keys, tagPair) in DYNAMIC_CLUSTER_MAP) {
+            if (keys.any { combined.contains(it) }) {
+                // Only accept sub-cluster if compatible with final verified parentSubject (or close sibling)
+                if (tagPair.second == parentSubject ||
+                    (parentSubject == SubjectType.FOOD_SHOP && tagPair.second == SubjectType.SHOP_CAFE) ||
+                    (parentSubject == SubjectType.SHOP_CAFE && tagPair.second == SubjectType.FOOD_SHOP)
+                ) {
+                    return tagPair.first
+                }
+            }
+        }
+        if (isNight && parentSubject in setOf(SubjectType.ARCHITECTURE_LANDMARK, SubjectType.AMBIENT_BROLL, SubjectType.SHOP_CAFE)) {
+            return "🌃 夜景燈火"
+        }
+        if (isGoldenHour && parentSubject in setOf(SubjectType.AMBIENT_BROLL, SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER)) {
+            return "🌇 黃金夕陽"
+        }
+        return "${parentSubject.icon} ${parentSubject.label}"
+    }
+}

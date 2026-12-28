@@ -23,6 +23,13 @@ data class DirectorGrowthProfile(
     val dnaSummary: String
 )
 
+data class SavedLabelOverride(
+    val subjectId: String,
+    val personRoleId: String,
+    val excluded: Boolean = false,
+    val subClusterTag: String = ""
+)
+
 /**
  * Self-Evolving On-Device Director Growth System & Aesthetic Memory:
  * Learns the creator's personal taste (favored ColorTags, preferred LUT, edit count, XP & Level)
@@ -279,6 +286,9 @@ object AestheticMemory {
             }
             put("subject_weights", subjs)
             put("fav_transitions", sp.getString("fav_transitions", "") ?: "")
+            put("media_label_overrides", sp.getString("media_label_overrides", "{}") ?: "{}")
+            put("label_correction_matrix", sp.getString("label_correction_matrix", "{}") ?: "{}")
+            put("defect_ledger", sp.getString("defect_ledger", "{}") ?: "{}")
         }
         return obj.toString()
     }
@@ -317,6 +327,15 @@ object AestheticMemory {
             if (obj.has("fav_transitions")) {
                 sp.putString("fav_transitions", obj.optString("fav_transitions", ""))
             }
+            if (obj.has("media_label_overrides")) {
+                sp.putString("media_label_overrides", obj.optString("media_label_overrides", "{}"))
+            }
+            if (obj.has("label_correction_matrix")) {
+                sp.putString("label_correction_matrix", obj.optString("label_correction_matrix", "{}"))
+            }
+            if (obj.has("defect_ledger")) {
+                sp.putString("defect_ledger", obj.optString("defect_ledger", "{}"))
+            }
             sp.apply()
             true
         } catch (_: Exception) {
@@ -336,5 +355,151 @@ object AestheticMemory {
 
     fun setOnlineBoostEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("online_boost_enabled", enabled).apply()
+    }
+
+    // ==================== v6.0 DUAL-LAYER PERMANENT LABEL CORRECTION MEMORY ====================
+
+    fun buildMediaFingerprint(displayName: String, sourceDurationSec: Float, capturedAtMs: Long): String {
+        val cleanName = displayName.trim().lowercase(java.util.Locale.US)
+        val durTenths = (sourceDurationSec * 10f).toInt()
+        val capBucket = if (capturedAtMs > 0L) capturedAtMs / 1000L else 0L
+        return "$cleanName|$durTenths|$capBucket"
+    }
+
+    /**
+     * Layer 1: Exact Media Fingerprint Override Store.
+     * Even if the user deletes the project and re-imports the same videos,
+     * the system immediately recalls the user's corrected subject & person role!
+     */
+    fun saveMediaLabelOverride(
+        context: Context,
+        displayName: String,
+        sourceDurationSec: Float,
+        capturedAtMs: Long,
+        newSubject: com.travelaieditor.nativeapp.model.SubjectType,
+        newRole: com.travelaieditor.nativeapp.model.PersonRole,
+        excluded: Boolean = (newSubject == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT),
+        subClusterTag: String = ""
+    ) {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val fp = buildMediaFingerprint(displayName, sourceDurationSec, capturedAtMs)
+        val root = try {
+            org.json.JSONObject(sp.getString("media_label_overrides", "{}") ?: "{}")
+        } catch (_: Exception) {
+            org.json.JSONObject()
+        }
+        // Keep store bounded to 600 recent video fingerprints
+        if (root.length() >= 600 && !root.has(fp)) {
+            val firstKey = root.keys().asSequence().firstOrNull()
+            if (firstKey != null) root.remove(firstKey)
+        }
+        val entry = org.json.JSONObject().apply {
+            put("s", newSubject.id)
+            put("r", newRole.id)
+            put("x", excluded)
+            put("c", subClusterTag)
+        }
+        root.put(fp, entry)
+        sp.edit().putString("media_label_overrides", root.toString()).apply()
+    }
+
+    fun getMediaLabelOverride(
+        context: Context,
+        displayName: String,
+        sourceDurationSec: Float,
+        capturedAtMs: Long
+    ): SavedLabelOverride? {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val fp = buildMediaFingerprint(displayName, sourceDurationSec, capturedAtMs)
+        return try {
+            val root = org.json.JSONObject(sp.getString("media_label_overrides", "{}") ?: "{}")
+            val entry = root.optJSONObject(fp) ?: return null
+            SavedLabelOverride(
+                subjectId = entry.optString("s", ""),
+                personRoleId = entry.optString("r", "none"),
+                excluded = entry.optBoolean("x", false),
+                subClusterTag = entry.optString("c", "")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Layer 2: Label-Pair Negative/Positive Correction Matrix.
+     * Learns cross-video generalization: if the user repeatedly corrects a misclassified ML label
+     * (e.g. "Animal" on a temple figurine -> Architecture), brand-new future trips stop making that mistake!
+     */
+    fun recordLabelCorrection(
+        context: Context,
+        rawLabels: List<String>,
+        oldSubject: com.travelaieditor.nativeapp.model.SubjectType,
+        newSubject: com.travelaieditor.nativeapp.model.SubjectType
+    ) {
+        if (oldSubject == newSubject || rawLabels.isEmpty()) return
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val matrix = try {
+            org.json.JSONObject(sp.getString("label_correction_matrix", "{}") ?: "{}")
+        } catch (_: Exception) {
+            org.json.JSONObject()
+        }
+        for (raw in rawLabels.take(4)) {
+            val lbl = raw.trim().lowercase(java.util.Locale.US)
+            if (lbl.isBlank() || lbl in VisionTaxonomyCatalog.GENERIC_STOP_LABELS) continue
+            val badKey = "$lbl->${oldSubject.id}"
+            val goodKey = "$lbl->${newSubject.id}"
+            val curBad = matrix.optDouble(badKey, 0.0).toFloat()
+            val curGood = matrix.optDouble(goodKey, 0.0).toFloat()
+            matrix.put(badKey, (curBad - 0.14f).coerceIn(-0.45f, 0.35f).toDouble())
+            matrix.put(goodKey, (curGood + 0.08f).coerceIn(-0.45f, 0.35f).toDouble())
+        }
+        sp.edit().putString("label_correction_matrix", matrix.toString()).apply()
+    }
+
+    fun getLabelCorrectionDelta(
+        context: Context,
+        rawLabelLower: String,
+        target: com.travelaieditor.nativeapp.model.SubjectType
+    ): Float {
+        return try {
+            val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val matrix = org.json.JSONObject(sp.getString("label_correction_matrix", "{}") ?: "{}")
+            matrix.optDouble("$rawLabelLower->${target.id}", 0.0).toFloat().coerceIn(-0.45f, 0.35f)
+        } catch (_: Exception) {
+            0f
+        }
+    }
+
+    // ==================== v6.0 PERSISTENT DEFECT LEDGER (PREVENTIVE LEARNING) ====================
+
+    fun recordDefectLedger(context: Context, encounteredCodes: Collection<String>) {
+        if (encounteredCodes.isEmpty()) return
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val ledger = try {
+            org.json.JSONObject(sp.getString("defect_ledger", "{}") ?: "{}")
+        } catch (_: Exception) {
+            org.json.JSONObject()
+        }
+        for (code in encounteredCodes) {
+            val cnt = ledger.optInt(code, 0)
+            ledger.put(code, (cnt + 1).coerceAtMost(99))
+        }
+        sp.edit().putString("defect_ledger", ledger.toString()).apply()
+    }
+
+    fun getPersistentDefectLedger(context: Context): Map<String, Int> {
+        return try {
+            val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val ledger = org.json.JSONObject(sp.getString("defect_ledger", "{}") ?: "{}")
+            val out = mutableMapOf<String, Int>()
+            val it = ledger.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                out[k] = ledger.optInt(k, 0)
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 }

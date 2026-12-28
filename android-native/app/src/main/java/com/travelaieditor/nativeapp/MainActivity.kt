@@ -37,6 +37,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -50,11 +52,13 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -639,6 +643,7 @@ private fun SelectsSubScreen(
 ) {
     var colorFilter by remember { mutableStateOf<ColorTag?>(null) }
     var aiQuickFilter by remember { mutableStateOf("all") } // all | protag | food | scenery | sign | audio
+    var dynamicClusterFilter by remember { mutableStateOf("all") }
     var dayFilter by remember { mutableIntStateOf(0) }
     var highScoreOnly by remember { mutableStateOf(false) }
     var hideExcluded by remember { mutableStateOf(false) }
@@ -648,9 +653,20 @@ private fun SelectsSubScreen(
     val availableDays = remember(state.selects) {
         state.selects.map { it.dayIndex }.distinct().sorted()
     }
-    val filtered = remember(state.selects, colorFilter, aiQuickFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
+    val dynamicClusters = remember(state.selects) {
+        state.selects
+            .map { it.subClusterTag }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(12)
+    }
+    val filtered = remember(state.selects, colorFilter, aiQuickFilter, dynamicClusterFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
         state.selects
             .filter { colorFilter == null || it.colorTag == colorFilter }
+            .filter { dynamicClusterFilter == "all" || it.subClusterTag == dynamicClusterFilter }
             .filter { s ->
                 when (aiQuickFilter) {
                     "protag" -> s.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
@@ -698,6 +714,24 @@ private fun SelectsSubScreen(
                     onClick = { aiQuickFilter = id },
                     accentColor = if (id == "protag") AmberAccent else TealAccent
                 )
+            }
+        }
+        if (dynamicClusters.isNotEmpty()) {
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioPill(
+                    label = "🏷️ 本趟${dynamicClusters.size}子類",
+                    selected = dynamicClusterFilter == "all",
+                    onClick = { dynamicClusterFilter = "all" },
+                    accentColor = BlueAccent
+                )
+                dynamicClusters.forEach { (tagName, cnt) ->
+                    StudioPill(
+                        label = "$tagName ($cnt)",
+                        selected = dynamicClusterFilter == tagName,
+                        onClick = { dynamicClusterFilter = if (dynamicClusterFilter == tagName) "all" else tagName },
+                        accentColor = TealAccent
+                    )
+                }
             }
         }
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -824,11 +858,22 @@ private fun DirectorTimelineScreen(
 ) {
     val doc = state.timeline
     var showAiNotes by remember { mutableStateOf(false) }
+    var showAuditLog by remember { mutableStateOf(false) }
+    var customCardOpen by remember { mutableStateOf(false) }
+    var customInsertPos by remember { mutableStateOf("intro") }
     var trimModalClipIdx by remember { mutableStateOf<Int?>(null) }
     var transPickerTarget by remember { mutableStateOf<String?>(null) }
     var addClipOpen by remember { mutableStateOf(false) }
     var quickEditOverlayId by remember { mutableStateOf<String?>(null) }
     val activeLutFilter = remember(doc.lutId, doc.lutIntensity) { lutPreviewColorFilter(doc.lutId, doc.lutIntensity) }
+    val customMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.insertCustomMediaNoAnalysis(uri, customInsertPos)
+            customCardOpen = false
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -875,20 +920,38 @@ private fun DirectorTimelineScreen(
                     if (doc.directorNote.isNotBlank()) {
                         StudioPill(label = if (showAiNotes) "收起" else "✨ 筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
                     }
+                    StudioPill(label = "＋ 黑幕/自訂", selected = true, onClick = { customCardOpen = true }, accentColor = AmberAccent)
                     StudioPill(label = "＋ 補鏡頭", selected = true, onClick = { addClipOpen = true }, accentColor = BlueAccent)
                 }
             }
 
             if (doc.ratioReport.isNotBlank()) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF0E1B24))
                         .border(1.dp, Color(0xFF1F4E5F), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .clickable { if (doc.reviewAuditLog.isNotEmpty()) showAuditLog = !showAuditLog }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(doc.ratioReport, fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(doc.ratioReport, fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        if (doc.reviewAuditLog.isNotEmpty()) {
+                            Text(if (showAuditLog) "▲ 履歷" else "▼ 履歷", fontSize = 10.sp, color = AmberAccent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (showAuditLog && doc.reviewAuditLog.isNotEmpty()) {
+                        HorizontalDivider(color = Color(0xFF1F4E5F), thickness = 0.7.dp)
+                        doc.reviewAuditLog.forEach { logLine ->
+                            Text(logLine, fontSize = 10.sp, color = TextPrimary)
+                        }
+                    }
                 }
             }
 
@@ -946,7 +1009,28 @@ private fun DirectorTimelineScreen(
                                     }
                             ) {
                                 Box(modifier = Modifier.fillMaxWidth().height(80.dp).background(Color.Black)) {
-                                    if (clip.thumbnail != null) {
+                                    if (clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.SOLID_COLOR ||
+                                        clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(Color(clip.bgColorStartHex), Color(clip.bgColorEndHex))
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                clip.cardTitle.ifBlank { clip.displayName },
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 2
+                                            )
+                                        }
+                                    } else if (clip.thumbnail != null) {
                                         Image(
                                             bitmap = clip.thumbnail.asImageBitmap(),
                                             contentDescription = clip.displayName,
@@ -1259,6 +1343,97 @@ private fun DirectorTimelineScreen(
                 vm.learnFromManualDelete(editingClip)
                 vm.updateTimeline { cur -> cur.copy(clips = cur.clips.filterIndexed { i, _ -> i != editingIdx }) }
                 trimModalClipIdx = null
+            }
+        )
+    }
+
+    // v6.0 Solid Color / Gradient / Custom Media (No-AI-Slicing) Insert Dialog
+    if (customCardOpen) {
+        var selectedPreset by remember { mutableStateOf(StudioCatalogs.SOLID_CARD_PRESETS.first()) }
+        var cardDurSec by remember { mutableFloatStateOf(2.5f) }
+        var cardTitle by remember { mutableStateOf(doc.openingTitle.ifBlank { doc.projectName }) }
+        var cardSub by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { customCardOpen = false },
+            containerColor = CardTop,
+            title = { Text("🎨 插入純色／漸層幕或自訂免分析片", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("插入位置", fontSize = 11.sp, color = MutedText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("intro" to "🎬 片頭開場", "playhead" to "✂️ 播放頭後", "outro" to "🏁 片尾謝幕").forEach { (k, lbl) ->
+                            StudioPill(label = lbl, selected = customInsertPos == k, onClick = { customInsertPos = k }, accentColor = TealAccent)
+                        }
+                    }
+
+                    Text("選擇背景幕（純色 / 漸層）", fontSize = 11.sp, color = MutedText)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StudioCatalogs.SOLID_CARD_PRESETS.forEach { preset ->
+                            StudioPill(
+                                label = preset.label,
+                                selected = selectedPreset.id == preset.id,
+                                onClick = { selectedPreset = preset },
+                                accentColor = AmberAccent
+                            )
+                        }
+                    }
+
+                    Text("停留秒數：${"%.1f".format(cardDurSec)} 秒", fontSize = 11.sp, color = TextPrimary)
+                    Slider(
+                        value = cardDurSec,
+                        onValueChange = { cardDurSec = (it * 2f).toInt() / 2f },
+                        valueRange = 1.0f..8.0f
+                    )
+
+                    OutlinedTextField(
+                        value = cardTitle,
+                        onValueChange = { cardTitle = it },
+                        label = { Text("卡片大標（可留空）", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = cardSub,
+                        onValueChange = { cardSub = it },
+                        label = { Text("卡片副標／日期地點（可留空）", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    HorizontalDivider(color = BorderCol)
+                    Text("或直接整片插入自訂素材（跳過 AI 精華切片分析）", fontSize = 11.sp, color = MutedText)
+                    StudioGradientButton(
+                        text = "📌 選取自訂圖片／影片（免分析整片用）",
+                        onClick = { customMediaPicker.launch(arrayOf("video/*", "image/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        isTeal = false
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.insertSolidOrGradientCard(
+                            preset = selectedPreset,
+                            durationSec = cardDurSec,
+                            title = cardTitle,
+                            subtitle = cardSub,
+                            position = customInsertPos
+                        )
+                        customCardOpen = false
+                    }
+                ) {
+                    Text("✓ 插入背景幕", color = TealAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { customCardOpen = false }) {
+                    Text("取消", color = MutedText)
+                }
             }
         )
     }

@@ -181,23 +181,54 @@ object MediaAnalyzer {
                     }
                 }
 
-                val peakSec = probeTimes[bestProbeIdx]
-                val metrics = probeMetrics[bestProbeIdx] ?: probeMetrics[3] ?: fallbackM
-                val rawPeakBmp = probeBmps[bestProbeIdx] ?: probeBmps[3]
-                // Upscale winning peak thumbnail cleanly if needed, recycle all other probe bitmaps
+                var peakSec = probeTimes[bestProbeIdx]
+                var metrics = probeMetrics[bestProbeIdx] ?: probeMetrics[3] ?: fallbackM
+                var rawPeakBmp = probeBmps[bestProbeIdx] ?: probeBmps[3]
+
+                // v6.0 Stage 4 Coarse-to-Fine 1% Precision Golden Center Zoom-In:
+                // Refines ±12% window around coarse peak in 1%..3% micro-steps to lock the TRUE goldenCenterSec
+                // and establish a Protected Core Window [coreStartSec, coreEndSec] so auto-trims NEVER cut the climax!
+                val sliceSpan = (outSec - inSec).coerceAtLeast(1.0f)
+                val fineStep = max(0.08f, sliceSpan * 0.02f) // ~1-2% precision step
+                var bestFineAppeal = bestProbeAppeal
+                val fineOffsets = floatArrayOf(-3f, -2f, -1f, 1f, 2f, 3f)
+                for (k in fineOffsets) {
+                    val candT = (peakSec + k * fineStep).coerceIn(inSec + 0.1f, max(inSec + 0.15f, outSec - 0.12f))
+                    val rawF = mmr.getFrameAtTime((candT * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+                    if (rawF != null) {
+                        val scF = scaleThumb(rawF, 160)
+                        if (rawF != scF) rawF.recycle()
+                        val mF = evaluateFrameQuality(scF)
+                        val appF = momentAppeal(mF, motion * 0.85f)
+                        if (appF > bestFineAppeal + 0.015f) {
+                            bestFineAppeal = appF
+                            peakSec = candT
+                            metrics = mF
+                        }
+                        scF.recycle()
+                    }
+                }
+                val coreHalfWin = (sliceSpan * 0.18f).coerceIn(0.45f, 0.75f)
+                val coreStartSec = (peakSec - coreHalfWin).coerceIn(inSec, max(inSec, outSec - 0.6f))
+                val coreEndSec = (peakSec + coreHalfWin).coerceIn(min(outSec, coreStartSec + 0.6f), outSec)
+
+                // Upscale winning peak thumbnail cleanly if needed
                 val peakThumb = rawPeakBmp?.let { if (it.width < 260) scaleThumb(it, 260) else it }
                 // Track dynamic subject horizontal movement (Start 15% -> End 90%) BEFORE recycling probe bitmaps!
                 val focusStartX = OnDeviceVisionAI.detectQuickFocusX(probeBmps[0] ?: rawPeakBmp)
                 val focusEndX = OnDeviceVisionAI.detectQuickFocusX(probeBmps[5] ?: rawPeakBmp)
+
+                // v6.0 Multi-Frame Consensus Vision (3 distinct frames: 30% / GoldenCenter / 75%)
+                // Eliminates single-frame fluke mislabels (plush toys, passing pedestrians, blinks)!
+                val consensusBmps = listOfNotNull(probeBmps[1], peakThumb, probeBmps[4]).distinct()
+                val vision = OnDeviceVisionAI.analyzeMultiFrameConsensus(consensusBmps, context, motion)
+
                 for (p in probeBmps.indices) {
                     val b = probeBmps[p]
                     if (b != null && b != peakThumb) b.recycle()
                 }
 
                 val endsWithSettle = tailMotion <= 0.34f && (motion >= 0.18f || metrics.centerPop >= 0.45f)
-
-                // Run REAL 100% Offline Google ML Kit Neural Network Vision (Face Detection + 400-Class Object Labeling!)
-                val vision = OnDeviceVisionAI.analyzeFrame(peakThumb)
                 val realHasPeople = vision.faceCount > 0 || vision.subjectType == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION
 
                 // Subject-ROI Sharpness Boost: protects creamy f/1.4 background bokeh when the face/food ROI is sharp!
@@ -294,6 +325,31 @@ object MediaAnalyzer {
                     else -> com.travelaieditor.nativeapp.model.PersonRole.NONE
                 }
 
+                // v6.0 Layer 1 Permanent Media Fingerprint Memory Check:
+                // Even if project was deleted and re-imported, recall user's exact corrected subject & personRole!
+                val savedOv = AestheticMemory.getMediaLabelOverride(context, name, durSec, capturedAtMs)
+                val savedSubject = savedOv?.let { ov ->
+                    com.travelaieditor.nativeapp.model.SubjectType.entries.firstOrNull { it.id == ov.subjectId }
+                }
+                val savedRole = savedOv?.let { ov ->
+                    com.travelaieditor.nativeapp.model.PersonRole.entries.firstOrNull { it.id == ov.personRoleId }
+                }
+                val isMemoryLocked = savedSubject != null
+                val finalSubjectType = savedSubject ?: subjectType
+                val finalExcluded = savedOv?.excluded ?: isAutoUnusable
+                val finalInitRole = savedRole ?: initRole
+                val finalHasPeople = if (isMemoryLocked) {
+                    finalSubjectType == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION ||
+                        finalInitRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
+                        finalInitRole == com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING
+                } else realHasPeople
+                val memBadge = if (isMemoryLocked) "📌記憶·" else ""
+                val finalSummary = if (isMemoryLocked) {
+                    "$memBadge${finalSubjectType.icon}${finalSubjectType.label} · ${(highlightScore * 100).toInt()}分 · $motTag"
+                } else {
+                    OfflineGeoLocator.lookup(gpsLat, gpsLng)?.let { "📍$it·$summary" } ?: summary
+                }
+
                 rawSlices.add(
                     SelectClip(
                         videoId = videoId,
@@ -318,6 +374,11 @@ object MediaAnalyzer {
                         fastPanBlur = isFastPanBlur,
                         endsWithSettle = endsWithSettle,
                         peakSec = (peakSec * 10f).toInt() / 10f,
+                        coreStartSec = (coreStartSec * 10f).toInt() / 10f,
+                        coreEndSec = (coreEndSec * 10f).toInt() / 10f,
+                        rawLabels = vision.rawLabels,
+                        subClusterTag = savedOv?.subClusterTag ?: "",
+                        isMemoryLocked = isMemoryLocked,
                         panX = panX,
                         focusX = vision.focusX,
                         focusY = vision.focusY,
@@ -326,23 +387,23 @@ object MediaAnalyzer {
                         colorTemp = metrics.warmth,
                         shotScale = metrics.shotScale,
                         lightingMood = metrics.lightingMood,
-                        hasPeople = realHasPeople,
+                        hasPeople = finalHasPeople,
                         hasSpeech = videoHasSpeech,
-                        personRole = initRole,
+                        personRole = finalInitRole,
                         faceAreaRatio = vision.faceAreaRatio,
                         faceSig = vision.faceSig,
                         semanticSig = vision.semanticSig,
-                        subjectType = subjectType,
-                        subjectClarity = subjectClarity,
+                        subjectType = finalSubjectType,
+                        subjectClarity = if (isMemoryLocked && !finalExcluded) max(subjectClarity, 0.85f) else subjectClarity,
                         aestheticScore = vision.aestheticScore,
                         detectedSignText = vision.detectedSignText,
                         hasActionPose = vision.hasActionPose,
                         audioSceneTag = audioScene.audioSceneTag,
                         lufsNormGain = audioScene.lufsNormGain,
                         colorSig = metrics.colorSig,
-                        summary = OfflineGeoLocator.lookup(gpsLat, gpsLng)?.let { "📍$it·$summary" } ?: summary,
+                        summary = finalSummary,
                         thumbnail = peakThumb,
-                        excluded = isAutoUnusable
+                        excluded = finalExcluded
                     )
                 )
             }
@@ -449,7 +510,78 @@ object MediaAnalyzer {
             if (!sameChapter) currentGroupId++
             result.add(cur.copy(sceneGroupId = currentGroupId, dayIndex = curDay))
         }
-        return assignPersonRoles(result)
+        return assignDynamicTwelveSubClusters(applyGlobalCrossCheckPass2(assignPersonRoles(result)))
+    }
+
+    /**
+     * v6.0 Pass 2 Global Cross-Check:
+     * Reviews ALL clips across the entire trip together to catch contextual outlier misclassifications
+     * (e.g. a lone low-confidence ANIMAL_PET inside a temple/city chapter surrounded by architecture/food!).
+     */
+    private fun applyGlobalCrossCheckPass2(clips: List<SelectClip>): List<SelectClip> {
+        if (clips.size < 4) return clips
+        val usable = clips.filter { !it.excluded }
+        val tripSubjectCounts = usable.groupingBy { it.subjectType }.eachCount()
+        val totalUsable = usable.size.coerceAtLeast(1)
+
+        return clips.map { c ->
+            if (c.isMemoryLocked || c.excluded) return@map c
+            val sameChapter = clips.filter { it.sceneGroupId == c.sceneGroupId && it.id != c.id && !it.excluded }
+            val chapterDom = sameChapter.groupingBy { it.subjectType }.eachCount().maxByOrNull { it.value }?.key
+            val tripShare = (tripSubjectCounts[c.subjectType] ?: 0).toFloat() / totalUsable
+
+            // Contextual Outlier Correction: isolated single ANIMAL_PET with modest clarity in an indoor/temple/food chapter
+            if (c.subjectType == com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET &&
+                tripShare <= 0.12f &&
+                c.subjectClarity < 0.86f &&
+                chapterDom != null &&
+                chapterDom != com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET
+            ) {
+                val fixedSummary = c.summary.replace("🐾動物萌寵", "${chapterDom.icon}${chapterDom.label}(全域校正)")
+                    .replace("🐾活體萌寵", "${chapterDom.icon}${chapterDom.label}(全域校正)")
+                c.copy(subjectType = chapterDom, summary = fixedSummary)
+            } else {
+                c
+            }
+        }
+    }
+
+    /**
+     * v6.0 Pass 3 Dynamic 12 Sub-Clusters (Trip-Adaptive Taxonomy):
+     * After full-trip analysis & cross-verification, builds up to 12 trip-specific sub-clusters
+     * (e.g. ⛩️神社古寺 / 🍜麵食湯品 / ☕咖啡館 / 🚃電車鐵道 / 🥰主角互動) while preserving parent SubjectType!
+     */
+    private fun assignDynamicTwelveSubClusters(clips: List<SelectClip>): List<SelectClip> {
+        if (clips.isEmpty()) return clips
+        val tentative = clips.map { c ->
+            if (c.subClusterTag.isNotBlank()) c.subClusterTag else {
+                VisionTaxonomyCatalog.inferSubClusterTag(
+                    rawLabels = c.rawLabels,
+                    ocrText = c.detectedSignText,
+                    parentSubject = c.subjectType,
+                    isNight = c.lightingMood == LightingMood.NIGHT,
+                    isGoldenHour = c.lightingMood == LightingMood.GOLDEN_HOUR
+                )
+            }
+        }
+        // Keep at most 12 most significant non-defect clusters for this trip
+        val top12 = tentative
+            .filter { !it.startsWith("⚠️") }
+            .groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .take(12)
+            .map { it.key }
+            .toSet()
+
+        return clips.mapIndexed { idx, c ->
+            val rawTag = tentative[idx]
+            val finalTag = if (rawTag in top12 || rawTag.startsWith("⚠️")) {
+                rawTag
+            } else {
+                "${c.subjectType.icon} ${c.subjectType.label}"
+            }
+            c.copy(subClusterTag = finalTag)
+        }
     }
 
     /**

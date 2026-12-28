@@ -345,27 +345,33 @@ object OnDeviceNeuralSuite {
                     val maxD = flat.maxOrNull() ?: 1f
                     val range = (maxD - minD).coerceAtLeast(1e-4f)
                     val side = sqrt(flat.size.toDouble()).toInt().coerceAtLeast(1)
+                    // v8.1 Calibrated Horizontal-Midband Depth Contrast (ignores top sky & bottom ground!)
+                    // Compares center subject [32%..68% X, 32%..68% Y] vs same-height left/right background flanks!
                     var cSum = 0f; var cCnt = 0
                     var bSum = 0f; var bCnt = 0
                     var nearCnt = 0
+                    val yLo = (side * 0.30f).toInt()
+                    val yHi = (side * 0.70f).toInt()
                     for (y in 0 until side) {
                         for (x in 0 until side) {
                             val idx = y * side + x
                             if (idx >= flat.size) break
                             val norm = (flat[idx] - minD) / range
-                            if (norm >= 0.78f) nearCnt++
-                            if (x in (side / 4)..(side * 3 / 4) && y in (side / 4)..(side * 3 / 4)) {
-                                cSum += norm; cCnt++
-                            } else {
-                                bSum += norm; bCnt++
+                            if (norm >= 0.80f) nearCnt++
+                            if (y in yLo..yHi) {
+                                if (x in (side * 0.32f).toInt()..(side * 0.68f).toInt()) {
+                                    cSum += norm; cCnt++
+                                } else if (x <= (side * 0.22f).toInt() || x >= (side * 0.78f).toInt()) {
+                                    bSum += norm; bCnt++
+                                }
                             }
                         }
                     }
                     val cAvg = if (cCnt > 0) cSum / cCnt else 0.5f
                     val bAvg = if (bCnt > 0) bSum / bCnt else 0.5f
-                    val shallow = (0.5f + (cAvg - bAvg) * 1.45f).coerceIn(0.15f, 0.98f)
-                    val fgWipe = (nearCnt.toFloat() / flat.size) >= 0.65f
-                    AiRuntimeTelemetry.recordSuccess("depth", System.currentTimeMillis() - t0, "景深分離 ${(shallow * 100).toInt()}%")
+                    val shallow = (0.45f + (cAvg - bAvg) * 1.15f).coerceIn(0.12f, 0.96f)
+                    val fgWipe = (nearCnt.toFloat() / flat.size) >= 0.70f
+                    AiRuntimeTelemetry.recordSuccess("depth", System.currentTimeMillis() - t0, "中帶景深 ${(shallow * 100).toInt()}%")
                     DepthOnnxResult(shallow, fgWipe, true)
                 }
             }

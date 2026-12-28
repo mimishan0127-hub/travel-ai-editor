@@ -72,6 +72,23 @@ object EditorBrain {
     private fun eyeTraceDistance(a: SelectClip, b: SelectClip): Float =
         hypot(a.focusX - b.focusX, a.focusY - b.focusY)
 
+    /** v8.1 Semantic Distance: uses Cosine Distance (1 - cosSim) for 64D L2-normalized neural vectors, L1 for legacy 32D grids. */
+    private fun semanticDistance(a: List<Float>, b: List<Float>): Float {
+        if (a.isEmpty() || b.isEmpty()) return 1f
+        val n = min(a.size, b.size)
+        if (n >= 48) {
+            var dot = 0f; var na = 0f; var nb = 0f
+            for (i in 0 until n) {
+                dot += a[i] * b[i]
+                na += a[i] * a[i]
+                nb += b[i] * b[i]
+            }
+            val denom = kotlin.math.sqrt((na * nb).coerceAtLeast(1e-6f))
+            return (1f - (dot / denom).coerceIn(-1f, 1f)).coerceIn(0f, 1f)
+        }
+        return colorL1Distance(a, b)
+    }
+
     private fun colorL1Distance(a: List<Float>, b: List<Float>): Float {
         val n = min(a.size, b.size)
         if (n == 0) return 1f
@@ -198,8 +215,8 @@ object EditorBrain {
                 val sameColor = prev.colorSig.isNotEmpty() && item.colorSig.isNotEmpty() &&
                     colorL1Distance(prev.colorSig, item.colorSig) <= simCutoff
                 val sameSemantic = prev.semanticSig.isNotEmpty() && item.semanticSig.isNotEmpty() &&
-                    colorL1Distance(prev.semanticSig, item.semanticSig) <= 0.16f
-                prev.shotScale == item.shotScale && (sameColor || sameSemantic)
+                    semanticDistance(prev.semanticSig, item.semanticSig) <= 0.16f
+                (prev.shotScale == item.shotScale || (prev.hasPeople && item.hasPeople)) && (sameColor || sameSemantic)
             }
             if (dupIdx < 0) {
                 kept.add(item)
@@ -385,8 +402,15 @@ object EditorBrain {
         }
         val learned1 = context?.let { AestheticMemory.getSelfLearnedWeights(it) } ?: SelfLearnedWeights()
         val combinedLenBias = (learned1.durationScaleCorrection * learned1.userTrimLengthBias).coerceIn(0.82f, 1.25f)
+        // v8.1 High-BPM Half-Time Breathing Guard: on fast >=132 BPM songs (e.g. 150 BPM),
+        // 4 beats is only 1.6s! Double the beat grouping for slow/balanced densities so 60s picks 18-24 hero clips!
+        val highBpmFactor = when {
+            bpm >= 132f && current.pacingDensity in setOf(PacingDensity.ULTRA_SLOW, PacingDensity.RELAXED, PacingDensity.BALANCED) -> 1.85f
+            bpm >= 132f && current.pacingDensity == PacingDensity.DYNAMIC -> 1.35f
+            else -> 1.0f
+        }
         val effectiveAvgClipSec = if (music != null) {
-            (beatLen * current.pacingDensity.beatsPerCut * beatDensityFactor * combinedLenBias).coerceIn(1.15f, 6.2f)
+            (beatLen * current.pacingDensity.beatsPerCut * highBpmFactor * beatDensityFactor * combinedLenBias).coerceIn(1.35f, 6.2f)
         } else {
             (current.theme.avgClipSec * current.pacingDensity.multiplier * beatDensityFactor * combinedLenBias).coerceIn(1.35f, 5.5f)
         }
@@ -768,6 +792,42 @@ object EditorBrain {
             val combined = (pickedPeople + pickedScenery + remainder).distinctBy { it.videoId }.take(targetBodyCount).toMutableList()
             if (combined.size >= 3) {
                 combined.sortWith(chronoComparator())
+                // v8.1 Consecutive Selfie Streak Breaker: never allow 3+ people/selfie shots in a row when scenery exists!
+                for (i in 2 until combined.size) {
+                    if (combined[i].hasPeople && combined[i - 1].hasPeople && combined[i - 2].hasPeople) {
+                        val swapIdx = (i + 1 until combined.size).firstOrNull { !combined[it].hasPeople }
+                            ?: (0 until i - 2).lastOrNull { !combined[it].hasPeople }
+                        if (swapIdx != null) {
+                            val tmp = combined[i]
+                            combined[i] = combined[swapIdx]
+                            combined[swapIdx] = tmp
+                        }
+                    }
+                }
+                // v8.1 Day/Night Sandwich Guard: relocate an isolated NIGHT clip sandwiched between DAYLIGHT shots to the ending block!
+                for (i in 1 until combined.size - 1) {
+                    if (combined[i].lightingMood == LightingMood.NIGHT &&
+                        combined[i - 1].lightingMood == LightingMood.DAYLIGHT &&
+                        combined[i + 1].lightingMood == LightingMood.DAYLIGHT
+                    ) {
+                        val nightClip = combined.removeAt(i)
+                        combined.add(nightClip)
+                        break
+                    }
+                }
+                // v8.1 Cinematic Closing Shot Guard: prefer wide/landmark/twilight over cropped moving selfie at the very end!
+                val lastClip = combined.last()
+                if (lastClip.hasPeople && lastClip.shotScale == ShotScale.CLOSE_UP && combined.size >= 5) {
+                    val tailStart = (combined.size * 0.60f).toInt().coerceAtLeast(1)
+                    val betterCloser = (tailStart until combined.size - 1)
+                        .filter { !combined[it].hasPeople && (combined[it].shotScale == ShotScale.WIDE || combined[it].endsWithSettle) }
+                        .maxByOrNull { combined[it].aestheticScore + combined[it].highlightScore }
+                    if (betterCloser != null) {
+                        val tmp = combined[combined.lastIndex]
+                        combined[combined.lastIndex] = combined[betterCloser]
+                        combined[betterCloser] = tmp
+                    }
+                }
                 bodyPicks = combined
             }
         }
@@ -1370,7 +1430,7 @@ object EditorBrain {
             if (i >= 1) {
                 val prev = videoClipsOnly[i - 1]
                 if (prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() &&
-                    colorL1Distance(prev.semanticSig, cur.semanticSig) <= 0.13f
+                    semanticDistance(prev.semanticSig, cur.semanticSig) <= 0.14f
                 ) {
                     semanticNearDups++
                 }
@@ -1960,11 +2020,11 @@ object EditorBrain {
                 val cur = mut[i]
                 if (!cur.locked && !cur.bypassSelfReview && !prev.bypassSelfReview &&
                     prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() &&
-                    colorL1Distance(prev.semanticSig, cur.semanticSig) <= 0.13f
+                    semanticDistance(prev.semanticSig, cur.semanticSig) <= 0.14f
                 ) {
                     val alt = rawUsable.filter { s ->
                         s.videoId !in usedVids && !s.fastPanBlur &&
-                            (s.semanticSig.isEmpty() || colorL1Distance(prev.semanticSig, s.semanticSig) > 0.18f) &&
+                            (s.semanticSig.isEmpty() || semanticDistance(prev.semanticSig, s.semanticSig) > 0.18f) &&
                             fitsChronoAt(s, i)
                     }.maxByOrNull { it.highlightScore }
                     if (alt != null) {

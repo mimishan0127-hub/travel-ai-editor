@@ -265,7 +265,23 @@ object SelfReviewEngineV7 {
             bestReport = bestReport.copy(stopReason = "完成 $actualRounds 輪結構自評 ($bestScore/100)")
         }
 
+        // v8.1 Always stamp matchedCueTier & cutErrorMs onto every final clip so the timeline displays exact beat grades!
+        val finalCues = BeatCutPlannerV7.buildTimelineCues(bestDoc, musicList, targetSec)
+        val stampedClips = if (finalCues.isNotEmpty()) {
+            var tStamp = 0f
+            bestDoc.clips.map { cl ->
+                val endT = tStamp + cl.playDurationSec
+                val nearest = finalCues.minByOrNull { abs(it.timeSec + learnedCutOffsetSec - endT) }
+                tStamp = endT
+                if (nearest != null) {
+                    val err = (abs(nearest.timeSec + learnedCutOffsetSec - endT) * 1000f).roundToInt()
+                    cl.copy(matchedCueTier = "${nearest.tier.name}:${nearest.kind}", cutErrorMs = err)
+                } else cl
+            }
+        } else bestDoc.clips
+
         val finalDoc = bestDoc.copy(
+            clips = stampedClips,
             reviewScore = bestScore,
             reviewRounds = actualRounds,
             reviewAuditLog = audit,
@@ -377,6 +393,14 @@ object SelfReviewEngineV7 {
     private fun l1Dist(a: List<Float>, b: List<Float>): Float {
         if (a.isEmpty() || b.isEmpty()) return 1f
         val n = min(a.size, b.size)
+        if (n >= 48) {
+            var dot = 0f; var na = 0f; var nb = 0f
+            for (i in 0 until n) {
+                dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]
+            }
+            val den = sqrt((na * nb).coerceAtLeast(1e-6f))
+            return (1f - (dot / den).coerceIn(-1f, 1f)).coerceIn(0f, 1f)
+        }
         var s = 0f
         for (i in 0 until n) s += abs(a[i] - b[i])
         return s / n

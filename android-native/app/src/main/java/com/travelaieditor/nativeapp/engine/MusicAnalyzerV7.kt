@@ -448,20 +448,39 @@ object MusicAnalyzerV7 {
 
         val sections = segmentMusicSections(energyCurve, vocalCurve4Hz, introEndSec, dropSec, outroStartSec, durSec)
 
-        // 12. Build Unified Graded S / A / B / C Cut Cues (deduplicated within 0.10s, keeping highest tier!)
+        // 12. Build Unified Graded S / A / B / C Cut Cues (v8.1 Strict S-Tier Climax Pruning: Top 12 genuine peaks!)
         val rawCues = mutableListOf<MusicalCutCue>()
-        rawCues.add(MusicalCutCue(dropSec, CutCueTier.S_CLIMAX, "drop", 1.0f))
+        val sCandidates = mutableListOf<MusicalCutCue>()
+        sCandidates.add(MusicalCutCue(dropSec, CutCueTier.S_CLIMAX, "drop", 1.0f))
         if (preDropBreathSec > 0.5f) {
-            rawCues.add(MusicalCutCue(preDropBreathSec, CutCueTier.S_CLIMAX, "stutter_return", 0.95f))
+            sCandidates.add(MusicalCutCue(preDropBreathSec, CutCueTier.S_CLIMAX, "stutter_return", 0.96f))
         }
-        stutterReturnPoints.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "stutter_return", 0.96f)) }
-        vocalClimaxPoints.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_climax", 0.92f)) }
+        stutterReturnPoints.take(6).forEach { t -> sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "stutter_return", 0.95f)) }
         sections.forEach { sec ->
             if (sec.startSec >= 2f && (sec.label == "chorus" || sec.label == "bridge" || sec.label == "outro")) {
-                rawCues.add(MusicalCutCue(round2(sec.startSec), CutCueTier.S_CLIMAX, "section_${sec.label}", 0.90f))
+                sCandidates.add(MusicalCutCue(round2(sec.startSec), CutCueTier.S_CLIMAX, "section_${sec.label}", 0.90f))
             }
         }
-        dynamicShiftPoints.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "dynamic_shift", 0.92f)) }
+        // Only the top 4 biggest dynamic shifts & top 3 vocal climaxes become S_CLIMAX; rest become A_PHRASE!
+        dynamicShiftPoints.forEachIndexed { idx, t ->
+            if (idx < 4) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "dynamic_shift", 0.92f))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "dynamic_shift", 0.86f))
+        }
+        vocalClimaxPoints.forEachIndexed { idx, t ->
+            if (idx < 3) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_climax", 0.91f))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_climax", 0.85f))
+        }
+        // Keep S-tier cues spaced at least 5.5s apart, capped at Top 14 so the song's true climaxes stand out cleanly!
+        val keptS = mutableListOf<MusicalCutCue>()
+        sCandidates.sortedByDescending { it.strength }.forEach { cand ->
+            if (keptS.size < 14 && keptS.none { abs(it.timeSec - cand.timeSec) < 5.5f }) {
+                keptS.add(cand)
+            } else {
+                rawCues.add(cand.copy(tier = CutCueTier.A_PHRASE))
+            }
+        }
+        rawCues.addAll(keptS)
+
         strongDownbeats.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "downbeat", 0.84f)) }
         phrasePoints.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "phrase", 0.86f)) }
         vocalPhraseEntries.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_phrase", 0.82f)) }

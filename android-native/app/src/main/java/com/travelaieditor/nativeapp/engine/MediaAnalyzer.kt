@@ -370,9 +370,15 @@ object MediaAnalyzer {
                     (if (handRes.handCount > 0) 0.04f else 0f) -
                     (if (abs(depthComp.horizonTiltDeg) >= 14f) 0.09f else 0f)
                 val v7HighlightScore = (highlightScore + v7Boost).coerceIn(0.05f, 0.99f)
+                // v8.1 Calibrated Shot-Scale Classifier: prevents wide outdoor streets/temples from turning into CLOSE_UP!
                 val refinedScale = when {
-                    effShallowDepth >= 0.72f && metrics.shotScale == ShotScale.MEDIUM -> ShotScale.CLOSE_UP
-                    effShallowDepth <= 0.34f && metrics.shotScale == ShotScale.MEDIUM && !finalHasPeople -> ShotScale.WIDE
+                    // True CLOSE_UP requires either a large foreground face, active close-up hand, or very strong subject pop
+                    vision.faceAreaRatio >= 0.08f -> ShotScale.CLOSE_UP
+                    handRes.handCount > 0 && effShallowDepth >= 0.62f -> ShotScale.CLOSE_UP
+                    effShallowDepth >= 0.78f && metrics.centerPop >= 0.60f -> ShotScale.CLOSE_UP
+                    // True WIDE establishing shot: no close-up face/hand and flat/deep horizon depth
+                    !finalHasPeople && vision.faceAreaRatio < 0.02f && handRes.handCount == 0 && effShallowDepth <= 0.54f -> ShotScale.WIDE
+                    metrics.shotScale == ShotScale.CLOSE_UP && vision.faceAreaRatio < 0.04f && handRes.handCount == 0 && effShallowDepth < 0.68f -> ShotScale.MEDIUM
                     else -> metrics.shotScale
                 }
                 val finalSemanticSig = if (neuralEmb.isNotEmpty()) neuralEmb else vision.semanticSig

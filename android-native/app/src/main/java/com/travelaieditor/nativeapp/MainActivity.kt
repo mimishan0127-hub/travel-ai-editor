@@ -320,7 +320,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v8.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v8.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -1361,27 +1361,39 @@ private fun DirectorTimelineScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                // v7.0 High-Res Audio Waveform + Vocal Tension + S/A Cut Cue Color Strip
+                // v8.1 High-Res Audio Waveform for ACTIVE Selected Segment (shows true red S-tier / gold A-tier / teal normal!)
                 if (activeMusic != null && (activeMusic.lufsCurve.isNotEmpty() || activeMusic.energyCurve.isNotEmpty())) {
-                    val bars = remember(activeMusic.id, activeMusic.lufsCurve.size, activeMusic.energyCurve.size) {
+                    val segStart = doc.musicPlan.startOffsetSec.coerceIn(0f, activeMusic.durationSec)
+                    val segDur = doc.totalPlaySec.coerceIn(10f, (activeMusic.durationSec - segStart).coerceAtLeast(10f))
+                    val segEnd = (segStart + segDur).coerceAtMost(activeMusic.durationSec)
+                    val bars = remember(activeMusic.id, activeMusic.lufsCurve.size, segStart, segEnd) {
                         val src = if (activeMusic.lufsCurve.size >= 16) activeMusic.lufsCurve else activeMusic.energyCurve
-                        val step = (src.size / 48).coerceAtLeast(1)
-                        (0 until src.size step step).take(48).map { src[it].coerceIn(0.08f, 1f) }
+                        val hz = if (activeMusic.lufsCurve.size >= 16) 4f else 1f
+                        val iStart = (segStart * hz).toInt().coerceIn(0, src.lastIndex)
+                        val iEnd = (segEnd * hz).toInt().coerceIn(iStart, src.lastIndex)
+                        val span = (iEnd - iStart + 1).coerceAtLeast(1)
+                        List(48) { b ->
+                            val idx = (iStart + (b * span) / 48).coerceIn(0, src.lastIndex)
+                            src[idx].coerceIn(0.10f, 1f)
+                        }
+                    }
+                    val cuesInWindow = remember(activeMusic.id, activeMusic.cutCues.size, segStart, segEnd) {
+                        activeMusic.cutCues.filter { it.timeSec in segStart..segEnd }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().height(22.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        val totalDur = activeMusic.durationSec.coerceAtLeast(1f)
+                        val barStepSec = segDur / 48f
                         bars.forEachIndexed { bIdx, hVal ->
-                            val barSec = (bIdx.toFloat() / bars.size.coerceAtLeast(1)) * totalDur
-                            val nearS = activeMusic.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX && kotlin.math.abs(it.timeSec - barSec) <= totalDur / 50f }
-                            val nearA = activeMusic.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE && kotlin.math.abs(it.timeSec - barSec) <= totalDur / 55f }
+                            val barSec = segStart + bIdx * barStepSec
+                            val nearS = cuesInWindow.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX && kotlin.math.abs(it.timeSec - barSec) <= barStepSec * 0.65f }
+                            val nearA = cuesInWindow.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE && kotlin.math.abs(it.timeSec - barSec) <= barStepSec * 0.45f }
                             val barColor = when {
                                 nearS -> Color(0xFFFF5C72) // Red/Coral = S-tier Drop/Stutter/Climax
                                 nearA -> AmberAccent       // Gold = A-tier Bar-1 Downbeat / Vocal Phrase
-                                else -> TealAccent.copy(alpha = 0.65f)
+                                else -> TealAccent.copy(alpha = 0.68f)
                             }
                             Box(
                                 modifier = Modifier
@@ -1393,7 +1405,7 @@ private fun DirectorTimelineScreen(
                         }
                     }
                     Text(
-                        "🔴 S級頓點/副歌(${activeMusic.cutCues.count { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX }}) · 🟡 A級重拍/樂句(${activeMusic.cutCues.count { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE }}) · 20ms高解析",
+                        "🔴 S級高潮/頓點(${cuesInWindow.count { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX }}) · 🟡 A級重拍(${cuesInWindow.count { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE }}) · 本段 ${"%.0f".format(segStart)}s→${"%.0f".format(segEnd)}s",
                         fontSize = 9.sp,
                         color = MutedText
                     )

@@ -416,16 +416,25 @@ object OnDeviceVisionAI {
             val transportScore = scores[SubjectType.TRANSPORT_RIDE] ?: 0f
             val waterScore = scores[SubjectType.NATURE_WATER] ?: 0f
             val animalScore = scores[SubjectType.ANIMAL_PET] ?: 0f
+            val activityScore = scores[SubjectType.ACTIVITY_EVENT] ?: 0f
+            val hotelScore = scores[SubjectType.HOTEL_STAY] ?: 0f
+            val craftScore = scores[SubjectType.CRAFT_SOUVENIR] ?: 0f
             val natureScore = scores[SubjectType.NATURE_SCENERY] ?: 0f
             val archScore = scores[SubjectType.ARCHITECTURE_LANDMARK] ?: 0f
             val peopleScore = scores[SubjectType.PEOPLE_INTERACTION] ?: 0f
             val ambientScore = scores[SubjectType.AMBIENT_BROLL] ?: 0f
 
-            val bestMeaningful = maxOf(foodScore, shopScore, transportScore, waterScore, animalScore, natureScore, archScore, peopleScore)
+            val bestMeaningful = maxOf(
+                foodScore, shopScore, transportScore, waterScore, animalScore,
+                activityScore, hotelScore, craftScore, natureScore, archScore, peopleScore
+            )
             val isDeadUselessSurface = deadSurfaceHits > 0 && faceCount == 0 && signText.isBlank() && bestMeaningful < 0.54f
 
-            // Strict precision hierarchy: living animal MUST beat arch/nature/shop/food AND reach >= 0.78f!
-            val nonAnimalTop = maxOf(foodScore, shopScore, transportScore, waterScore, natureScore, archScore, peopleScore)
+            // Strict precision hierarchy: living animal MUST beat all other subjects AND reach >= 0.78f!
+            val nonAnimalTop = maxOf(
+                foodScore, shopScore, transportScore, waterScore,
+                activityScore, hotelScore, craftScore, natureScore, archScore, peopleScore
+            )
             val (subject, conf, hint) = when {
                 isDeadUselessSurface ->
                     Triple(SubjectType.NO_SUBJECT_DEFECT, 0.25f, "空地面/牆面")
@@ -442,6 +451,12 @@ object OnDeviceVisionAI {
                     )
                 foodScore >= 0.60f && foodScore >= shopScore ->
                     Triple(SubjectType.FOOD_SHOP, foodScore.coerceAtMost(0.99f), "美食")
+                activityScore >= 0.64f && activityScore >= archScore && activityScore >= natureScore ->
+                    Triple(SubjectType.ACTIVITY_EVENT, activityScore.coerceAtMost(0.99f), "活動體驗")
+                hotelScore >= 0.64f && hotelScore >= shopScore && hotelScore >= archScore ->
+                    Triple(SubjectType.HOTEL_STAY, hotelScore.coerceAtMost(0.99f), "住宿空間")
+                craftScore >= 0.64f && craftScore >= archScore && craftScore >= shopScore ->
+                    Triple(SubjectType.CRAFT_SOUVENIR, craftScore.coerceAtMost(0.99f), "文創小物")
                 transportScore >= 0.66f && transportScore >= archScore && transportScore >= natureScore ->
                     Triple(SubjectType.TRANSPORT_RIDE, transportScore.coerceAtMost(0.99f), "交通移動")
                 waterScore >= 0.64f && waterScore >= natureScore && waterScore >= archScore ->
@@ -458,8 +473,10 @@ object OnDeviceVisionAI {
                     Triple(SubjectType.AMBIENT_BROLL, 0.58f, "遠景路人")
                 ambientScore >= 0.54f ->
                     Triple(SubjectType.AMBIENT_BROLL, ambientScore.coerceAtMost(0.95f), "空景")
-                labels.isNotEmpty() || objects.isNotEmpty() ->
-                    Triple(SubjectType.ARCHITECTURE_LANDMARK, maxOf(labels.firstOrNull()?.confidence ?: 0.56f, 0.56f), "實景")
+                labels.isNotEmpty() || objects.isNotEmpty() -> {
+                    val topNonStop = labelTexts.firstOrNull { it.lowercase(Locale.US) !in VisionTaxonomyCatalog.GENERIC_STOP_LABELS } ?: ""
+                    Triple(SubjectType.OTHER_DETAIL, maxOf(labels.firstOrNull()?.confidence ?: 0.56f, 0.56f), topNonStop.ifBlank { "生活特寫" })
+                }
                 else ->
                     Triple(SubjectType.AMBIENT_BROLL, 0.45f, "")
             }

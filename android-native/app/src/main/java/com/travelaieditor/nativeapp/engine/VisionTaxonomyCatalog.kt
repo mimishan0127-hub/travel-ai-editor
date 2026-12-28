@@ -25,12 +25,13 @@ object VisionTaxonomyCatalog {
         val minThreshold: Float
     )
 
-    // Generic stop-labels that appear in almost every travel clip (excluded from TF-IDF Dynamic 12 Sub-Clusters)
+    // Generic noise / material / geometry stop-labels (excluded from TF-IDF Dynamic 12 Sub-Clusters)
     val GENERIC_STOP_LABELS = setOf(
         "fun", "event", "leisure", "recreation", "vacation", "tourism", "travel",
         "daytime", "outdoor", "outdoors", "light", "color", "pattern", "design",
         "space", "area", "line", "material", "wood", "metal", "plastic", "glass",
         "hand", "finger", "arm", "leg", "clothing", "outerwear", "sleeve", "footwear",
+        "eyewear", "eyelash", "textile", "paper", "rectangle", "font", "circle",
         "snapshot", "photography", "image", "world", "nature", "landscape"
     )
 
@@ -221,6 +222,66 @@ object VisionTaxonomyCatalog {
             minThreshold = 0.78f
         ),
         TargetRule(
+            subject = SubjectType.ACTIVITY_EVENT,
+            corePositive = setOf(
+                "fireworks", "concert", "stage", "performance", "dance", "dancing", "carnival",
+                "parade", "festival", "skiing", "snowboarding", "surfing", "diving", "snorkeling",
+                "kayaking", "swimming", "hiking", "climbing", "camping", "cycling", "skateboarding",
+                "roller coaster", "amusement park", "stadium", "arena", "sports", "marathon", "yoga"
+            ),
+            supportContext = setOf(
+                "music", "musician", "guitar", "drum", "microphone", "spotlight", "tent",
+                "campfire", "bonfire", "balloon", "kite", "ticket", "gear", "helmet", "surfboard", "ski"
+            ),
+            negativeVeto = setOf(
+                "television", "monitor", "screen", "bedroom", "bathroom", "kitchen"
+            ),
+            ocrKeywords = setOf(
+                "花火", "煙火", "祭", "祭典", "演唱會", "音樂祭", "樂園", "滑雪", "潛水", "露營", "展覽", "活動",
+                "축제", "콘서트", "불꽃", "스키", "캠핑", "festival", "concert", "show", "live", "expo", "fireworks", "ski", "surf"
+            ),
+            minThreshold = 0.62f
+        ),
+        TargetRule(
+            subject = SubjectType.HOTEL_STAY,
+            corePositive = setOf(
+                "hotel", "resort", "villa", "bedroom", "bed", "mattress", "pillow", "suite",
+                "swimming pool", "infinity pool", "hot tub", "jacuzzi", "spa", "sauna",
+                "balcony", "terrace", "lobby", "lounge", "living room", "cabin", "cottage", "ryokan"
+            ),
+            supportContext = setOf(
+                "room", "curtain", "lamp", "sofa", "couch", "bathtub", "towel", "robe", "slipper", "cushion"
+            ),
+            negativeVeto = setOf(
+                "street", "highway", "station", "subway", "supermarket", "office"
+            ),
+            ocrKeywords = setOf(
+                "飯店", "酒店", "民宿", "旅館", "溫泉", "湯屋", "渡假村", "露營區", "別墅",
+                "호텔", "리조트", "펜션", "온천", "hotel", "resort", "villa", "hostel", "inn", "ryokan", "spa", "onsen", "airbnb"
+            ),
+            minThreshold = 0.64f
+        ),
+        TargetRule(
+            subject = SubjectType.CRAFT_SOUVENIR,
+            corePositive = setOf(
+                "ceramic", "pottery", "porcelain", "craft", "handicraft", "art", "artwork",
+                "painting", "calligraphy", "sculpture", "figurine", "doll", "toy", "plush",
+                "souvenir", "gift", "present", "bouquet", "jewelry", "bracelet", "necklace",
+                "ornament", "charm", "amulet", "mask", "lantern", "origami", "stamp", "postmark", "postcard"
+            ),
+            supportContext = setOf(
+                "vase", "box", "packaging", "ribbon", "craftsmanship", "gallery", "exhibit", "collection", "miniature"
+            ),
+            negativeVeto = setOf(
+                "asphalt", "pavement", "highway", "car", "traffic"
+            ),
+            ocrKeywords = setOf(
+                "御守", "達摩", "伴手禮", "紀念品", "手作", "文創", "限定", "印章", "朱印", "明信片", "展覽",
+                "기념품", "선물", "전시", "공방", "souvenir", "gift", "craft", "handmade", "art", "limited", "gallery"
+            ),
+            minThreshold = 0.62f
+        ),
+        TargetRule(
             subject = SubjectType.AMBIENT_BROLL,
             corePositive = setOf(
                 "sunset", "sunrise", "dusk", "dawn", "twilight", "afterglow", "aurora",
@@ -262,6 +323,9 @@ object VisionTaxonomyCatalog {
         setOf("forest", "woodland", "flower", "blossom", "sakura", "garden", "tree", "櫻", "楓", "花") to ("🌸 森林花景" to SubjectType.NATURE_SCENERY),
         setOf("sunset", "sunrise", "dusk", "dawn", "twilight", "sky", "cloud") to ("🌇 夕陽雲景" to SubjectType.AMBIENT_BROLL),
         setOf("dog", "cat", "deer", "bird", "horse", "duck", "fish", "animal", "wildlife") to ("🐾 活體萌寵" to SubjectType.ANIMAL_PET),
+        setOf("fireworks", "concert", "stage", "festival", "parade", "skiing", "surfing", "camping", "花火", "祭", "活動") to ("🎡 活動體驗" to SubjectType.ACTIVITY_EVENT),
+        setOf("hotel", "resort", "bedroom", "bed", "pool", "spa", "ryokan", "飯店", "溫泉", "民宿", "호텔") to ("🏨 住宿空間" to SubjectType.HOTEL_STAY),
+        setOf("ceramic", "pottery", "craft", "art", "figurine", "doll", "souvenir", "gift", "御守", "達摩", "手作", "伴手禮") to ("🎁 文創小物" to SubjectType.CRAFT_SOUVENIR),
         setOf("smile", "selfie", "portrait", "couple", "family", "friends", "person", "people") to ("🥰 主角互動" to SubjectType.PEOPLE_INTERACTION)
     )
 

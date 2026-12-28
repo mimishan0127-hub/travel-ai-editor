@@ -101,6 +101,10 @@ enum class SubjectType(val id: String, val label: String, val icon: String) {
     NATURE_SCENERY("nature", "山林自然", "🏔️"),
     NATURE_WATER("nature_water", "海岸湖泊", "🌊"),
     ANIMAL_PET("animal", "動物萌寵", "🐾"),
+    ACTIVITY_EVENT("activity", "活動體驗", "🎡"),
+    HOTEL_STAY("hotel_stay", "住宿空間", "🏨"),
+    CRAFT_SOUVENIR("craft_souvenir", "文創小物", "🎁"),
+    OTHER_DETAIL("other_detail", "其他特寫", "📦"),
     AMBIENT_BROLL("ambient", "空景過場", "☁️"),
     NO_SUBJECT_DEFECT("defect", "無效淘汰", "⚠️")
 }

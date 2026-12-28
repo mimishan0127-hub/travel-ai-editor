@@ -45,17 +45,22 @@ object EditorBrain {
     private fun isThemeSubjectMatch(theme: com.travelaieditor.nativeapp.model.ContentTheme, subj: SubjectType): Boolean = when (theme) {
         com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG ->
             subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.NATURE_WATER ||
-                subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.TRANSPORT_RIDE || subj == SubjectType.ANIMAL_PET
+                subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.TRANSPORT_RIDE || subj == SubjectType.ANIMAL_PET ||
+                subj == SubjectType.ACTIVITY_EVENT || subj == SubjectType.HOTEL_STAY || subj == SubjectType.CRAFT_SOUVENIR
         com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE ->
-            subj == SubjectType.FOOD_SHOP || subj == SubjectType.SHOP_CAFE || subj == SubjectType.PEOPLE_INTERACTION
+            subj == SubjectType.FOOD_SHOP || subj == SubjectType.SHOP_CAFE || subj == SubjectType.PEOPLE_INTERACTION ||
+                subj == SubjectType.CRAFT_SOUVENIR
         com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE ->
             subj == SubjectType.ARCHITECTURE_LANDMARK || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.NATURE_WATER ||
-                subj == SubjectType.TRANSPORT_RIDE || subj == SubjectType.ANIMAL_PET
+                subj == SubjectType.TRANSPORT_RIDE || subj == SubjectType.ANIMAL_PET || subj == SubjectType.ACTIVITY_EVENT ||
+                subj == SubjectType.HOTEL_STAY || subj == SubjectType.CRAFT_SOUVENIR
         com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD ->
-            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.ARCHITECTURE_LANDMARK
+            subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.ACTIVITY_EVENT || subj == SubjectType.ARCHITECTURE_LANDMARK ||
+                subj == SubjectType.CRAFT_SOUVENIR
         com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT ->
             subj == SubjectType.PEOPLE_INTERACTION || subj == SubjectType.NATURE_SCENERY || subj == SubjectType.NATURE_WATER ||
-                subj == SubjectType.FOOD_SHOP || subj == SubjectType.SHOP_CAFE || subj == SubjectType.ANIMAL_PET
+                subj == SubjectType.FOOD_SHOP || subj == SubjectType.SHOP_CAFE || subj == SubjectType.ANIMAL_PET ||
+                subj == SubjectType.ACTIVITY_EVENT || subj == SubjectType.HOTEL_STAY
     }
 
     private fun chronoComparator(): Comparator<SelectClip> =
@@ -512,9 +517,12 @@ object EditorBrain {
                         when (subj) {
                             SubjectType.PEOPLE_INTERACTION -> v += 0.30f
                             SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER -> v += 0.26f
+                            SubjectType.ACTIVITY_EVENT -> v += 0.26f
+                            SubjectType.HOTEL_STAY, SubjectType.CRAFT_SOUVENIR -> v += 0.22f
                             SubjectType.ARCHITECTURE_LANDMARK, SubjectType.TRANSPORT_RIDE -> v += 0.20f
                             SubjectType.ANIMAL_PET -> v += 0.22f
                             SubjectType.SHOP_CAFE -> v += 0.14f
+                            SubjectType.OTHER_DETAIL -> v += 0.10f
                             SubjectType.AMBIENT_BROLL -> v += 0.06f
                             else -> {}
                         }
@@ -524,6 +532,7 @@ object EditorBrain {
                         when (subj) {
                             SubjectType.FOOD_SHOP -> v += 0.50f
                             SubjectType.SHOP_CAFE -> v += 0.38f
+                            SubjectType.CRAFT_SOUVENIR -> v += 0.18f
                             SubjectType.PEOPLE_INTERACTION -> v += 0.14f
                             SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER -> v -= 0.22f
                             SubjectType.AMBIENT_BROLL -> v -= 0.18f
@@ -536,7 +545,8 @@ object EditorBrain {
                         when (subj) {
                             SubjectType.ARCHITECTURE_LANDMARK -> v += 0.46f
                             SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER -> v += 0.38f
-                            SubjectType.TRANSPORT_RIDE, SubjectType.ANIMAL_PET -> v += 0.26f
+                            SubjectType.ACTIVITY_EVENT, SubjectType.HOTEL_STAY -> v += 0.30f
+                            SubjectType.TRANSPORT_RIDE, SubjectType.ANIMAL_PET, SubjectType.CRAFT_SOUVENIR -> v += 0.26f
                             SubjectType.FOOD_SHOP -> v -= 0.18f
                             SubjectType.AMBIENT_BROLL -> v -= 0.10f
                             else -> {}
@@ -545,7 +555,9 @@ object EditorBrain {
                     }
                     com.travelaieditor.nativeapp.model.ContentTheme.EVENT_RECORD -> {
                         when (subj) {
+                            SubjectType.ACTIVITY_EVENT -> v += 0.50f
                             SubjectType.PEOPLE_INTERACTION -> v += 0.46f
+                            SubjectType.CRAFT_SOUVENIR -> v += 0.20f
                             SubjectType.ARCHITECTURE_LANDMARK -> v += 0.16f
                             SubjectType.AMBIENT_BROLL -> v -= 0.26f
                             else -> {}
@@ -555,8 +567,9 @@ object EditorBrain {
                     com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT -> {
                         when (subj) {
                             SubjectType.PEOPLE_INTERACTION -> v += 0.48f
+                            SubjectType.ACTIVITY_EVENT, SubjectType.HOTEL_STAY -> v += 0.32f
                             SubjectType.NATURE_SCENERY, SubjectType.NATURE_WATER, SubjectType.ANIMAL_PET -> v += 0.28f
-                            SubjectType.FOOD_SHOP, SubjectType.SHOP_CAFE -> v += 0.18f
+                            SubjectType.FOOD_SHOP, SubjectType.SHOP_CAFE, SubjectType.CRAFT_SOUVENIR -> v += 0.18f
                             SubjectType.AMBIENT_BROLL -> v -= 0.22f
                             else -> {}
                         }

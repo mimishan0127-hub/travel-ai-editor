@@ -766,20 +766,23 @@ object EditorBrain {
             lastPicked = chosen
         }
 
-        // ===== DUAL-AXIS SLIDERS 100% CONTINUOUS SELECTION ENGINE =====
-        // 1. peopleFocusBias (0% Scenery <-> 100% People): continuous target quota across ALL slider positions!
+        // ===== DUAL-AXIS SLIDERS 100% CONTINUOUS SELECTION ENGINE (v8.2 Full-Library Pool!) =====
+        // 1. peopleFocusBias (0% Scenery <-> 100% People): draws from FULL `dayScoped` library so 0%..100% truly works!
         val targetBodyCount = (estNeeded - 1).coerceAtLeast(3)
-        if (abs(peopleBias - 0.5f) >= 0.08f) {
-            val biasPool = candidates.filter { it.videoId != hookClip.videoId && !it.fastPanBlur && inferSubject(it) != SubjectType.NO_SUBJECT_DEFECT }
-            val peopleCands = biasPool.filter {
+        run {
+            val fullPool = dayScoped.filter {
+                it.videoId != hookClip.videoId && !it.fastPanBlur && !it.excluded &&
+                    inferSubject(it) != SubjectType.NO_SUBJECT_DEFECT
+            }
+            val peopleCands = fullPool.filter {
                 it.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
                     it.personRole == com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING ||
                     (it.hasPeople && it.personRole != com.travelaieditor.nativeapp.model.PersonRole.PASSERBY)
             }.distinctBy { it.videoId }.sortedByDescending { prefScore(it) }
-            val sceneryCands = biasPool.filter {
-                val st = inferSubject(it)
-                !it.hasPeople && (st == SubjectType.ARCHITECTURE_LANDMARK || st == SubjectType.NATURE_SCENERY ||
-                    st == SubjectType.NATURE_WATER || st == SubjectType.FOOD_SHOP || st == SubjectType.SHOP_CAFE || it.shotScale == ShotScale.WIDE)
+            // Any shot without protagonist/supporting face (pure scenery, landmark, food, craft, ambient, or distant passerby)
+            val sceneryCands = fullPool.filter {
+                !it.hasPeople || it.personRole == com.travelaieditor.nativeapp.model.PersonRole.PASSERBY ||
+                    it.personRole == com.travelaieditor.nativeapp.model.PersonRole.NONE
             }.distinctBy { it.videoId }.sortedByDescending { prefScore(it) }
 
             val wantPeopleCnt = (targetBodyCount * peopleBias).roundToInt().coerceIn(0, targetBodyCount)
@@ -792,32 +795,34 @@ object EditorBrain {
             val combined = (pickedPeople + pickedScenery + remainder).distinctBy { it.videoId }.take(targetBodyCount).toMutableList()
             if (combined.size >= 3) {
                 combined.sortWith(chronoComparator())
-                // v8.1 Consecutive Selfie Streak Breaker: never allow 3+ people/selfie shots in a row when scenery exists!
-                for (i in 2 until combined.size) {
-                    if (combined[i].hasPeople && combined[i - 1].hasPeople && combined[i - 2].hasPeople) {
-                        val swapIdx = (i + 1 until combined.size).firstOrNull { !combined[it].hasPeople }
-                            ?: (0 until i - 2).lastOrNull { !combined[it].hasPeople }
-                        if (swapIdx != null) {
-                            val tmp = combined[i]
-                            combined[i] = combined[swapIdx]
-                            combined[swapIdx] = tmp
+                // v8.2 Consecutive Selfie Streak Breaker (runs whenever peopleBias < 80%!)
+                if (peopleBias < 0.80f) {
+                    for (i in 2 until combined.size) {
+                        if (combined[i].hasPeople && combined[i - 1].hasPeople && combined[i - 2].hasPeople) {
+                            val swapIdx = (i + 1 until combined.size).firstOrNull { !combined[it].hasPeople }
+                                ?: (0 until i - 2).lastOrNull { !combined[it].hasPeople }
+                            if (swapIdx != null) {
+                                val tmp = combined[i]
+                                combined[i] = combined[swapIdx]
+                                combined[swapIdx] = tmp
+                            }
                         }
                     }
                 }
-                // v8.1 Day/Night Sandwich Guard: relocate an isolated NIGHT clip sandwiched between DAYLIGHT shots to the ending block!
+                // v8.2 Day/Night Sandwich Guard: relocate ANY isolated NIGHT clip sandwiched between non-night shots (day/indoor)!
                 for (i in 1 until combined.size - 1) {
                     if (combined[i].lightingMood == LightingMood.NIGHT &&
-                        combined[i - 1].lightingMood == LightingMood.DAYLIGHT &&
-                        combined[i + 1].lightingMood == LightingMood.DAYLIGHT
+                        combined[i - 1].lightingMood != LightingMood.NIGHT &&
+                        combined[i + 1].lightingMood != LightingMood.NIGHT
                     ) {
                         val nightClip = combined.removeAt(i)
                         combined.add(nightClip)
                         break
                     }
                 }
-                // v8.1 Cinematic Closing Shot Guard: prefer wide/landmark/twilight over cropped moving selfie at the very end!
+                // v8.2 Cinematic Closing Shot Guard: prefer wide/landmark/twilight over cropped moving selfie at the very end!
                 val lastClip = combined.last()
-                if (lastClip.hasPeople && lastClip.shotScale == ShotScale.CLOSE_UP && combined.size >= 5) {
+                if (lastClip.hasPeople && lastClip.shotScale == ShotScale.CLOSE_UP && combined.size >= 5 && peopleBias < 0.85f) {
                     val tailStart = (combined.size * 0.60f).toInt().coerceAtLeast(1)
                     val betterCloser = (tailStart until combined.size - 1)
                         .filter { !combined[it].hasPeople && (combined[it].shotScale == ShotScale.WIDE || combined[it].endsWithSettle) }

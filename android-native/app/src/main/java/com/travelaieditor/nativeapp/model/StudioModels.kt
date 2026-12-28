@@ -296,7 +296,11 @@ data class SelectClip(
     val foregroundWipeSec: Float = -1f,
     val headYawDeg: Float = 0f,
     val exclamationSec: Float = -1f,
-    val visualLuminance: Float = 0.5f
+    val visualLuminance: Float = 0.5f,
+    // v10.0 Flagship Neural Suite fields (MobileCLIP2-S0 + Face 52-Blendshape + NIMA Aesthetics)
+    val clipTopSummary: String = "",
+    val faceExpressionLabel: String = "",
+    val nimaScore10: Float = 0f
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
 }

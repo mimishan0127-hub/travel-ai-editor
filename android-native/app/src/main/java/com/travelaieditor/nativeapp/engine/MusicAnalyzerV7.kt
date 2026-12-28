@@ -340,12 +340,16 @@ object MusicAnalyzerV7 {
             dScan += 4
         }
 
-        // 8. Vocal Phrase Entry & Soaring Pitch Climax Detector
+        // 8. v10.0 Vocal Phrase Entry, Vocal Loudness Surge, Soaring Pitch Climax & Breath-Gap Detector!
         val vocalPhraseEntries = mutableListOf<Float>()
         val vocalClimaxPoints = mutableListOf<Float>()
+        val vocalSurgePoints = mutableListOf<Float>()
+        val vocalGapPoints = mutableListOf<Float>()
         var inVocal = false
+        var vocalDipStart = -1
         for (i in 10 until n - 10) {
             val vPrev = avgSlice(normVocal, i - 10, i - 1)
+            val vShortPrev = avgSlice(normVocal, i - 6, i - 1)
             val vCur = normVocal[i]
             if (!inVocal && vCur >= 0.32f && vPrev < 0.20f) {
                 inVocal = true
@@ -353,8 +357,23 @@ object MusicAnalyzerV7 {
                 if (vocalPhraseEntries.isEmpty() || tSec - vocalPhraseEntries.last() >= 2.4f) {
                     vocalPhraseEntries.add(tSec)
                 }
+                if (vocalDipStart > 0 && (i - vocalDipStart) in 7..28) {
+                    val gapT = round2(frames[(vocalDipStart + i) / 2].timeSec)
+                    if (vocalGapPoints.isEmpty() || gapT - vocalGapPoints.last() >= 2.2f) {
+                        vocalGapPoints.add(gapT)
+                    }
+                }
+                vocalDipStart = -1
             } else if (inVocal && vCur < 0.16f) {
                 inVocal = false
+                vocalDipStart = i
+            }
+            // v10.0 Sudden Vocal Loudness Surge (singer belts out / suddenly sings much louder!)
+            if (vCur >= 0.54f && (vCur - vShortPrev) >= 0.24f) {
+                val tSec = round2(frames[i].timeSec)
+                if (vocalSurgePoints.isEmpty() || tSec - vocalSurgePoints.last() >= 3.2f) {
+                    vocalSurgePoints.add(tSec)
+                }
             }
             // Soaring vocal pitch climax (loud vocal + sudden high pitch jump)
             if (normPitch[i] >= 0.72f && normVocal[i] >= 0.58f && normPitch[i] > avgSlice(normPitch, max(0, i - 25), i - 3) * 1.28f) {
@@ -466,9 +485,17 @@ object MusicAnalyzerV7 {
             if (idx < 4) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "dynamic_shift", 0.92f))
             else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "dynamic_shift", 0.86f))
         }
+        // v10.0 Promote Top 5 Vocal Surges & Top 3 Soaring Pitch Climaxes to S_CLIMAX ("vocal_surge")!
+        vocalSurgePoints.forEachIndexed { idx, t ->
+            if (idx < 5) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_surge", 0.96f))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_surge", 0.88f))
+        }
         vocalClimaxPoints.forEachIndexed { idx, t ->
-            if (idx < 3) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_climax", 0.91f))
-            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_climax", 0.85f))
+            if (idx < 3) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_surge", 0.94f))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_climax", 0.86f))
+        }
+        vocalGapPoints.forEach { t ->
+            rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_gap", 0.87f))
         }
         // Keep S-tier cues spaced at least 5.5s apart, capped at Top 14 so the song's true climaxes stand out cleanly!
         val keptS = mutableListOf<MusicalCutCue>()

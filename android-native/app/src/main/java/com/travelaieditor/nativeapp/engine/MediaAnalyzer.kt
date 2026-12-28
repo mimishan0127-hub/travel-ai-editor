@@ -351,12 +351,39 @@ object MediaAnalyzer {
                 }
 
                 val depthComp = peakThumb?.let { OnDeviceVisionAI.analyzeDepthAndComposition(it) } ?: OnDeviceVisionAI.DepthAndCompositionMetrics()
-                // v8.0 Real On-Device Neural Suite: MobileNetV3 Embedding + Hand Landmarker + Depth Anything V2 ONNX!
+                // v10.0 Full On-Device Neural Fleet (MobileCLIP2-S0 + Face 52-Blendshape + NIMA Aesthetics + MobileNetV3 + Hand + Depth V2)!
                 val neuralEmb = peakThumb?.let { OnDeviceNeuralSuite.extractNeuralEmbedding(context, it) } ?: emptyList()
                 val handRes = peakThumb?.let { OnDeviceNeuralSuite.detectHandAction(context, it) } ?: OnDeviceNeuralSuite.HandActionResult()
                 val depthOnnx = peakThumb?.let { OnDeviceNeuralSuite.estimateDepthOnnx(context, it) } ?: OnDeviceNeuralSuite.DepthOnnxResult()
+                val faceExpr = peakThumb?.let { OnDeviceNeuralSuite.detectFaceExpression(context, it) } ?: OnDeviceNeuralSuite.FaceExpressionResult()
+                val clipZeroShot = peakThumb?.let { OnDeviceNeuralSuite.classifyZeroShotClip(context, it) } ?: OnDeviceNeuralSuite.ClipZeroShotResult()
+                val nimaRes = peakThumb?.let { OnDeviceNeuralSuite.scoreNimaAesthetic(context, it) } ?: OnDeviceNeuralSuite.NimaAestheticResult()
+
                 val effShallowDepth = if (depthOnnx.usedOnnxModel) depthOnnx.shallowDepthScore else depthComp.shallowDepthScore
-                val effHasAction = vision.hasActionPose || handRes.handCount > 0
+                val effHasAction = vision.hasActionPose || handRes.handCount > 0 || faceExpr.isGenuineSmile
+                val effAesthetic = if (nimaRes.usedNimaModel) (nimaRes.normalizedScore * 0.65f + vision.aestheticScore * 0.35f) else vision.aestheticScore
+
+                // v10.0 MobileCLIP2-S0 Zero-Shot Rescue: if ML Kit fell into OTHER_DETAIL/AMBIENT_BROLL (or false defect),
+                // let high-confidence MobileCLIP2-S0 (>= 0.55) promote to the exact true global scene & sub-tag!
+                val clipSubjectEnum = runCatching {
+                    if (clipZeroShot.usedClipModel && clipZeroShot.topSubjectName.isNotBlank()) {
+                        com.travelaieditor.nativeapp.model.SubjectType.valueOf(clipZeroShot.topSubjectName)
+                    } else null
+                }.getOrNull()
+                val v10SubjectType = if (!isMemoryLocked && clipZeroShot.usedClipModel && clipZeroShot.topConfidence >= 0.55f && clipSubjectEnum != null &&
+                    (finalSubjectType in setOf(
+                        com.travelaieditor.nativeapp.model.SubjectType.OTHER_DETAIL,
+                        com.travelaieditor.nativeapp.model.SubjectType.AMBIENT_BROLL
+                    ) || (clipZeroShot.topConfidence >= 0.72f && clipSubjectEnum != com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT))
+                ) {
+                    clipSubjectEnum
+                } else finalSubjectType
+
+                val v10SubClusterInit = when {
+                    savedOv?.subClusterTag?.isNotBlank() == true -> savedOv.subClusterTag
+                    !isMemoryLocked && clipZeroShot.usedClipModel && clipZeroShot.topConfidence >= 0.58f && clipZeroShot.topSubTag.isNotBlank() -> clipZeroShot.topSubTag
+                    else -> ""
+                }
 
                 val exclInSlice = if (audioScene.exclamationSec in trimmedInSec..safeStableOut) audioScene.exclamationSec else -1f
                 // v8.0 Hand + Optical-Flow Action-Completion Hold Envelope: guarantees stamp/food/craft actions finish cleanly!
@@ -365,11 +392,31 @@ object MediaAnalyzer {
                 } else {
                     coreEndSec
                 }
-                val v7Boost = (if (exclInSlice >= 0f) 0.07f else 0f) +
-                    (if (effShallowDepth >= 0.68f) 0.05f else 0f) +
-                    (if (handRes.handCount > 0) 0.04f else 0f) -
-                    (if (abs(depthComp.horizonTiltDeg) >= 14f) 0.09f else 0f)
-                val v7HighlightScore = (highlightScore + v7Boost).coerceIn(0.05f, 0.99f)
+
+                // v10.0 UnifiedClipScorer (eliminates legacy qualityScore vs highlightScore mismatch!):
+                // 25% NIMA/Vision Aesthetics + 25% Semantic Clarity + 20% Composition/Stability + 20% Action/Smile Tension + 10% Audio/Depth
+                val exprBonus = when {
+                    faceExpr.isGenuineSmile -> 0.14f
+                    faceExpr.isEyesClosed -> -0.16f
+                    else -> 0f
+                }
+                val actionTension = (
+                    (if (handRes.handCount > 0) 0.35f else 0f) +
+                        (if (vision.hasActionPose) 0.25f else 0f) +
+                        (if (exclInSlice >= 0f || audioScene.audioSceneTag == "laughter") 0.35f else 0f) +
+                        (if (faceExpr.isGenuineSmile) 0.45f else 0f) +
+                        (if (endsWithSettle) 0.20f else 0f)
+                    ).coerceIn(0f, 1f)
+                val stabilityScore = (1f - (if (isFastPanBlur) 0.45f else 0f) - (if (abs(depthComp.horizonTiltDeg) >= 14f) 0.22f else 0f) - (if (metrics.emptyGround) 0.35f else 0f)).coerceIn(0.1f, 1f)
+                val unifiedScore = (
+                    effAesthetic * 0.28f +
+                        subjectClarity.coerceIn(0.2f, 1f) * 0.24f +
+                        stabilityScore * 0.20f +
+                        actionTension * 0.16f +
+                        highlightScore * 0.12f +
+                        exprBonus
+                    ).coerceIn(0.12f, 0.99f)
+
                 // v8.1 Calibrated Shot-Scale Classifier: prevents wide outdoor streets/temples from turning into CLOSE_UP!
                 val refinedScale = when {
                     // True CLOSE_UP requires either a large foreground face, active close-up hand, or very strong subject pop
@@ -398,8 +445,8 @@ object MediaAnalyzer {
                         gpsLng = gpsLng,
                         colorTag = tag,
                         rollType = roll,
-                        qualityScore = metrics.score,
-                        highlightScore = v7HighlightScore,
+                        qualityScore = unifiedScore,
+                        highlightScore = unifiedScore,
                         motionScore = motion,
                         centerPop = metrics.centerPop,
                         emptyGround = metrics.emptyGround,
@@ -410,7 +457,7 @@ object MediaAnalyzer {
                         coreStartSec = (coreStartSec * 10f).toInt() / 10f,
                         coreEndSec = (max(coreEndSec, actionHoldEnd) * 10f).toInt() / 10f,
                         rawLabels = vision.rawLabels,
-                        subClusterTag = savedOv?.subClusterTag ?: "",
+                        subClusterTag = v10SubClusterInit,
                         isMemoryLocked = isMemoryLocked,
                         panX = panX,
                         focusX = vision.focusX,
@@ -426,9 +473,9 @@ object MediaAnalyzer {
                         faceAreaRatio = vision.faceAreaRatio,
                         faceSig = vision.faceSig,
                         semanticSig = finalSemanticSig,
-                        subjectType = finalSubjectType,
+                        subjectType = v10SubjectType,
                         subjectClarity = if (isMemoryLocked && !finalExcluded) max(subjectClarity, 0.85f) else subjectClarity,
-                        aestheticScore = vision.aestheticScore,
+                        aestheticScore = effAesthetic,
                         detectedSignText = vision.detectedSignText,
                         hasActionPose = effHasAction,
                         audioSceneTag = audioScene.audioSceneTag,
@@ -445,7 +492,10 @@ object MediaAnalyzer {
                         shallowDepthScore = effShallowDepth,
                         foregroundWipeSec = if (depthOnnx.isForegroundWipe) peakSec else -1f,
                         exclamationSec = exclInSlice,
-                        visualLuminance = depthComp.visualLuminance
+                        visualLuminance = depthComp.visualLuminance,
+                        clipTopSummary = clipZeroShot.top3Summary,
+                        faceExpressionLabel = faceExpr.expressionLabel,
+                        nimaScore10 = if (nimaRes.usedNimaModel) nimaRes.meanScore10 else 0f
                     )
                 )
             }

@@ -800,7 +800,7 @@ fun SelectPeekBottomSheet(
                 Box(Modifier.size(10.dp).clip(CircleShape).background(Color(select.colorTag.hex)))
                 Text(select.colorTag.label, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 StudioBadge(text = "${select.rollType}-Roll", color = TealAccent)
-                StudioBadge(text = "${(select.qualityScore * 100).toInt()}分", color = AmberAccent)
+                StudioBadge(text = "${(select.highlightScore * 100).toInt()}分", color = AmberAccent)
             }
             Text(
                 "${select.displayName}  ·  ${"%.1f".format(select.inSec)}s → ${"%.1f".format(select.outSec)}s",
@@ -839,17 +839,25 @@ fun SelectPeekBottomSheet(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("🔬 AI 辨識全透視卡（X-Ray）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text("🔬 v10.0 AI 辨識全透視卡（X-Ray）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                 Text(
                     "📍 章節：Day ${select.dayIndex} · 第 ${select.sceneGroupId} 站 ｜ 主大類：${select.subjectType.icon}${select.subjectType.label} ｜ 子類：${select.subClusterTag.ifBlank { "未細分" }}",
                     fontSize = 10.sp,
                     color = TextPrimary
                 )
+                if (select.clipTopSummary.isNotBlank()) {
+                    Text("🧠 MobileCLIP2 全球語意：${select.clipTopSummary}", fontSize = 10.sp, color = Color(0xFFC084FC))
+                }
                 Text(
-                    "👁️ 視覺標籤：${select.rawLabels.take(6).joinToString(" · ").ifBlank { "無原始標籤" }}",
+                    "👁️ ML Kit 標籤：${select.rawLabels.take(6).joinToString(" · ").ifBlank { "無原始標籤" }}",
                     fontSize = 10.sp,
                     color = MutedText
                 )
+                if (select.faceExpressionLabel.isNotBlank() || select.nimaScore10 > 0f) {
+                    val exprTxt = select.faceExpressionLabel.ifBlank { "無人臉微表情" }
+                    val nimaTxt = if (select.nimaScore10 > 0f) "NIMA 電影美學 ${"%.2f".format(select.nimaScore10)}/10" else "標準美學"
+                    Text("🎭 微表情：$exprTxt ｜ 🎨 $nimaTxt", fontSize = 10.sp, color = TealAccent)
+                }
                 Text(
                     "📐 景別：${select.shotScale.label}（景深 ${(select.shallowDepthScore * 100).toInt()}% · 傾斜 ${"%.1f".format(select.horizonTiltDeg)}° · 動態 ${(select.motionScore * 100).toInt()}%）",
                     fontSize = 10.sp,
@@ -1225,7 +1233,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v8.0 離線神經網路實跑儀表板", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v10.0 離線神經網路艦隊儀表板（10引擎）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()

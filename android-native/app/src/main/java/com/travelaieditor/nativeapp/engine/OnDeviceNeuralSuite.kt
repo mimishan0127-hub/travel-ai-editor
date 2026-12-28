@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode as VisionRunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.imageembedder.ImageEmbedder
 import org.tensorflow.lite.Interpreter
@@ -51,12 +52,48 @@ object OnDeviceNeuralSuite {
         val usedOnnxModel: Boolean = false
     )
 
+    data class FaceExpressionResult(
+        val hasFace: Boolean = false,
+        val smileScore: Float = 0f,
+        val blinkScore: Float = 0f,
+        val mouthOpenScore: Float = 0f,
+        val isGenuineSmile: Boolean = false,
+        val isEyesClosed: Boolean = false,
+        val expressionLabel: String = ""
+    )
+
+    data class ClipConceptEntry(
+        val subTag: String,
+        val subjectName: String,
+        val descZh: String,
+        val vec: FloatArray
+    )
+
+    data class ClipZeroShotResult(
+        val topSubTag: String = "",
+        val topSubjectName: String = "",
+        val topDescZh: String = "",
+        val topConfidence: Float = 0f,
+        val top3Summary: String = "",
+        val usedClipModel: Boolean = false
+    )
+
+    data class NimaAestheticResult(
+        val meanScore10: Float = 5.5f,
+        val normalizedScore: Float = 0.55f,
+        val usedNimaModel: Boolean = false
+    )
+
     @Volatile private var yamnetInterpreter: Interpreter? = null
+    @Volatile private var nimaInterpreter: Interpreter? = null
+    @Volatile private var faceLandmarker: FaceLandmarker? = null
     @Volatile private var handLandmarker: HandLandmarker? = null
     @Volatile private var imageEmbedder: ImageEmbedder? = null
     @Volatile private var ortEnv: OrtEnvironment? = null
     @Volatile private var sileroSession: OrtSession? = null
     @Volatile private var depthSession: OrtSession? = null
+    @Volatile private var clipSession: OrtSession? = null
+    @Volatile private var clipConcepts: List<ClipConceptEntry>? = null
 
     private fun assetExists(context: Context, path: String): Boolean {
         return try {
@@ -423,13 +460,223 @@ object OnDeviceNeuralSuite {
         }
     }
 
+    // ==================== 6. MediaPipe Face Landmarker (52-Dim Micro-Expression Blendshapes) ====================
+    @Synchronized
+    private fun getFaceLandmarker(context: Context): FaceLandmarker? {
+        if (faceLandmarker != null) return faceLandmarker
+        if (!assetExists(context, "models/face_landmarker.task")) return null
+        return try {
+            val opts = FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(BaseOptions.builder().setModelAssetPath("models/face_landmarker.task").build())
+                .setRunningMode(VisionRunningMode.IMAGE)
+                .setNumFaces(2)
+                .setOutputFaceBlendshapes(true)
+                .setMinFaceDetectionConfidence(0.45f)
+                .build()
+            faceLandmarker = FaceLandmarker.createFromOptions(context.applicationContext, opts)
+            faceLandmarker
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("face_expr", e.message ?: "init failed")
+            null
+        }
+    }
+
+    fun detectFaceExpression(context: Context, bmp: Bitmap): FaceExpressionResult {
+        if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return FaceExpressionResult()
+        val t0 = System.currentTimeMillis()
+        val fl = getFaceLandmarker(context) ?: return FaceExpressionResult()
+        return try {
+            val mpImg = BitmapImageBuilder(bmp).build()
+            val res = fl.detect(mpImg)
+            val blendOpt = res.faceBlendshapes()
+            if (!blendOpt.isPresent || blendOpt.get().isEmpty()) {
+                AiRuntimeTelemetry.recordSuccess("face_expr", System.currentTimeMillis() - t0, "無人臉微表情")
+                return FaceExpressionResult(hasFace = false)
+            }
+            var bestSmile = 0f; var maxBlink = 0f; var maxJaw = 0f; var maxCheek = 0f
+            blendOpt.get().forEach { cats ->
+                val map = cats.associate { it.categoryName() to it.score() }
+                val sm = ((map["mouthSmileLeft"] ?: 0f) + (map["mouthSmileRight"] ?: 0f)) * 0.5f
+                val bl = ((map["eyeBlinkLeft"] ?: 0f) + (map["eyeBlinkRight"] ?: 0f)) * 0.5f
+                val jw = map["jawOpen"] ?: 0f
+                val ck = ((map["cheekSquintLeft"] ?: 0f) + (map["cheekSquintRight"] ?: 0f)) * 0.5f
+                if (sm > bestSmile) bestSmile = sm
+                if (bl > maxBlink) maxBlink = bl
+                if (jw > maxJaw) maxJaw = jw
+                if (ck > maxCheek) maxCheek = ck
+            }
+            val genuineSmile = bestSmile >= 0.38f || (bestSmile >= 0.25f && maxCheek >= 0.25f)
+            val eyesClosed = maxBlink >= 0.62f && !genuineSmile
+            val label = when {
+                bestSmile >= 0.62f -> "😄 開懷大笑"
+                genuineSmile -> "😊 真誠微笑"
+                eyesClosed -> "😑 閉眼避開"
+                maxJaw >= 0.45f -> "😮 說話張嘴"
+                else -> "🙂 自然神態"
+            }
+            AiRuntimeTelemetry.recordSuccess("face_expr", System.currentTimeMillis() - t0, "$label (笑${(bestSmile * 100).toInt()}%)")
+            FaceExpressionResult(true, bestSmile, maxBlink, maxJaw, genuineSmile, eyesClosed, label)
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("face_expr", e.message ?: "infer error")
+            FaceExpressionResult()
+        }
+    }
+
+    // ==================== 7. MobileCLIP2-S0 Zero-Shot Global Scene Semantics (ONNX INT8 + Pre-Compiled Bank) ====================
+    @Synchronized
+    private fun getClipSessionAndBank(context: Context): Pair<OrtSession, List<ClipConceptEntry>>? {
+        val curS = clipSession; val curB = clipConcepts
+        if (curS != null && curB != null) return curS to curB
+        if (!assetExists(context, "models/mobileclip_s0_vision.onnx") || !assetExists(context, "models/clip_concepts.bin")) return null
+        return try {
+            val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
+            val modelBytes = context.assets.open("models/mobileclip_s0_vision.onnx").use { it.readBytes() }
+            val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) }
+            val sess = env.createSession(modelBytes, opts)
+
+            // Load pre-compiled concept vectors (clip_concepts.bin + clip_concepts.tsv)
+            val binBytes = context.assets.open("models/clip_concepts.bin").use { it.readBytes() }
+            val bb = ByteBuffer.wrap(binBytes).order(ByteOrder.LITTLE_ENDIAN)
+            val n = bb.int
+            val dim = bb.int
+            val tsvLines = context.assets.open("models/clip_concepts.tsv").bufferedReader(Charsets.UTF_8).readLines()
+            val bank = ArrayList<ClipConceptEntry>(n)
+            for (i in 0 until n) {
+                val vec = FloatArray(dim) { bb.float }
+                val parts = tsvLines.getOrNull(i)?.split("\t") ?: listOf("", "", "")
+                bank.add(ClipConceptEntry(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" }, parts.getOrElse(2) { "" }, vec))
+            }
+            clipSession = sess
+            clipConcepts = bank
+            sess to bank
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("mobileclip", e.message ?: "clip init failed")
+            null
+        }
+    }
+
+    fun classifyZeroShotClip(context: Context, bmp: Bitmap): ClipZeroShotResult {
+        if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return ClipZeroShotResult()
+        val t0 = System.currentTimeMillis()
+        val pair = getClipSessionAndBank(context) ?: return ClipZeroShotResult()
+        val (sess, bank) = pair
+        val env = ortEnv ?: return ClipZeroShotResult()
+        return try {
+            val sz = 256
+            val scaled = Bitmap.createScaledBitmap(bmp, sz, sz, true)
+            val px = IntArray(sz * sz)
+            scaled.getPixels(px, 0, sz, 0, 0, sz, sz)
+            if (scaled != bmp) scaled.recycle()
+
+            val chw = FloatArray(3 * sz * sz)
+            val plane = sz * sz
+            for (i in 0 until plane) {
+                val c = px[i]
+                chw[i] = ((c shr 16) and 0xFF) / 255f
+                chw[plane + i] = ((c shr 8) and 0xFF) / 255f
+                chw[2 * plane + i] = (c and 0xFF) / 255f
+            }
+            val inName = sess.inputNames.firstOrNull() ?: "pixel_values"
+            val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(chw), longArrayOf(1, 3, sz.toLong(), sz.toLong()))
+            val emb = sess.run(mapOf(inName to tensor)).use { res ->
+                extractFloatGrid(res[0].value)
+            }
+            tensor.close()
+            if (emb.isEmpty()) return ClipZeroShotResult()
+
+            // L2 normalize image embedding
+            var normSq = 0f
+            for (v in emb) normSq += v * v
+            val invNorm = 1f / sqrt(normSq.coerceAtLeast(1e-6f))
+            for (i in emb.indices) emb[i] *= invNorm
+
+            // Cosine dot product against all global concepts
+            val scored = bank.map { entry ->
+                var dot = 0f
+                val d = min(emb.size, entry.vec.size)
+                for (k in 0 until d) dot += emb[k] * entry.vec[k]
+                entry to dot
+            }.sortedByDescending { it.second }
+
+            val top3 = scored.take(3)
+            val best = top3.firstOrNull() ?: return ClipZeroShotResult()
+            // Convert MobileCLIP cosine (~0.18..0.38) to intuitive 0..1 confidence
+            val conf = ((best.second - 0.16f) / 0.18f).coerceIn(0.10f, 0.99f)
+            val summary = top3.joinToString(" · ") { (e, s) ->
+                val pct = (((s - 0.16f) / 0.18f).coerceIn(0.10f, 0.99f) * 100f).toInt()
+                "${e.descZh}(${pct}%)"
+            }
+            AiRuntimeTelemetry.recordSuccess("mobileclip", System.currentTimeMillis() - t0, "${best.first.descZh} (${(conf * 100).toInt()}%)")
+            ClipZeroShotResult(best.first.subTag, best.first.subjectName, best.first.descZh, conf, summary, true)
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("mobileclip", e.message ?: "clip infer error")
+            ClipZeroShotResult()
+        }
+    }
+
+    // ==================== 8. NIMA MobileNetV2 FP16 Cinema Aesthetic Scorer (Native TFLite) ====================
+    @Synchronized
+    private fun getNima(context: Context): Interpreter? {
+        if (nimaInterpreter != null) return nimaInterpreter
+        if (!assetExists(context, "models/nima_aesthetic_fp16.tflite")) return null
+        return try {
+            val bytes = context.assets.open("models/nima_aesthetic_fp16.tflite").use { it.readBytes() }
+            val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+            buf.put(bytes)
+            buf.rewind()
+            val opts = Interpreter.Options().apply { setNumThreads(2) }
+            nimaInterpreter = Interpreter(buf, opts)
+            nimaInterpreter
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("nima", e.message ?: "nima init failed")
+            null
+        }
+    }
+
+    fun scoreNimaAesthetic(context: Context, bmp: Bitmap): NimaAestheticResult {
+        if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return NimaAestheticResult()
+        val t0 = System.currentTimeMillis()
+        val interp = getNima(context) ?: return NimaAestheticResult()
+        return try {
+            val sz = 224
+            val scaled = Bitmap.createScaledBitmap(bmp, sz, sz, true)
+            val px = IntArray(sz * sz)
+            scaled.getPixels(px, 0, sz, 0, 0, sz, sz)
+            if (scaled != bmp) scaled.recycle()
+
+            val inBuf = ByteBuffer.allocateDirect(4 * sz * sz * 3).order(ByteOrder.nativeOrder())
+            for (c in px) {
+                inBuf.putFloat(((c shr 16) and 0xFF) / 127.5f - 1.0f)
+                inBuf.putFloat(((c shr 8) and 0xFF) / 127.5f - 1.0f)
+                inBuf.putFloat((c and 0xFF) / 127.5f - 1.0f)
+            }
+            inBuf.rewind()
+
+            val outArr = Array(1) { FloatArray(10) }
+            synchronized(interp) {
+                interp.run(inBuf, outArr)
+            }
+            var mean10 = 0f
+            for (i in 0 until 10) mean10 += (i + 1) * outArr[0][i]
+            val norm = ((mean10 - 3.6f) / 3.4f).coerceIn(0.15f, 0.99f)
+            AiRuntimeTelemetry.recordSuccess("nima", System.currentTimeMillis() - t0, "電影美學 ${"%.2f".format(mean10)}/10")
+            NimaAestheticResult(mean10, norm, true)
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("nima", e.message ?: "nima infer error")
+            NimaAestheticResult()
+        }
+    }
+
     /** Phase-Serialized Memory Cleanup: releases native model sessions immediately after batch completes (Zero OOM!). */
     @Synchronized
     fun releaseAll() {
         runCatching { yamnetInterpreter?.close() }; yamnetInterpreter = null
+        runCatching { nimaInterpreter?.close() }; nimaInterpreter = null
+        runCatching { faceLandmarker?.close() }; faceLandmarker = null
         runCatching { handLandmarker?.close() }; handLandmarker = null
         runCatching { imageEmbedder?.close() }; imageEmbedder = null
         runCatching { sileroSession?.close() }; sileroSession = null
         runCatching { depthSession?.close() }; depthSession = null
+        runCatching { clipSession?.close() }; clipSession = null
     }
 }

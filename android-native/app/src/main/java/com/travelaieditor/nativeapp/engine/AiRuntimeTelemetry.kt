@@ -24,7 +24,10 @@ object AiRuntimeTelemetry {
     private val statuses = ConcurrentHashMap<String, ModelStatus>()
 
     init {
-        register("yamnet", "YAMNet 521類環境音神經網路", "MediaPipe Audio (TFLite)", "models/yamnet.tflite")
+        register("mobileclip", "MobileCLIP2-S0 零樣本全球語意", "ONNX Runtime (INT8)", "models/mobileclip_s0_vision.onnx")
+        register("face_expr", "Face Landmarker 52維微表情引擎", "MediaPipe Vision (.task)", "models/face_landmarker.task")
+        register("nima", "NIMA 電影構圖美學評分網路", "Native TFLite (FP16)", "models/nima_aesthetic_fp16.tflite")
+        register("yamnet", "YAMNet 521類環境音神經網路", "Native TensorFlow Lite", "models/yamnet.tflite")
         register("hand", "Hand Landmarker 手部21點動作追蹤", "MediaPipe Vision (.task)", "models/hand_landmarker.task")
         register("embedder", "MobileNetV3 神經語意向量引擎", "MediaPipe Vision (TFLite)", "models/mobilenet_v3_large.tflite")
         register("silero_vad", "Silero VAD 人聲與歌詞句界偵測", "ONNX Runtime (CPU/NNAPI)", "models/silero_vad.onnx")
@@ -67,7 +70,7 @@ object AiRuntimeTelemetry {
     }
 
     fun getAllStatuses(): List<ModelStatus> {
-        val order = listOf("yamnet", "hand", "embedder", "silero_vad", "depth", "mlkit", "music_v7")
+        val order = listOf("mobileclip", "face_expr", "nima", "yamnet", "hand", "embedder", "silero_vad", "depth", "mlkit", "music_v7")
         return order.mapNotNull { statuses[it] }
     }
 }

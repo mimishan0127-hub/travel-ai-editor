@@ -600,4 +600,72 @@ class V7EngineVerificationTest {
         assertTrue("Bench swap should substitute wide_hero to break CLOSE_UP monotony!", out.timeline.clips.any { it.videoId == "vb1" })
         assertTrue("Diagnostic stopReason must include transparent pillar breakdown!", out.report.stopReason.contains("卡點") && out.report.stopReason.contains("景別"))
     }
+
+    @Test
+    fun testV10_AllBundledNeuralAssetsAndClipConceptBankExist() {
+        val dir = java.io.File("src/main/assets/models")
+        val required = listOf(
+            "mobileclip_s0_vision.onnx" to 5_000_000L,
+            "clip_concepts.bin" to 50_000L,
+            "clip_concepts.tsv" to 1_000L,
+            "face_landmarker.task" to 2_000_000L,
+            "nima_aesthetic_fp16.tflite" to 3_000_000L,
+            "yamnet.tflite" to 2_000_000L,
+            "hand_landmarker.task" to 5_000_000L,
+            "mobilenet_v3_large.tflite" to 5_000_000L,
+            "silero_vad.onnx" to 1_000_000L,
+            "depth_anything_v2_small.onnx" to 10_000_000L
+        )
+        for ((name, minBytes) in required) {
+            val f = java.io.File(dir, name)
+            assertTrue("Missing v10.0 offline model asset: $name", f.exists() && f.length() >= minBytes)
+        }
+    }
+
+    @Test
+    fun testV10_FifteenThemeNarrativeRecipesAndSmileMicroExpressionBonus() {
+        val titles = com.travelaieditor.nativeapp.model.ContentTheme.entries.flatMap { th ->
+            com.travelaieditor.nativeapp.model.HookStyle.entries.map { hs ->
+                com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.narrativeRecipeTitle(th, hs)
+            }
+        }
+        assertEquals("Must have 15 unique 5x3 theme-narrative recipes!", 15, titles.toSet().size)
+
+        val smiling = SelectClip(
+            id = "sm", videoId = "vsm", uri = dummyUri, displayName = "smile",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, colorTag = ColorTag.YELLOW, rollType = "A",
+            qualityScore = 0.8f, highlightScore = 0.8f, hasPeople = true,
+            personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST,
+            faceExpressionLabel = "😄 開懷大笑", nimaScore10 = 6.8f, summary = "smile"
+        )
+        val blinking = smiling.copy(id = "bl", videoId = "vbl", faceExpressionLabel = "😑 閉眼避開", nimaScore10 = 4.5f)
+        val sSmile = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.editorialScore(smiling, com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT)
+        val sBlink = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.editorialScore(blinking, com.travelaieditor.nativeapp.model.ContentTheme.FRIENDS_HANGOUT)
+        assertTrue("Genuine smile + high NIMA must decisively outscore closed-eyes clip! ($sSmile vs $sBlink)", sSmile > sBlink + 0.30f)
+    }
+
+    @Test
+    fun testV10_SelfReviewResliceAndNarrativeComplianceGate() {
+        val clips = listOf(
+            TimelineClip(selectId = "s1", videoId = "v1", uri = dummyUri, displayName = "c1", sourceDurationSec = 14f, inSec = 0f, outSec = 3f, colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE, sceneGroupId = 1, aestheticScore = 0.55f),
+            TimelineClip(selectId = "s2", videoId = "v2", uri = dummyUri, displayName = "c2", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, colorTag = ColorTag.GREEN, rollType = "B", shotScale = ShotScale.MEDIUM, sceneGroupId = 2, aestheticScore = 0.80f),
+            TimelineClip(selectId = "s3", videoId = "v3", uri = dummyUri, displayName = "c3", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, colorTag = ColorTag.YELLOW, rollType = "A", shotScale = ShotScale.CLOSE_UP, sceneGroupId = 3, aestheticScore = 0.82f)
+        )
+        val betterSliceSameVid = SelectClip(
+            id = "s1_alt", videoId = "v1", uri = dummyUri, displayName = "c1",
+            sourceDurationSec = 14f, inSec = 8f, outSec = 11f, dayIndex = 1, sceneGroupId = 1,
+            colorTag = ColorTag.RED, rollType = "B", qualityScore = 0.94f, highlightScore = 0.94f,
+            aestheticScore = 0.94f, shotScale = ShotScale.WIDE, summary = "better slice"
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 9, hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL, highlightOrderBias = 0.20f),
+            allSelects = listOf(betterSliceSameVid),
+            musicList = emptyList(),
+            targetSec = 9f,
+            maxRounds = 20
+        )
+        val grps = out.timeline.clips.map { it.sceneGroupId }
+        assertTrue("Strict chronological chapters must remain monotonic: $grps", grps == grps.sorted())
+        assertTrue("v10.0 self-review must achieve high calibrated score (>= 85) on clean timeline (got ${out.score})!", out.score >= 85)
+    }
 }

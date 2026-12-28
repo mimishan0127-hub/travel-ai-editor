@@ -974,12 +974,14 @@ private fun MusicFineTunePanel(
                     val sugMatch = music.startSuggestions.firstOrNull { sg ->
                         abs(sg.startSec - barSec) <= max(0.9f, barSpan * 0.65f)
                     }
-                    // v9.0 Unified Cut-Cue Waveform Colors (100% synced with bottom timeline MusicItem.cutCues!)
-                    val hasSCue = music.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX && abs(it.timeSec - barSec) <= max(0.65f, barSpan * 0.65f) }
+                    // v10.0 Unified Cut-Cue Waveform Colors (Red=S-tier Drop/Stutter, Purple=Vocal Surge High-Note, Gold=A-tier Downbeat!)
+                    val hasVocalSurge = music.cutCues.any { it.kind == "vocal_surge" && abs(it.timeSec - barSec) <= max(0.65f, barSpan * 0.65f) }
+                    val hasSCue = music.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX && it.kind != "vocal_surge" && abs(it.timeSec - barSec) <= max(0.65f, barSpan * 0.65f) }
                     val hasACue = music.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE && abs(it.timeSec - barSec) <= barSpan * 0.55f }
                     val barColor = when {
                         isUserAnchorBar -> Color(0xFF38BDF8)
                         sugMatch != null -> Color(sugMatch.colorHex)
+                        hasVocalSurge -> Color(0xFFA855F7) // v10.0 Purple: Singer Vocal Surge / Soaring High-Note!
                         hasSCue || isRapidBurstBar -> Color(0xFFFF5C72) // Unified Red/Coral S-tier climax/stutter
                         isStutterBar -> Color(0xFFC084FC)
                         isDynamicShiftBar -> Color(0xFF4ADE80)

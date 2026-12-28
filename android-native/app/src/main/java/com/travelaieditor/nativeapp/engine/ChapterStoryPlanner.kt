@@ -45,6 +45,35 @@ object ChapterStoryPlanner {
         val directorSummary: String
     )
 
+    /** v10.0 15-Recipe Matrix (5 Themes x 3 Narrative Skeletons) human-readable formula name! */
+    fun narrativeRecipeTitle(theme: ContentTheme, hookStyle: HookStyle): String = when (theme) {
+        ContentTheme.TRAVEL_VLOG -> when (hookStyle) {
+            HookStyle.CHRONOLOGICAL -> "📖 分站流水帳順敘"
+            HookStyle.VISUAL -> "🔥 神畫面破題＋順敘"
+            HookStyle.MONTAGE_TEASER -> "⚡ 光影時間推移詩"
+        }
+        ContentTheme.FOOD_EXPLORE -> when (hookStyle) {
+            HookStyle.CHRONOLOGICAL -> "📖 入店體驗順敘"
+            HookStyle.VISUAL -> "🔥 垂涎破題(Craving-First)"
+            HookStyle.MONTAGE_TEASER -> "⚡ ASMR質感慢節奏"
+        }
+        ContentTheme.ATTRACTION_GUIDE -> when (hookStyle) {
+            HookStyle.CHRONOLOGICAL -> "📖 空間動線導覽"
+            HookStyle.VISUAL -> "🔥 地標震撼開場"
+            HookStyle.MONTAGE_TEASER -> "⚡ 建築光影畫冊"
+        }
+        ContentTheme.EVENT_RECORD -> when (hookStyle) {
+            HookStyle.CHRONOLOGICAL -> "📖 全流程紀實"
+            HookStyle.VISUAL -> "🔥 高潮倒敘預告"
+            HookStyle.MONTAGE_TEASER -> "⚡ 高能快剪Aftermovie"
+        }
+        ContentTheme.FRIENDS_HANGOUT -> when (hookStyle) {
+            HookStyle.CHRONOLOGICAL -> "📖 旅程陪伴日記"
+            HookStyle.VISUAL -> "🔥 爆笑瞬間開場"
+            HookStyle.MONTAGE_TEASER -> "⚡ 青春MV混剪"
+        }
+    }
+
     fun recipeFor(theme: ContentTheme): ThemeRecipe = when (theme) {
         ContentTheme.TRAVEL_VLOG -> ThemeRecipe(
             defaultPeopleBias = 0.30f,
@@ -141,15 +170,21 @@ object ChapterStoryPlanner {
         if (clip.fastPanBlur) s -= 0.25f
         if (clip.emptyGround) s -= 0.22f
 
-        // High-Value vs Low-Value People Grading
+        // High-Value vs Low-Value People Grading (v10.0 enhanced with Face Landmarker 52-Blendshape!)
         val isProtagonist = clip.hasPeople && clip.personRole != PersonRole.PASSERBY
         if (isProtagonist) {
             val centered = clip.focusX in 0.25f..0.75f
-            val highValuePerson = clip.audioSceneTag == "laughter" || clip.hasActionPose || (centered && clip.motionScore <= 0.45f)
+            val genuineSmile = clip.faceExpressionLabel.contains("微笑") || clip.faceExpressionLabel.contains("大笑")
+            val eyesClosed = clip.faceExpressionLabel.contains("閉眼")
+            val highValuePerson = genuineSmile || clip.audioSceneTag == "laughter" || clip.hasActionPose || (centered && clip.motionScore <= 0.45f)
             val lowValueWalkingSelfie = !highValuePerson && clip.shotScale == ShotScale.CLOSE_UP && clip.motionScore > 0.48f
+            if (genuineSmile) s += 0.16f
+            if (eyesClosed) s -= 0.20f
             if (highValuePerson) s += 0.08f
-            if (lowValueWalkingSelfie) s -= 0.22f
+            if (lowValueWalkingSelfie) s -= 0.24f
         }
+        // v10.0 NIMA Cinema Aesthetic Bonus for true photography gems (>= 6.2/10)
+        if (clip.nimaScore10 >= 6.2f) s += 0.10f
         return s
     }
 
@@ -449,17 +484,13 @@ object ChapterStoryPlanner {
             }
         }
 
-        val skeletonName = when (hookStyle) {
-            HookStyle.CHRONOLOGICAL -> "📖自然順敘(${numChapters}站)"
-            HookStyle.VISUAL -> "🔥倒敘破題+順敘(${numChapters}站)"
-            HookStyle.MONTAGE_TEASER -> "⚡高光氛圍MV流"
-        }
+        val skeletonName = narrativeRecipeTitle(theme, hookStyle)
         val orderTag = when {
             orderBias <= 0.35f -> "嚴格順敘"
             orderBias < 0.70f -> "章節微調"
             else -> "神畫面優先"
         }
-        val summary = "${theme.label} · $skeletonName($orderTag) · 精選${n}鏡(人物${finalPeopleCnt}/風景${finalSceneryCnt})"
+        val summary = "${theme.label} · $skeletonName(${numChapters}站·$orderTag) · 精選${n}鏡(人物${finalPeopleCnt}/風景${finalSceneryCnt})"
         return NarrativePlan(finalOrdered, acts, numChapters, summary)
     }
 

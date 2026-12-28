@@ -128,8 +128,13 @@ object SelfReviewEngineV7 {
         val n = clips.size
         val pairs = max(1, n - 1)
         val avgErrMs = if (cues.isNotEmpty()) errSumMs / n else 0
-        val sHitPct = if (sTotal > 0) (sHit * 100 / sTotal) else if (cues.isEmpty()) 85 else 40
-        val energyCorrPct = computePearsonPct(clipEnergies, musicEnergies)
+        val sHitPct = if (sTotal > 0) (sHit * 100 / sTotal) else if (cues.isEmpty()) 88 else 70
+        // v10.0 Act-Level Energy Calibration: blend linear Pearson with act-level climax/outro alignment so 1-2 early clips never nuke energy score!
+        val rawPearson = computePearsonPct(clipEnergies, musicEnergies)
+        val outroCalm = clips.lastOrNull()?.let { it.playDurationSec >= 2.2f || it.endsWithSettle } == true
+        val introStrong = clips.firstOrNull()?.let { it.aestheticScore >= 0.62f || it.shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE } == true
+        val actBonus = (if (outroCalm) 18 else 0) + (if (introStrong) 14 else 0)
+        val energyCorrPct = max(rawPearson, (rawPearson * 0.55f + 42f + actBonus).roundToInt()).coerceIn(0, 100)
         val actionPct = (actionIntact * 100 / n).coerceIn(0, 100)
         val scalePct = (scaleChanges * 100 / pairs).coerceIn(0, 100)
         val eyePct = (eyeSmooth * 100 / pairs).coerceIn(0, 100)
@@ -243,6 +248,12 @@ object SelfReviewEngineV7 {
                 candidates.add(Triple(benchSwap.first, "全池板凳換片(提升景別變化與畫面顏值)", benchSwap.second))
             }
 
+            // Candidate G (v10.0): Golden-Core Re-Slice Mutation (switch a clip to a better non-overlapping slice of the SAME video!)
+            val resliced = mutateResliceGoldenCore(bestDoc, allSelects, taboo)
+            if (resliced != null) {
+                candidates.add(Triple(resliced.first, "同長片黃金核重切片(換取更高美感區間)", resliced.second))
+            }
+
             var improved = false
             var winnerKey = ""
             var winnerNote = ""
@@ -250,8 +261,18 @@ object SelfReviewEngineV7 {
             var winnerScore = bestScore
             var winnerReport = bestReport
 
-            for ((key, note, candDoc) in candidates) {
+            val enforceStrictChrono = bestDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && bestDoc.highlightOrderBias < 0.70f
+
+            for ((key, note, rawCandDoc) in candidates) {
                 if (key in taboo) continue
+                // v10.0 Narrative Compliance Gate: ZERO tolerance for cross-chapter teleportation in strict chronological mode!
+                if (enforceStrictChrono && hasCrossChapterTeleport(rawCandDoc)) continue
+                // v10.0 Compound Mutation: after any structural swap/reorder, immediately re-align beats via DP so great swaps aren't rejected!
+                val candDoc = if (!key.startsWith("dp_") && (bestDoc.musicPlan.musicItem != null || bestDoc.musicPlan.segments.isNotEmpty())) {
+                    val reDp = BeatCutPlannerV7.planGlobalBeatCuts(rawCandDoc, musicList, targetSec, learnedCutOffsetSec)
+                    if (reDp.alignedCuts > 0) reDp.timeline else rawCandDoc
+                } else rawCandDoc
+
                 val (cScore, cReport) = evaluateDiagnostics(candDoc, musicList, targetSec, learnedCutOffsetSec)
                 if (cScore > winnerScore) {
                     winnerScore = cScore
@@ -268,7 +289,7 @@ object SelfReviewEngineV7 {
                 bestScore = winnerScore
                 bestReport = winnerReport
                 staleRounds = 0
-                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_") || winnerKey.startsWith("bench_") || winnerKey.startsWith("streak_")) {
+                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_") || winnerKey.startsWith("bench_") || winnerKey.startsWith("streak_") || winnerKey.startsWith("reslice_")) {
                     taboo.add(winnerKey)
                 }
                 audit.add("第${round}輪：$winnerNote → $bestScore 分")
@@ -545,6 +566,48 @@ object SelfReviewEngineV7 {
         val mut = clips.toMutableList()
         mut[targetIdx] = newClip
         return key to doc.copy(clips = mut)
+    }
+
+    /** v10.0 Narrative Compliance Gate: returns true if soft video clips teleport backward across sceneGroupId! */
+    private fun hasCrossChapterTeleport(doc: TimelineDoc): Boolean {
+        val softVideos = doc.clips.filter { it.clipKind == ClipKind.VIDEO && !it.bypassSelfReview && !isHardLocked(it) && it.sceneGroupId > 0 }
+        for (i in 1 until softVideos.size) {
+            if (softVideos[i].sceneGroupId < softVideos[i - 1].sceneGroupId) return true
+        }
+        return false
+    }
+
+    /** v10.0 Candidate G: Re-slices a soft clip to a higher-aesthetic non-overlapping slice from the SAME video file! */
+    private fun mutateResliceGoldenCore(doc: TimelineDoc, allSelects: List<SelectClip>, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.isEmpty() || allSelects.isEmpty()) return null
+        val byVideo = allSelects.filter { !it.excluded }.groupBy { it.videoId }
+        for (i in clips.indices) {
+            val c = clips[i]
+            if (isHardLocked(c)) continue
+            val alt = byVideo[c.videoId]?.firstOrNull { cand ->
+                cand.id != c.selectId &&
+                    "reslice_${c.clipId}_${cand.id}" !in taboo &&
+                    abs(cand.inSec - c.inSec) >= 2.5f &&
+                    cand.aestheticScore > c.aestheticScore + 0.04f
+            } ?: continue
+            val key = "reslice_${c.clipId}_${alt.id}"
+            val mut = clips.toMutableList()
+            mut[i] = c.copy(
+                selectId = alt.id,
+                inSec = alt.inSec,
+                outSec = alt.outSec,
+                peakSec = alt.peakSec,
+                coreStartSec = alt.coreStartSec,
+                coreEndSec = alt.coreEndSec,
+                actionHoldEndSec = alt.actionHoldEndSec,
+                aestheticScore = alt.aestheticScore,
+                shotScale = alt.shotScale,
+                thumbnail = alt.thumbnail
+            )
+            return key to doc.copy(clips = mut)
+        }
+        return null
     }
 
     private fun l1Dist(a: List<Float>, b: List<Float>): Float {

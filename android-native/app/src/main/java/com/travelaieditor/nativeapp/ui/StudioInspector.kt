@@ -249,7 +249,7 @@ private fun AiDirectorSection(
                         StudioPill(
                             label = th.label,
                             selected = doc.theme == th,
-                            onClick = { vm.updateTimeline { it.copy(theme = th) } }
+                            onClick = { vm.applyThemeRecipe(th) }
                         )
                     }
                 }
@@ -437,15 +437,15 @@ private fun AiDirectorSection(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("開場敘事方式（3 種高辨識度結構）", fontSize = 11.sp, color = MutedText)
+                        Text("敘事骨架（與上方 5 大題材自由混搭）", fontSize = 11.sp, color = MutedText)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
-                                HookStyle.CHRONOLOGICAL to "自然順敘開場",
-                                HookStyle.VISUAL to "🔥 倒敘王牌開場",
-                                HookStyle.MONTAGE_TEASER to "⚡ 快閃3鏡預告"
+                                HookStyle.CHRONOLOGICAL to "📖 自然順敘（分站故事）",
+                                HookStyle.VISUAL to "🔥 倒敘破題＋順敘",
+                                HookStyle.MONTAGE_TEASER to "⚡ 高光氛圍 MV 流"
                             ).forEach { (hk, lbl) ->
                                 StudioPill(
                                     label = lbl,
@@ -974,13 +974,16 @@ private fun MusicFineTunePanel(
                     val sugMatch = music.startSuggestions.firstOrNull { sg ->
                         abs(sg.startSec - barSec) <= max(0.9f, barSpan * 0.65f)
                     }
+                    // v9.0 Unified Cut-Cue Waveform Colors (100% synced with bottom timeline MusicItem.cutCues!)
+                    val hasSCue = music.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.S_CLIMAX && abs(it.timeSec - barSec) <= max(0.65f, barSpan * 0.65f) }
+                    val hasACue = music.cutCues.any { it.tier == com.travelaieditor.nativeapp.model.CutCueTier.A_PHRASE && abs(it.timeSec - barSec) <= barSpan * 0.55f }
                     val barColor = when {
                         isUserAnchorBar -> Color(0xFF38BDF8)
                         sugMatch != null -> Color(sugMatch.colorHex)
-                        isRapidBurstBar -> DangerRed
+                        hasSCue || isRapidBurstBar -> Color(0xFFFF5C72) // Unified Red/Coral S-tier climax/stutter
                         isStutterBar -> Color(0xFFC084FC)
                         isDynamicShiftBar -> Color(0xFF4ADE80)
-                        isDropBar -> AmberAccent
+                        isDropBar || (inWindow && hasACue) -> AmberAccent // Unified Gold A-tier downbeat/phrase
                         inWindow && hasStrongDrum -> Color(0xFFFDE047)
                         inWindow -> TealAccent
                         else -> Color(0xFF28334A)

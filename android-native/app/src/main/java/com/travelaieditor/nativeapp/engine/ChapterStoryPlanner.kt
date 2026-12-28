@@ -1,0 +1,399 @@
+package com.travelaieditor.nativeapp.engine
+
+import com.travelaieditor.nativeapp.model.ColorTag
+import com.travelaieditor.nativeapp.model.ContentTheme
+import com.travelaieditor.nativeapp.model.HookStyle
+import com.travelaieditor.nativeapp.model.LightingMood
+import com.travelaieditor.nativeapp.model.PersonRole
+import com.travelaieditor.nativeapp.model.SelectClip
+import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.SubjectType
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * v9.0 Chapter-Coherent Narrative & 5-Theme Director Planner:
+ * Replaces scattered legacy ad-hoc sorting with strict professional film-editing grammar:
+ * 1. Five genuinely distinct Theme Recipes (TRAVEL_VLOG, FOOD_EXPLORE, ATTRACTION_GUIDE, EVENT_RECORD, FRIENDS_HANGOUT)
+ *    with tailored subject weights, default people quotas, and original audio policies.
+ * 2. Three orthogonal, strictly enforced Narrative Skeletons:
+ *    - CHRONOLOGICAL: Strict Day -> Stop/Chapter order (ZERO cross-chapter teleportation!),
+ *      balanced per-chapter budget, and intra-chapter Establishing -> Action/Medium -> Detail/Close-Up grammar!
+ *    - VISUAL (Flash-Forward Hook + Chronological): Pulls the single strongest theme-appropriate Hero Hook
+ *      to Slot 0, then strictly obeys Chronological Chapter-by-Chapter flow from Slot 1 onward!
+ *    - MONTAGE_TEASER (Pure MV Mood Flow): Breaks chronology cleanly into Lighting/Color-Mood progression
+ *      (Daylight -> Indoor Warm -> Golden Hour -> Night) + rising energy arc!
+ * 3. High-Value vs Low-Value People Grading: rewards smiles, dual interaction, hand actions, laughter;
+ *    penalizes unsmiling shaky edge-cropped walking selfies!
+ */
+object ChapterStoryPlanner {
+
+    data class ThemeRecipe(
+        val defaultPeopleBias: Float,
+        val defaultHookStyle: HookStyle,
+        val keepAudioPriority: Boolean,
+        val subjectWeights: Map<SubjectType, Float>
+    )
+
+    data class NarrativePlan(
+        val orderedClips: List<SelectClip>,
+        val actLabels: List<String>,
+        val chapterCount: Int,
+        val directorSummary: String
+    )
+
+    fun recipeFor(theme: ContentTheme): ThemeRecipe = when (theme) {
+        ContentTheme.TRAVEL_VLOG -> ThemeRecipe(
+            defaultPeopleBias = 0.30f,
+            defaultHookStyle = HookStyle.CHRONOLOGICAL,
+            keepAudioPriority = false,
+            subjectWeights = mapOf(
+                SubjectType.ARCHITECTURE_LANDMARK to 0.24f,
+                SubjectType.NATURE_SCENERY to 0.24f,
+                SubjectType.NATURE_WATER to 0.24f,
+                SubjectType.PEOPLE_INTERACTION to 0.14f,
+                SubjectType.FOOD_SHOP to 0.14f,
+                SubjectType.TRANSPORT_RIDE to 0.12f,
+                SubjectType.CRAFT_SOUVENIR to 0.10f,
+                SubjectType.AMBIENT_BROLL to 0.08f
+            )
+        )
+        ContentTheme.FOOD_EXPLORE -> ThemeRecipe(
+            defaultPeopleBias = 0.25f,
+            defaultHookStyle = HookStyle.VISUAL, // Craving-First: top food shot in first 2-3s, then chronological!
+            keepAudioPriority = true,
+            subjectWeights = mapOf(
+                SubjectType.FOOD_SHOP to 0.42f,
+                SubjectType.SHOP_CAFE to 0.24f,
+                SubjectType.CRAFT_SOUVENIR to 0.14f,
+                SubjectType.PEOPLE_INTERACTION to 0.12f,
+                SubjectType.ARCHITECTURE_LANDMARK to 0.04f,
+                SubjectType.AMBIENT_BROLL to 0.02f
+            )
+        )
+        ContentTheme.ATTRACTION_GUIDE -> ThemeRecipe(
+            defaultPeopleBias = 0.15f,
+            defaultHookStyle = HookStyle.CHRONOLOGICAL,
+            keepAudioPriority = false,
+            subjectWeights = mapOf(
+                SubjectType.ARCHITECTURE_LANDMARK to 0.40f,
+                SubjectType.NATURE_SCENERY to 0.34f,
+                SubjectType.NATURE_WATER to 0.32f,
+                SubjectType.CRAFT_SOUVENIR to 0.18f,
+                SubjectType.AMBIENT_BROLL to 0.12f,
+                SubjectType.PEOPLE_INTERACTION to -0.10f
+            )
+        )
+        ContentTheme.EVENT_RECORD -> ThemeRecipe(
+            defaultPeopleBias = 0.45f,
+            defaultHookStyle = HookStyle.VISUAL,
+            keepAudioPriority = true,
+            subjectWeights = mapOf(
+                SubjectType.ACTIVITY_EVENT to 0.40f,
+                SubjectType.PEOPLE_INTERACTION to 0.26f,
+                SubjectType.CRAFT_SOUVENIR to 0.16f,
+                SubjectType.ARCHITECTURE_LANDMARK to 0.12f,
+                SubjectType.FOOD_SHOP to 0.12f
+            )
+        )
+        ContentTheme.FRIENDS_HANGOUT -> ThemeRecipe(
+            defaultPeopleBias = 0.65f,
+            defaultHookStyle = HookStyle.CHRONOLOGICAL,
+            keepAudioPriority = true,
+            subjectWeights = mapOf(
+                SubjectType.PEOPLE_INTERACTION to 0.42f,
+                SubjectType.FOOD_SHOP to 0.20f,
+                SubjectType.ACTIVITY_EVENT to 0.20f,
+                SubjectType.SHOP_CAFE to 0.16f,
+                SubjectType.ARCHITECTURE_LANDMARK to 0.06f
+            )
+        )
+    }
+
+    /**
+     * Evaluates a clip's true editorial value for the selected theme.
+     * Explicitly separates High-Value People shots (smiles, actions, laughter, centered)
+     * from Low-Value Walking Selfies (shaky, edge-cropped, unsmiling).
+     */
+    fun editorialScore(clip: SelectClip, theme: ContentTheme): Float {
+        val recipe = recipeFor(theme)
+        var s = clip.highlightScore * 0.45f + clip.aestheticScore * 0.30f + clip.qualityScore * 0.25f
+        s += recipe.subjectWeights[clip.subjectType] ?: 0f
+
+        if (clip.mustInclude) s += 2.0f
+        if (clip.colorTag == ColorTag.RED) s += 0.12f
+        if (clip.endsWithSettle) s += 0.08f
+        if (clip.exclamationSec >= 0f || clip.audioSceneTag == "laughter") {
+            s += if (theme == ContentTheme.FRIENDS_HANGOUT || theme == ContentTheme.EVENT_RECORD) 0.18f else 0.08f
+        }
+        if (clip.hasActionPose) {
+            s += if (theme == ContentTheme.FOOD_EXPLORE || theme == ContentTheme.EVENT_RECORD) 0.16f else 0.07f
+        }
+        if (clip.detectedSignText.isNotBlank() && (theme == ContentTheme.ATTRACTION_GUIDE || theme == ContentTheme.FOOD_EXPLORE)) {
+            s += 0.10f
+        }
+        if (clip.shallowDepthScore >= 0.68f) s += 0.06f
+        if (abs(clip.horizonTiltDeg) >= 13f) s -= 0.14f
+        if (clip.fastPanBlur) s -= 0.25f
+        if (clip.emptyGround) s -= 0.22f
+
+        // High-Value vs Low-Value People Grading
+        val isProtagonist = clip.hasPeople && clip.personRole != PersonRole.PASSERBY
+        if (isProtagonist) {
+            val centered = clip.focusX in 0.25f..0.75f
+            val highValuePerson = clip.audioSceneTag == "laughter" || clip.hasActionPose || (centered && clip.motionScore <= 0.45f)
+            val lowValueWalkingSelfie = !highValuePerson && clip.shotScale == ShotScale.CLOSE_UP && clip.motionScore > 0.48f
+            if (highValuePerson) s += 0.08f
+            if (lowValueWalkingSelfie) s -= 0.22f
+        }
+        return s
+    }
+
+    /**
+     * Strictly plans the narrative sequence according to Theme Recipe + HookStyle Skeleton + People Quota.
+     */
+    fun planNarrative(
+        clusteredSelects: List<SelectClip>,
+        theme: ContentTheme,
+        hookStyle: HookStyle,
+        peopleFocusBias: Float,
+        targetClipCount: Int,
+        variationSeed: Int = 0
+    ): NarrativePlan {
+        val usable = clusteredSelects.filter { !it.excluded && it.subjectType != SubjectType.NO_SUBJECT_DEFECT }
+        if (usable.isEmpty()) return NarrativePlan(emptyList(), emptyList(), 0, "無可用素材")
+
+        val wantTotal = targetClipCount.coerceIn(3, usable.size)
+        val peopleBias = peopleFocusBias.coerceIn(0f, 1f)
+        val wantPeople = (wantTotal * peopleBias).roundToInt().coerceIn(0, wantTotal)
+        val wantScenery = (wantTotal - wantPeople).coerceAtLeast(0)
+
+        fun isPersonShot(c: SelectClip): Boolean =
+            c.personRole == PersonRole.PROTAGONIST || c.personRole == PersonRole.SUPPORTING ||
+                (c.hasPeople && c.personRole != PersonRole.PASSERBY)
+
+        // Subtle deterministic jitter for variationSeed > 0 so "🎲 變奏" explores real alternate takes without breaking grammar!
+        fun seededScore(c: SelectClip): Float {
+            val base = editorialScore(c, theme)
+            if (variationSeed == 0) return base
+            val h = ((c.id.hashCode() * 31 + variationSeed * 17) and 0x7FFF) / 32768f
+            return base + (h - 0.5f) * 0.14f
+        }
+
+        // Deduplicate near-identical shots inside each chapter first (using 64D cosine similarity!)
+        val chaptersChrono = usable
+            .groupBy { it.dayIndex to it.sceneGroupId }
+            .entries
+            .sortedWith(compareBy<Map.Entry<Pair<Int, Int>, List<SelectClip>>> { it.key.first }.thenBy { it.key.second })
+            .map { (_, list) -> dedupWithinChapter(list.sortedByDescending { seededScore(it) }) }
+            .filter { it.isNotEmpty() }
+
+        val numChapters = chaptersChrono.size.coerceAtLeast(1)
+
+        // Step 1: Balanced Per-Chapter Quota Allocation (every visited stop gets fair representation!)
+        val basePerChapter = (wantTotal / numChapters).coerceIn(1, 4)
+        val chosenByChapter = MutableList(numChapters) { mutableListOf<SelectClip>() }
+        val usedVideoIds = mutableSetOf<String>()
+        var pickedPeopleCnt = 0
+        var pickedSceneryCnt = 0
+
+        fun tryAddClip(chIdx: Int, clip: SelectClip, enforceQuota: Boolean): Boolean {
+            if (clip.videoId in usedVideoIds && !clip.mustInclude) return false
+            val person = isPersonShot(clip)
+            if (enforceQuota && !clip.mustInclude) {
+                if (person && pickedPeopleCnt >= wantPeople) return false
+                if (!person && pickedSceneryCnt >= wantScenery) return false
+            }
+            // Prevent >2 identical-scale walking selfies in the same chapter
+            if (person && chosenByChapter[chIdx].count { isPersonShot(it) } >= max(2, basePerChapter) && peopleBias < 0.75f) {
+                return false
+            }
+            chosenByChapter[chIdx].add(clip)
+            usedVideoIds.add(clip.videoId)
+            if (person) pickedPeopleCnt++ else pickedSceneryCnt++
+            return true
+        }
+
+        // Pass 1A: Always include user-marked mustInclude clips in their true chapter!
+        chaptersChrono.forEachIndexed { chIdx, list ->
+            list.filter { it.mustInclude }.forEach { tryAddClip(chIdx, it, enforceQuota = false) }
+        }
+
+        // Pass 1B: Guarantee every chapter gets an Establishing WIDE/Medium + Experience/Detail up to basePerChapter!
+        chaptersChrono.forEachIndexed { chIdx, list ->
+            if (chosenByChapter[chIdx].size >= basePerChapter) return@forEachIndexed
+            // First try to pick an Establishing shot (WIDE or non-people) for this stop
+            val est = list.firstOrNull { !isPersonShot(it) && it.shotScale == ShotScale.WIDE && it.videoId !in usedVideoIds }
+                ?: list.firstOrNull { !isPersonShot(it) && it.videoId !in usedVideoIds }
+            if (est != null && chosenByChapter[chIdx].size < basePerChapter) {
+                tryAddClip(chIdx, est, enforceQuota = true)
+            }
+            for (cand in list) {
+                if (chosenByChapter[chIdx].size >= basePerChapter) break
+                tryAddClip(chIdx, cand, enforceQuota = true)
+            }
+        }
+
+        // Pass 1C: Fill remaining slots up to wantTotal prioritizing highest editorialScore while honoring people/scenery quota!
+        val allRemaining = chaptersChrono.flatMapIndexed { chIdx, list -> list.map { chIdx to it } }
+            .sortedByDescending { (_, c) -> seededScore(c) }
+        for ((chIdx, cand) in allRemaining) {
+            if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+            tryAddClip(chIdx, cand, enforceQuota = true)
+        }
+        // Pass 1D: Safety fill if strict quota ran out of one pool (e.g. user requested 0% people but only has 5 scenery clips for 20 slots)
+        if (pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
+            for ((chIdx, cand) in allRemaining) {
+                if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+                tryAddClip(chIdx, cand, enforceQuota = false)
+            }
+        }
+
+        // Step 2: Order Strictly According to Selected Narrative Skeleton!
+        val finalOrdered: MutableList<SelectClip> = when (hookStyle) {
+            HookStyle.MONTAGE_TEASER -> {
+                // Pure MV Mood Flow: Lighting/Color-Mood progression (Day -> Indoor -> Golden -> Night) + Rising Energy!
+                val flat = chosenByChapter.flatten()
+                val byLighting = flat.sortedWith(
+                    compareBy<SelectClip> { it.lightingMood.order }
+                        .thenBy { it.colorTemp }
+                        .thenBy { seededScore(it) }
+                ).toMutableList()
+                enforceCinematicCloser(byLighting, theme, peopleBias)
+                byLighting
+            }
+            HookStyle.CHRONOLOGICAL, HookStyle.VISUAL -> {
+                // STRICT Chapter Coherence: each stop stays together as an intact Mini-Story Block!
+                // Inside each chapter: Establishing (WIDE) -> Medium/Action -> Close-Up/Detail!
+                val chapterBlocks = chosenByChapter.map { chClips ->
+                    orderWithinChapterGrammar(chClips, theme, ::seededScore)
+                }.filter { it.isNotEmpty() }.toMutableList()
+
+                // Relocate an isolated all-NIGHT chapter sandwiched between daytime chapters to the evening tail!
+                val nightBlocks = mutableListOf<List<SelectClip>>()
+                val nonNightBlocks = mutableListOf<List<SelectClip>>()
+                chapterBlocks.forEach { blk ->
+                    val mostlyNight = blk.count { it.lightingMood == LightingMood.NIGHT } > blk.size / 2
+                    if (mostlyNight) nightBlocks.add(blk) else nonNightBlocks.add(blk)
+                }
+                val stitched = (nonNightBlocks + nightBlocks).flatten().toMutableList()
+
+                // If VISUAL (Flash-Forward Hook + Chronological): pull the #1 theme-appropriate Hero Hook to Slot 0!
+                if (hookStyle == HookStyle.VISUAL && stitched.size >= 4) {
+                    val hookIdx = stitched.indices.maxByOrNull { idx ->
+                        val c = stitched[idx]
+                        seededScore(c) + when (theme) {
+                            ContentTheme.FOOD_EXPLORE -> if (c.subjectType == SubjectType.FOOD_SHOP) 0.45f else 0f
+                            ContentTheme.ATTRACTION_GUIDE -> if (c.shotScale == ShotScale.WIDE) 0.35f else 0f
+                            ContentTheme.FRIENDS_HANGOUT -> if (c.audioSceneTag == "laughter" || isPersonShot(c)) 0.35f else 0f
+                            else -> if (c.colorTag == ColorTag.RED || c.shotScale == ShotScale.WIDE) 0.25f else 0f
+                        }
+                    } ?: 0
+                    if (hookIdx > 0) {
+                        val hero = stitched.removeAt(hookIdx)
+                        stitched.add(0, hero)
+                    }
+                }
+                enforceCinematicCloser(stitched, theme, peopleBias)
+                stitched
+            }
+        }
+
+        // Step 3: Assign meaningful 4-Act Labels aligned to real story position
+        val n = finalOrdered.size
+        val acts = finalOrdered.mapIndexed { idx, _ ->
+            when {
+                idx == 0 && hookStyle == HookStyle.VISUAL -> "🔥 倒敘破題 Hook"
+                idx == 0 -> "第1幕 開場建立"
+                idx == n - 1 -> "第4幕 餘韻收尾"
+                idx < (n * 0.25f).roundToInt().coerceAtLeast(1) -> "第1幕 啟程"
+                idx < (n * 0.62f).roundToInt() -> "第2幕 探索體驗"
+                idx < (n * 0.85f).roundToInt() -> "第3幕 副歌高潮"
+                else -> "第4幕 呼吸沉澱"
+            }
+        }
+
+        val skeletonName = when (hookStyle) {
+            HookStyle.CHRONOLOGICAL -> "📖自然順敘(${numChapters}站)"
+            HookStyle.VISUAL -> "🔥倒敘破題+順敘(${numChapters}站)"
+            HookStyle.MONTAGE_TEASER -> "⚡高光氛圍MV流"
+        }
+        val summary = "${theme.label} · $skeletonName · 精選${n}鏡(人物${pickedPeopleCnt}/風景${pickedSceneryCnt})"
+        return NarrativePlan(finalOrdered, acts, numChapters, summary)
+    }
+
+    /**
+     * Strict Intra-Chapter Cinema Grammar:
+     * Establishing (WIDE) -> Medium / People Action -> Close-Up / Detail (food, craft, smile).
+     * Never breaks chapter boundaries!
+     */
+    private fun orderWithinChapterGrammar(
+        clips: List<SelectClip>,
+        theme: ContentTheme,
+        scoreFn: (SelectClip) -> Float
+    ): List<SelectClip> {
+        if (clips.size <= 1) return clips
+        val wides = clips.filter { it.shotScale == ShotScale.WIDE }.sortedByDescending(scoreFn).toMutableList()
+        val mediums = clips.filter { it.shotScale == ShotScale.MEDIUM }.sortedByDescending(scoreFn).toMutableList()
+        val closeups = clips.filter { it.shotScale == ShotScale.CLOSE_UP }.sortedByDescending(scoreFn).toMutableList()
+
+        val ordered = mutableListOf<SelectClip>()
+        // Food Explore can lead a stop with storefront (wide/med) -> food close-up -> eating smile
+        while (wides.isNotEmpty() || mediums.isNotEmpty() || closeups.isNotEmpty()) {
+            if (wides.isNotEmpty()) ordered.add(wides.removeAt(0))
+            if (mediums.isNotEmpty()) ordered.add(mediums.removeAt(0))
+            if (closeups.isNotEmpty()) ordered.add(closeups.removeAt(0))
+        }
+        // Within the same chapter, ensure night shots stay at the end of the chapter
+        return ordered.sortedBy { if (it.lightingMood == LightingMood.NIGHT) 1 else 0 }
+    }
+
+    private fun enforceCinematicCloser(list: MutableList<SelectClip>, theme: ContentTheme, peopleBias: Float) {
+        if (list.size < 4 || peopleBias >= 0.85f) return
+        val last = list.last()
+        val badCloser = last.hasPeople && last.shotScale == ShotScale.CLOSE_UP && last.motionScore > 0.42f
+        if (!badCloser) return
+        // Only swap within the final chapter/tail so we don't teleport from Day 1 to the ending!
+        val tailStart = max(1, list.size - 4)
+        val bestTail = (tailStart until list.lastIndex)
+            .filter { !list[it].hasPeople && (list[it].shotScale == ShotScale.WIDE || list[it].endsWithSettle) }
+            .maxByOrNull { editorialScore(list[it], theme) }
+        if (bestTail != null) {
+            val tmp = list[list.lastIndex]
+            list[list.lastIndex] = list[bestTail]
+            list[bestTail] = tmp
+        }
+    }
+
+    private fun dedupWithinChapter(sortedDesc: List<SelectClip>): List<SelectClip> {
+        val kept = mutableListOf<SelectClip>()
+        for (cand in sortedDesc) {
+            if (cand.mustInclude) {
+                kept.add(cand)
+                continue
+            }
+            val isDup = kept.any { prev ->
+                prev.videoId == cand.videoId ||
+                    (prev.semanticSig.isNotEmpty() && cand.semanticSig.isNotEmpty() && semanticDist(prev.semanticSig, cand.semanticSig) <= 0.14f)
+            }
+            if (!isDup) kept.add(cand)
+        }
+        return kept
+    }
+
+    private fun semanticDist(a: List<Float>, b: List<Float>): Float {
+        val n = min(a.size, b.size)
+        if (n == 0) return 1f
+        if (n >= 48) {
+            var dot = 0f; var na = 0f; var nb = 0f
+            for (i in 0 until n) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
+            return (1f - (dot / sqrt((na * nb).coerceAtLeast(1e-6f))).coerceIn(-1f, 1f)).coerceIn(0f, 1f)
+        }
+        var s = 0f
+        for (i in 0 until n) s += abs(a[i] - b[i])
+        return s / n
+    }
+}

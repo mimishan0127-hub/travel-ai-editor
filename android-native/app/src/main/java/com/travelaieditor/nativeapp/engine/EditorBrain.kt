@@ -2150,226 +2150,199 @@ object EditorBrain {
         val rawUsable = selects.filter { !it.excluded || it.mustInclude }
         if (rawUsable.isEmpty()) return current
 
-        val selectScoreMap = rawUsable.associate { it.id to it.highlightScore }
-        val learned = context?.let { AestheticMemory.getSelfLearnedWeights(it) } ?: SelfLearnedWeights()
         val targetSec = current.targetDurationSec.coerceIn(10, 1200).toFloat()
+        val learnedOffset = if (context != null) AestheticMemory.getLearnedCutOffsetSec(context) else 0f
         val music = current.musicPlan.musicItem
-        val musicOffset = current.musicPlan.startOffsetSec
-        val chainedCues = buildChainedMusicCues(current, musicList, targetSec)
-        val shiftedPreDrop = music?.preDropBreathSec?.let { it - musicOffset }?.takeIf { it in 2.5f..(targetSec - 2.0f) }
-        val shiftedAnchors = (current.musicPlan.userAnchors.map { it - musicOffset }.filter { it >= 0.8f } +
-            chainedCues.stutters + chainedCues.dynamics + listOfNotNull(shiftedPreDrop)).distinct().sorted()
-        val snapTargets = (shiftedAnchors + chainedCues.downbeats + chainedCues.phrases +
-            (if (chainedCues.transients.size >= 8) chainedCues.transients else chainedCues.beats)).distinct().sorted()
+        val bpm = (music?.bpm ?: 115f).coerceIn(70f, 170f)
+        val beatLen = 60f / bpm
 
-        // ===== STAGE 1: 初剪排版 (Strict Chronological Backbone + Human-Learned Taste) =====
-        val learnTag = if (learned.humanEditsLearned > 0) "（已融入 ${learned.humanEditsLearned} 次你的剪輯習慣）" else ""
-        onStage(ReviewStageUpdate(1, 1, "1. 初剪排版", "嚴守自然順敘骨幹＋多段音樂節拍排程$learnTag..."))
-        kotlinx.coroutines.delay(50)
-        var working = generateTimeline(context, current, selects, musicList)
+        // ===== STAGE 1: 章節分站與 5 大題材配方規劃 (v9.0 Unified Engine — Legacy v6 Dual-Loop Removed!) =====
+        onStage(ReviewStageUpdate(1, 1, "1. 章節故事與題材配方規劃", "嚴守「${current.theme.label}」配方＋分站章節大→中→特語法..."))
+        val clustered = MediaAnalyzer.clusterScenes(rawUsable)
 
-        var bestDoc = working
-        var bestScore = 0
-        var bestBreakdown = ""
-        var finalRound = 1
-        val maxRounds = 24
-        val targetPassScore = 95
-        val allFixedCodes = mutableSetOf<String>()
-        val exhaustedCodes = mutableSetOf<String>() // Taboo set: issues verified to have hit physical footage limits!
-        val auditLog = mutableListOf<String>()
-        val pastDefectLedger = context?.let { AestheticMemory.getPersistentDefectLedger(it) }.orEmpty()
-        if (pastDefectLedger.isNotEmpty()) {
-            val topPast = pastDefectLedger.entries.sortedByDescending { it.value }.take(3).joinToString("、") { "${it.key}(${it.value}次)" }
-            auditLog.add("📚 讀取歷史缺陷帳本，已主動預防：$topPast")
+        val highBpmFactor = when {
+            bpm >= 132f && current.pacingDensity in setOf(PacingDensity.ULTRA_SLOW, PacingDensity.RELAXED, PacingDensity.BALANCED) -> 1.85f
+            bpm >= 132f && current.pacingDensity == PacingDensity.DYNAMIC -> 1.35f
+            else -> 1.0f
         }
-        var lastFixSummary = ""
-        var stagnantRounds = 0
+        val beatDensityFactor = when (current.beatCutMode) {
+            BeatCutMode.SMOOTH -> 1.25f
+            BeatCutMode.DRUM_HITS -> 0.98f
+            BeatCutMode.DYNAMIC_STUTTER -> 0.95f
+            BeatCutMode.RAPID_BURST -> 0.72f
+        }
+        val estAvgSec = if (music != null) {
+            (beatLen * current.pacingDensity.beatsPerCut * highBpmFactor * beatDensityFactor).coerceIn(1.45f, 5.5f)
+        } else {
+            (current.theme.avgClipSec * current.pacingDensity.multiplier * beatDensityFactor).coerceIn(1.50f, 5.2f)
+        }
+        val lockedClips = current.clips.filter { it.locked || it.lockLevel == com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER || it.bypassSelfReview }
+        val lockedDur = lockedClips.sumOf { it.playDurationSec.toDouble() }.toFloat()
+        val remainingDur = (targetSec - lockedDur).coerceAtLeast(6f)
+        val targetNewClips = (remainingDur / estAvgSec).roundToInt().coerceIn(3, 60)
 
-        for (round in 1..maxRounds) {
-            finalRound = round
+        val lockedVideoIds = lockedClips.map { it.videoId }.toSet()
+        val plan = ChapterStoryPlanner.planNarrative(
+            clusteredSelects = clustered.filter { it.videoId !in lockedVideoIds || it.mustInclude },
+            theme = current.theme,
+            hookStyle = current.hookStyle,
+            peopleFocusBias = current.peopleFocusBias,
+            targetClipCount = targetNewClips,
+            variationSeed = current.variationSeed
+        )
 
-            // ===== STAGE 2-5: 聯合卡點＋多段解鎖防相鄰重複＋硬切基底鎖定 =====
-            if (round <= 3 || round % 3 == 0) {
-                onStage(ReviewStageUpdate(2, round, "2. 因果閉環精修（第 $round/$maxRounds 輪）", if (lastFixSummary.isNotBlank()) "套用精修：$lastFixSummary" else "聯合對齊鼓點、保護核、題材主體與自然順敘..."))
-                kotlinx.coroutines.delay(30)
-            }
-            val (jointDoc, _) = jointBeatDurationPolish(
-                doc = working,
-                targetSec = targetSec,
-                snapTargets = snapTargets,
-                userAnchors = shiftedAnchors,
-                round = round,
-                tensionCurve = chainedCues.tensionCurve,
-                autoDynamicPacing = current.autoDynamicPacing,
-                learned = learned
+        // ===== STAGE 2: 建置時間軸＋Auto-Remix＋轉場策略 =====
+        onStage(ReviewStageUpdate(2, 1, "2. 音樂四幕映射與時間軸組裝", plan.directorSummary))
+        val recipe = ChapterStoryPlanner.recipeFor(current.theme)
+        val favTrans = context?.let { AestheticMemory.getPreferredTransitions(it) }.orEmpty()
+        val peakTrans = (favTrans + listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve")).distinct()
+        val calmTrans = listOf("cross_dissolve", "blend_dream_blur", "blend_luma")
+
+        val builtClips = plan.orderedClips.mapIndexed { idx, sel ->
+            val actLbl = plan.actLabels.getOrElse(idx) { "第2幕 探索" }
+            val desiredSpan = when {
+                idx == 0 -> min(2.6f, estAvgSec)
+                idx == plan.orderedClips.lastIndex -> max(3.2f, estAvgSec * 1.25f)
+                else -> estAvgSec
+            }.coerceIn(1.2f, sel.sourceDurationSec.coerceAtLeast(1.2f))
+
+            val (ni, no) = computePeakCenteredWindow(
+                sourceDur = sel.sourceDurationSec,
+                origIn = sel.inSec,
+                origOut = sel.outSec,
+                peakSec = sel.peakSec,
+                desiredSpan = desiredSpan,
+                minSpan = 1.0f,
+                stableIn = sel.stableInSec,
+                stableOut = sel.stableOutSec,
+                coreStart = sel.coreStartSec,
+                coreEnd = max(sel.coreEndSec, sel.actionHoldEndSec)
             )
-            working = if (round >= 5) rollingEditCutPointPolish(jointDoc, snapTargets, shiftedAnchors).first else jointDoc
-
-            // Smart Non-Adjacent Distinct-Slice Dedup (ALWAYS preserves locked & bypassSelfReview custom cards!)
-            val tensionCurve = chainedCues.tensionCurve
-            val favTrans = context?.let { AestheticMemory.getPreferredTransitions(it) }.orEmpty()
-            val peakTrans = (favTrans + listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve")).distinct()
-            val calmTrans2 = listOf("cross_dissolve", "blend_dream_blur", "blend_luma")
-            var cursor2 = 0f
-            val seenSelIds = mutableSetOf<String>()
-            var lastVidId = ""
-            val cleanClips = working.clips.filter { c ->
-                if (c.locked || c.bypassSelfReview) {
-                    seenSelIds.add(c.selectId)
-                    lastVidId = c.videoId
-                    true
-                } else if (c.selectId !in seenSelIds && c.videoId != lastVidId) {
-                    seenSelIds.add(c.selectId)
-                    lastVidId = c.videoId
-                    true
-                } else false
-            }.mapIndexed { i, c ->
-                val curT = if (tensionCurve.isNotEmpty()) {
-                    tensionCurve[cursor2.roundToInt().coerceIn(0, tensionCurve.lastIndex)]
-                } else 0.5f
-                cursor2 += c.playDurationSec
-                val beatDur = (60f / (music?.bpm ?: 115f).coerceIn(70f, 170f)).coerceIn(0.50f, 1.0f)
-                val safeTransDur = min(beatDur, c.playDurationSec * 0.42f).coerceIn(0.50f, 1.20f)
-                if (c.locked || c.bypassSelfReview || i == 0) c
-                else when (current.transitionStrategy) {
-                    TransitionStrategy.HARD_CUT_FOCUS -> c.copy(transitionIn = "hard_cut")
-                    TransitionStrategy.CINEMATIC_DISSOLVE ->
-                        if (c.transitionIn == "hard_cut") c.copy(transitionIn = calmTrans2[(i + round) % calmTrans2.size], transitionDurSec = safeTransDur) else c
-                    TransitionStrategy.ENERGY_PEAKS -> when {
-                        i == working.clips.lastIndex -> c.copy(transitionIn = "cross_dissolve", transitionDurSec = safeTransDur)
-                        curT >= 0.65f && c.transitionIn == "hard_cut" && i % 2 == 0 ->
-                            c.copy(transitionIn = peakTrans[(i + round) % peakTrans.size], transitionDurSec = safeTransDur)
-                        else -> c
-                    }
-                }
+            val transIn = when {
+                idx == 0 -> "hard_cut"
+                current.transitionStrategy == TransitionStrategy.HARD_CUT_FOCUS -> "hard_cut"
+                current.transitionStrategy == TransitionStrategy.CINEMATIC_DISSOLVE -> calmTrans[idx % calmTrans.size]
+                idx == plan.orderedClips.lastIndex -> "cross_dissolve"
+                idx % 3 == 0 -> peakTrans[idx % peakTrans.size]
+                else -> "hard_cut"
             }
-            working = working.copy(clips = cleanClips)
-
-            // ===== STAGE 6: 雙核細粒度自評 (美感題材主體 40% + 節奏技術 60%) =====
-            val eval = evaluateMasterScore(working, targetSec, snapTargets, rawUsable, selectScoreMap, current, learned, chainedCues.tensionCurve)
-            if (eval.total > bestScore) {
-                bestScore = eval.total
-                bestDoc = working
-                bestBreakdown = eval.summary
-                stagnantRounds = 0
-            } else {
-                stagnantRounds++
+            val autoRamp = when {
+                !current.speedRampEnabled -> "none"
+                (sel.hasActionPose || sel.audioSceneTag == "laughter" || sel.colorTag == ColorTag.RED) && (no - ni) >= 2.0f -> "hero_slowmo"
+                else -> "none"
             }
-
-            val recoverableCodes = eval.diagCodes.filter { it !in exhaustedCodes }.toSet()
-            val allExhausted = eval.diagCodes.isNotEmpty() && recoverableCodes.isEmpty()
-            val converged = (stagnantRounds >= 5 && round >= 8 && "DURATION_SHORT" !in recoverableCodes) || allExhausted
-            val passed = (eval.total >= targetPassScore && recoverableCodes.isEmpty()) || eval.total >= 98 || converged || round == maxRounds
-
-            if (passed) {
-                val passTag = when {
-                    bestScore >= targetPassScore -> "🏆 達成 95+ 因果閉環大師標準"
-                    allExhausted -> "🎯 剩餘項已達素材物理極限，交付最優解（$bestScore 分）"
-                    converged -> "✨ 已收斂至目前素材最優解（$bestScore 分）"
-                    else -> "已交付 $round 輪最優成片（最高 $bestScore 分）"
-                }
-                if (eval.critiques.isNotEmpty() && bestScore < 98) {
-                    auditLog.add("🏁 第 $round 輪終評 $bestScore 分（素材物理限制：${eval.critiques.take(2).joinToString("、")}）")
-                } else {
-                    auditLog.add("🏆 第 $round 輪終評 $bestScore 分：$passTag")
-                }
-                onStage(
-                    ReviewStageUpdate(
-                        stage = 6,
-                        round = round,
-                        title = "6.1 審片完畢（$bestScore / 100 分）",
-                        detail = "$passTag！$bestBreakdown",
-                        score = bestScore,
-                        loopedBack = false
-                    )
-                )
-                break
-            } else {
-                val preSnapshot = working
-                val (healedDoc, fixActions) = applyTargetedSelfHealing(
-                    doc = working,
-                    codes = recoverableCodes.ifEmpty { eval.diagCodes },
-                    rawUsable = rawUsable,
-                    selectScoreMap = selectScoreMap,
-                    targetSec = targetSec,
-                    snapTargets = snapTargets,
-                    userAnchors = shiftedAnchors,
-                    current = current,
-                    round = round,
-                    learned = learned,
-                    tensionCurve = chainedCues.tensionCurve
-                )
-                // Monotonic Re-Evaluation Guard: immediately verify whether healing actually improved or broke another dimension!
-                val postEval = evaluateMasterScore(healedDoc, targetSec, snapTargets, rawUsable, selectScoreMap, current, learned, chainedCues.tensionCurve)
-                if (postEval.total < eval.total - 1 && postEval.diagCodes.size >= eval.diagCodes.size) {
-                    // Rollback harmful edit and mark those codes as physically exhausted so we never loop aimlessly!
-                    working = preSnapshot
-                    exhaustedCodes.addAll(recoverableCodes)
-                    auditLog.add("↩️ 第 $round 輪(${eval.total}分)：嘗試修復後無正面收益，已回滾並確認達素材限制")
-                } else {
-                    working = healedDoc
-                    if (fixActions.isEmpty()) {
-                        exhaustedCodes.addAll(recoverableCodes)
-                    }
-                    allFixedCodes.addAll(recoverableCodes)
-                    lastFixSummary = fixActions.joinToString("、").ifBlank { "微調進退點與節拍" }
-                    if (round <= 6 || postEval.total > eval.total) {
-                        auditLog.add("🔧 第 $round 輪(${eval.total}→${postEval.total}分)：${eval.critiques.take(2).joinToString("、")} → $lastFixSummary")
-                    }
-                }
-                val reasonStr = eval.critiques.take(3).joinToString("、").ifBlank { "細部微調衝刺 95 分" }
-                onStage(
-                    ReviewStageUpdate(
-                        stage = 6,
-                        round = round,
-                        title = "6.2 目前 ${eval.total} 分（最高 $bestScore）→ 因果閉環精修",
-                        detail = "診斷：$reasonStr｜🔧 $lastFixSummary → 第 ${round + 1}/$maxRounds 輪",
-                        score = eval.total,
-                        loopedBack = true
-                    )
-                )
-                kotlinx.coroutines.delay(35)
+            val baseAudioGain = when {
+                sel.audioSceneTag == "wind_noise" -> 0.20f
+                sel.audioSceneTag == "laughter" || sel.exclamationSec >= 0f -> if (recipe.keepAudioPriority) 0.95f else 0.78f
+                sel.hasSpeech -> if (recipe.keepAudioPriority) 0.92f else 0.75f
+                sel.audioSceneTag == "nature" -> 0.65f
+                else -> if (recipe.keepAudioPriority) 0.60f else 0.38f
             }
+            val autoPanStartX = if (current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) {
+                ((0.5f - sel.focusStartX) * 0.65f).coerceIn(-0.35f, 0.35f)
+            } else 0f
+            val autoPanEndX = if (current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) {
+                ((0.5f - sel.focusEndX) * 0.65f).coerceIn(-0.35f, 0.35f)
+            } else 0f
+
+            TimelineClip(
+                selectId = sel.id,
+                videoId = sel.videoId,
+                uri = sel.uri,
+                displayName = sel.displayName,
+                sourceDurationSec = sel.sourceDurationSec,
+                inSec = ni,
+                outSec = no,
+                stableInSec = sel.stableInSec,
+                stableOutSec = sel.stableOutSec,
+                capturedAtMs = sel.capturedAtMs,
+                speed = 1.0f,
+                speedRamp = autoRamp,
+                colorTag = sel.colorTag,
+                rollType = sel.rollType,
+                shotScale = sel.shotScale,
+                lightingMood = sel.lightingMood,
+                hasPeople = sel.hasPeople,
+                hasSpeech = sel.hasSpeech,
+                personRole = sel.personRole,
+                subjectType = sel.subjectType,
+                subjectClarity = sel.subjectClarity,
+                aestheticScore = sel.aestheticScore,
+                detectedSignText = sel.detectedSignText,
+                hasActionPose = sel.hasActionPose,
+                audioSceneTag = sel.audioSceneTag,
+                lufsNormGain = sel.lufsNormGain,
+                cropPanX = autoPanStartX,
+                cropPanEndX = autoPanEndX,
+                sceneGroupId = sel.sceneGroupId,
+                motionScore = sel.motionScore,
+                panX = sel.panX,
+                semanticSig = sel.semanticSig,
+                endsWithSettle = sel.endsWithSettle,
+                peakSec = sel.peakSec,
+                coreStartSec = sel.coreStartSec,
+                coreEndSec = sel.coreEndSec,
+                colorTemp = sel.colorTemp,
+                actionHoldEndSec = sel.actionHoldEndSec,
+                actLabel = actLbl,
+                reason = plan.directorSummary,
+                transitionIn = transIn,
+                keepOriginalAudio = true,
+                originalAudioGain = baseAudioGain,
+                subtitleText = if (sel.detectedSignText.isNotBlank()) "📍 ${sel.detectedSignText}" else "",
+                thumbnail = sel.thumbnail
+            )
+        }.toMutableList()
+
+        // Re-insert user Hard-Locked / custom solid-gradient cards at their original relative positions
+        val lockedIndexed = current.clips.mapIndexedNotNull { idx, c ->
+            if (c.locked || c.lockLevel == com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER || c.bypassSelfReview) idx to c else null
+        }
+        lockedIndexed.forEach { (origIdx, lc) ->
+            val pos = origIdx.coerceIn(0, builtClips.size)
+            builtClips.add(pos, lc)
         }
 
-        // v7.0 Auto-Remix (Edit-to-Length) if enabled and single long song exceeds target duration
-        var v7ReadyDoc = bestDoc
-        val primarySong = v7ReadyDoc.musicPlan.musicItem
-        if (v7ReadyDoc.autoRemixMusicEnabled && v7ReadyDoc.musicPlan.segments.isEmpty() && primarySong != null) {
+        var workingDoc = current.copy(clips = builtClips, directorNote = plan.directorSummary)
+        val primarySong = workingDoc.musicPlan.musicItem
+        if (workingDoc.autoRemixMusicEnabled && workingDoc.musicPlan.segments.isEmpty() && primarySong != null) {
             val remixSegs = MusicAnalyzerV7.buildAutoRemixSegments(primarySong, targetSec)
             if (remixSegs.isNotEmpty()) {
-                v7ReadyDoc = v7ReadyDoc.copy(musicPlan = v7ReadyDoc.musicPlan.copy(segments = remixSegs))
-                auditLog.add("🎛️ v7 Auto-Remix：自動無縫拼接 ${remixSegs.size} 段（前奏→副歌高潮→尾奏）")
+                workingDoc = workingDoc.copy(musicPlan = workingDoc.musicPlan.copy(segments = remixSegs))
             }
         }
 
-        // v7.0 Closed-Loop Structural Beam-Search & Global DP Beat-Cut Pass (10 Objective Metrics!)
-        val learnedOffset = if (context != null) AestheticMemory.getLearnedCutOffsetSec(context) else 0f
-        val v7Outcome = SelfReviewEngineV7.runClosedLoopReview(
-            initialDoc = v7ReadyDoc,
-            allSelects = rawUsable,
+        // ===== STAGE 3-6: 單一統一 v9 閉環自評＋全域 DP 卡點（徹底告別新舊評分打架！） =====
+        onStage(ReviewStageUpdate(4, 1, "4. v9 統一全域 DP 對拍與閉環自評", "同步優化卡點精度、動作保護核、景別與色彩氛圍流..."))
+        val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = workingDoc,
+            allSelects = clustered,
             musicList = musicList,
             targetSec = targetSec,
             learnedCutOffsetSec = learnedOffset,
-            maxRounds = 6
+            maxRounds = 8
         )
-        val mergedScore = max(bestScore, v7Outcome.score)
-        val mergedRounds = finalRound + v7Outcome.rounds
-        val mergedAudit = (auditLog + v7Outcome.auditLog).takeLast(14)
 
-        if (context != null) {
-            AestheticMemory.recordSelfReviewLearning(context, allFixedCodes, mergedScore)
-            AestheticMemory.recordDefectLedger(context, allFixedCodes)
-        }
+        val diag = v9Outcome.report
+        onStage(
+            ReviewStageUpdate(
+                stage = 6,
+                round = v9Outcome.rounds,
+                title = "6. v9 導演審片完畢（${v9Outcome.score} / 100 分）",
+                detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
+                score = v9Outcome.score,
+                loopedBack = false
+            )
+        )
 
-        val diag = v7Outcome.report
-        val v7Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v7 雙核閉環 $mergedScore/100分（共${mergedRounds}輪）｜$v7Summary"
-        return v7Outcome.timeline.copy(
-            reviewScore = mergedScore,
-            reviewRounds = mergedRounds,
+        val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
+        val finalReport = "🧠 v9 統一導演閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}輪）｜$v9Summary"
+        return v9Outcome.timeline.copy(
+            reviewScore = v9Outcome.score,
+            reviewRounds = v9Outcome.rounds,
+            directorNote = plan.directorSummary,
             ratioReport = finalReport,
-            reviewAuditLog = mergedAudit,
+            reviewAuditLog = v9Outcome.auditLog.takeLast(12),
             diagnosticReport = diag
         )
     }

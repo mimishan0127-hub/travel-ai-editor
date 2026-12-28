@@ -430,6 +430,7 @@ object DraftStore {
                         put("startSec", ov.startSec.toDouble())
                         put("durationSec", ov.durationSec.toDouble())
                         put("transitionStyle", ov.transitionStyle)
+                        put("linkedClipId", ov.linkedClipId)
                     })
                 }
                 put("overlays", ovArr)
@@ -805,7 +806,8 @@ object DraftStore {
                         enabled = o.optBoolean("enabled", true),
                         startSec = o.optDouble("startSec", 0.0).toFloat(),
                         durationSec = o.optDouble("durationSec", 0.0).toFloat(),
-                        transitionStyle = o.optString("transitionStyle", "fade")
+                        transitionStyle = o.optString("transitionStyle", "fade"),
+                        linkedClipId = o.optString("linkedClipId", "")
                     )
                 )
             }

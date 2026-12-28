@@ -383,7 +383,8 @@ data class TextOverlayLayer(
     val enabled: Boolean = true,
     val startSec: Float = 0f,           // When this text card appears in the timeline
     val durationSec: Float = 0f,        // 0f = full video; >0f = exact display duration in seconds
-    val transitionStyle: String = "fade"// none | fade | slide_up | slide_left | zoom_in | typewriter
+    val transitionStyle: String = "fade",// none | fade | slide_up | slide_left | zoom_in | typewriter
+    val linkedClipId: String = ""       // v9.0 Linked solid/gradient card ID (moves/deletes together!)
 )
 
 data class MusicPlan(

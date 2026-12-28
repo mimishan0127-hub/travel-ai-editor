@@ -355,9 +355,13 @@ object SelfReviewEngineV7 {
                 .minByOrNull { clips[it].aestheticScore } ?: return null
         }
         val old = clips[targetIdx]
+        // v9.0 Chapter Coherence Protection: prefer a replacement from the SAME sceneGroupId so we never teleport!
         val replacement = unused.firstOrNull { cand ->
             val key = "swap_${old.clipId}_${cand.id}"
-            key !in taboo && cand.aestheticScore >= old.aestheticScore + 0.04f
+            key !in taboo && cand.sceneGroupId == old.sceneGroupId && cand.aestheticScore >= old.aestheticScore + 0.03f
+        } ?: unused.firstOrNull { cand ->
+            val key = "swap_${old.clipId}_${cand.id}"
+            key !in taboo && cand.aestheticScore >= old.aestheticScore + 0.08f
         } ?: return null
 
         val key = "swap_${old.clipId}_${replacement.id}"

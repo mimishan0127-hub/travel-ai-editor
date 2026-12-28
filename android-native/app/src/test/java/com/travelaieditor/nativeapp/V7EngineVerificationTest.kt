@@ -271,4 +271,99 @@ class V7EngineVerificationTest {
         assertTrue("Auto-Remix timeline cues must be mapped into 0..49s timeline coordinates", timelineCues.isNotEmpty() && timelineCues.all { it.timeSec in 0.45f..49.5f })
         assertTrue("Auto-Remix splice points must be tagged as S_CLIMAX", timelineCues.any { it.kind == "section_splice" && it.tier == CutCueTier.S_CLIMAX })
     }
+
+    @Test
+    fun testV9_ChapterCoherenceZeroTeleportationAndBalancedBudget() {
+        // 3 distinct stops: Stop 1 (8 clips), Stop 2 (4 clips), Stop 3 (4 clips)
+        val selects = mutableListOf<SelectClip>()
+        for (i in 0 until 8) {
+            selects.add(
+                SelectClip(
+                    id = "c1_$i", videoId = "v1_$i", uri = dummyUri, displayName = "stop1_$i",
+                    sourceDurationSec = 8f, inSec = 0f, outSec = 4f, dayIndex = 1, sceneGroupId = 1,
+                    colorTag = ColorTag.YELLOW, rollType = "A", qualityScore = 0.85f, highlightScore = 0.85f,
+                    shotScale = if (i == 0) ShotScale.WIDE else ShotScale.CLOSE_UP, hasPeople = (i > 0), summary = "stop1"
+                )
+            )
+        }
+        for (stop in 2..3) {
+            for (i in 0 until 4) {
+                selects.add(
+                    SelectClip(
+                        id = "c${stop}_$i", videoId = "v${stop}_$i", uri = dummyUri, displayName = "stop${stop}_$i",
+                        sourceDurationSec = 8f, inSec = 0f, outSec = 4f, dayIndex = 1, sceneGroupId = stop,
+                        colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.80f, highlightScore = 0.80f,
+                        shotScale = if (i == 0) ShotScale.WIDE else ShotScale.MEDIUM, hasPeople = false, summary = "stop$stop"
+                    )
+                )
+            }
+        }
+
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = selects,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.30f,
+            targetClipCount = 9
+        )
+        assertEquals(9, plan.orderedClips.size)
+        // Verify ALL 3 stops are represented (balanced budget!)
+        val stopsPresent = plan.orderedClips.map { it.sceneGroupId }.toSet()
+        assertEquals("All 3 stops must be represented fairly", setOf(1, 2, 3), stopsPresent)
+        // Verify ZERO cross-chapter teleportation (chapter IDs must be monotonically non-decreasing!)
+        val ids = plan.orderedClips.map { it.sceneGroupId }
+        for (i in 1 until ids.size) {
+            assertTrue("Chronological chapters must NEVER teleport backward: $ids", ids[i] >= ids[i - 1])
+        }
+    }
+
+    @Test
+    fun testV9_PeopleSlider0To100AndThemeDifferentiation() {
+        val selects = (0 until 10).map { i ->
+            SelectClip(
+                id = "p_$i", videoId = "vp_$i", uri = dummyUri, displayName = "person_$i",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = i / 3 + 1,
+                colorTag = ColorTag.YELLOW, rollType = "A", qualityScore = 0.85f, highlightScore = 0.85f,
+                hasPeople = true, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST,
+                subjectType = com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION, summary = "person"
+            )
+        } + (0 until 10).map { i ->
+            SelectClip(
+                id = "s_$i", videoId = "vs_$i", uri = dummyUri, displayName = "scenery_$i",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = i / 3 + 1,
+                colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.82f, highlightScore = 0.82f,
+                hasPeople = false, personRole = com.travelaieditor.nativeapp.model.PersonRole.NONE,
+                subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, shotScale = ShotScale.WIDE, summary = "scenery"
+            )
+        }
+
+        val plan0 = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            selects, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL, peopleFocusBias = 0.0f, targetClipCount = 8
+        )
+        val plan100 = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            selects, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL, peopleFocusBias = 1.0f, targetClipCount = 8
+        )
+        val peopleIn0 = plan0.orderedClips.count { it.hasPeople }
+        val peopleIn100 = plan100.orderedClips.count { it.hasPeople }
+        assertEquals("0% slider should pick 0 people when enough scenery exists", 0, peopleIn0)
+        assertEquals("100% slider should pick 8 people when enough people clips exist", 8, peopleIn100)
+    }
+
+    @Test
+    fun testV9_VisualHookPullsFoodHeroThenStrictChronological() {
+        val selects = listOf(
+            SelectClip(id = "a", videoId = "va", uri = dummyUri, displayName = "door", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.8f, highlightScore = 0.8f, subjectType = com.travelaieditor.nativeapp.model.SubjectType.SHOP_CAFE, summary = "door"),
+            SelectClip(id = "b", videoId = "vb", uri = dummyUri, displayName = "menu", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, colorTag = ColorTag.GREEN, rollType = "B", qualityScore = 0.78f, highlightScore = 0.78f, subjectType = com.travelaieditor.nativeapp.model.SubjectType.SHOP_CAFE, summary = "menu"),
+            SelectClip(id = "c", videoId = "vc", uri = dummyUri, displayName = "ramen_hero", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 3, colorTag = ColorTag.RED, rollType = "A", qualityScore = 0.95f, highlightScore = 0.95f, subjectType = com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP, summary = "ramen"),
+            SelectClip(id = "d", videoId = "vd", uri = dummyUri, displayName = "exit", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 4, colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.75f, highlightScore = 0.75f, subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, shotScale = ShotScale.WIDE, summary = "exit")
+        )
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            selects, com.travelaieditor.nativeapp.model.ContentTheme.FOOD_EXPLORE,
+            com.travelaieditor.nativeapp.model.HookStyle.VISUAL, peopleFocusBias = 0.25f, targetClipCount = 4
+        )
+        assertEquals("Food Explore VISUAL hook must pull ramen hero to Slot 0!", "ramen_hero", plan.orderedClips.first().displayName)
+        assertEquals("Remaining slots must obey strict chronological order!", listOf("door", "menu", "exit"), plan.orderedClips.drop(1).map { it.displayName })
+    }
 }

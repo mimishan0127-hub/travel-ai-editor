@@ -14,8 +14,10 @@ import com.travelaieditor.nativeapp.engine.DraftSummary
 import com.travelaieditor.nativeapp.engine.EditorBrain
 import com.travelaieditor.nativeapp.engine.LocalStoryEngine
 import com.travelaieditor.nativeapp.engine.MediaAnalyzer
+import com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite
 import com.travelaieditor.nativeapp.engine.VideoExporter
 import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.ContentTheme
 import com.travelaieditor.nativeapp.model.MusicItem
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.TextOverlayLayer
@@ -67,6 +69,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val undoStack = ArrayDeque<TimelineDoc>()
     private val redoStack = ArrayDeque<TimelineDoc>()
     private var saveJob: kotlinx.coroutines.Job? = null
+    private var directorJob: kotlinx.coroutines.Job? = null
+    private var musicReanalyzeJob: kotlinx.coroutines.Job? = null
     private var lastUndoPushMs: Long = 0L
     private val _state = MutableStateFlow(
         StudioUiState(
@@ -122,7 +126,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadDraft(draftId: String, silent: Boolean = false) {
         val ctx = getApplication<Application>()
-        viewModelScope.launch {
+        directorJob?.cancel()
+        directorJob = viewModelScope.launch {
             if (!silent) _state.update { it.copy(analyzingMsg = "正在載入草稿箱專案...") }
             val loaded = DraftStore.loadDraft(ctx, draftId)
             if (loaded != null) {
@@ -183,7 +188,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
-        viewModelScope.launch {
+        directorJob?.cancel()
+        directorJob = viewModelScope.launch {
             uris.forEach { uri ->
                 try {
                     ctx.contentResolver.takePersistableUriPermission(
@@ -202,23 +208,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val sem = Semaphore(workerCount)
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
             _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核溫控平行分析中 (0 / ${uris.size})...") }
-            val results = coroutineScope {
-                uris.map { uri ->
-                    async(Dispatchers.Default) {
-                        sem.acquire()
-                        try {
-                            val res = MediaAnalyzer.analyzeVideo(ctx, uri)
-                            val doneNow = completed.incrementAndGet()
-                            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核溫控平行分析中 ($doneNow / ${uris.size})...") }
-                            res
-                        } catch (_: Exception) {
-                            completed.incrementAndGet()
-                            null
-                        } finally {
-                            sem.release()
+            val results = try {
+                coroutineScope {
+                    uris.map { uri ->
+                        async(Dispatchers.Default) {
+                            sem.acquire()
+                            try {
+                                val res = MediaAnalyzer.analyzeVideo(ctx, uri)
+                                val doneNow = completed.incrementAndGet()
+                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核溫控平行分析中 ($doneNow / ${uris.size})...") }
+                                res
+                            } catch (_: Exception) {
+                                completed.incrementAndGet()
+                                null
+                            } finally {
+                                sem.release()
+                            }
                         }
-                    }
-                }.mapNotNull { it.await() }
+                    }.mapNotNull { it.await() }
+                }
+            } finally {
+                // v9.0: 批次分析結束或取消後立刻釋放神經網路 (ONNX/TFLite) 原生記憶體，避免與 Media3 爭搶 RAM
+                try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
             }
             val addedVideos = results.map { it.first }
             val addedSlices = results.flatMap { it.second }
@@ -232,7 +243,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 autoSaveDraft()
-                notify("⚡ 3核平行分析完成！新增 ${addedVideos.size} 支影片、共 ${addedSlices.size} 段四色精選")
+                notify("⚡ ${workerCount}核平行分析完成！新增 ${addedVideos.size} 支影片、共 ${addedSlices.size} 段四色精選")
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")
@@ -243,7 +254,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun importMusic(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
-        viewModelScope.launch {
+        directorJob?.cancel()
+        directorJob = viewModelScope.launch {
             uris.forEachIndexed { idx, uri ->
                 try {
                     ctx.contentResolver.takePersistableUriPermission(
@@ -311,18 +323,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val ctx = getApplication<Application>()
-        viewModelScope.launch {
+        directorJob?.cancel()
+        directorJob = viewModelScope.launch {
             val newVideos = mutableListOf<VideoItem>()
             val newSelects = mutableListOf<SelectClip>()
-            currentVideos.forEachIndexed { idx, v ->
-                _state.update { it.copy(analyzingMsg = "正在用最新大腦重跑分析第 ${idx + 1}/${currentVideos.size} 支：${v.displayName}") }
-                try {
-                    val (updatedV, slices) = MediaAnalyzer.analyzeVideo(ctx, v.uri)
-                    newVideos.add(updatedV)
-                    newSelects.addAll(slices)
-                } catch (_: Exception) {
-                    newVideos.add(v)
+            try {
+                currentVideos.forEachIndexed { idx, v ->
+                    _state.update { it.copy(analyzingMsg = "正在用最新大腦重跑分析第 ${idx + 1}/${currentVideos.size} 支：${v.displayName}") }
+                    try {
+                        val (updatedV, slices) = MediaAnalyzer.analyzeVideo(ctx, v.uri)
+                        newVideos.add(updatedV)
+                        newSelects.addAll(slices)
+                    } catch (_: Exception) {
+                        newVideos.add(v)
+                    }
                 }
+            } finally {
+                try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
             }
             val clustered = MediaAnalyzer.clusterScenes(newSelects)
             _state.update { st ->
@@ -473,9 +490,43 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         AestheticMemory.recordPreferredTransition(getApplication(), transId)
     }
 
+    /** v9.0 Syncs all solid/gradient card linked text overlays whenever clips move, resize, or delete (zero orphan text!). */
+    fun syncLinkedOverlays(doc: TimelineDoc): TimelineDoc {
+        if (doc.overlays.none { it.linkedClipId.isNotBlank() }) return doc
+        val clipTimeMap = mutableMapOf<String, Pair<Float, Float>>()
+        var tCur = 0f
+        doc.clips.forEach { cl ->
+            clipTimeMap[cl.clipId] = tCur to cl.playDurationSec
+            tCur += cl.playDurationSec
+        }
+        val synced = doc.overlays.mapNotNull { ov ->
+            if (ov.linkedClipId.isBlank()) ov
+            else {
+                val span = clipTimeMap[ov.linkedClipId]
+                if (span == null) null // Linked solid card was deleted -> remove orphan text card automatically!
+                else ov.copy(startSec = (span.first * 100f).toInt() / 100f, durationSec = (span.second * 100f).toInt() / 100f)
+            }
+        }
+        return if (synced == doc.overlays) doc else doc.copy(overlays = synced)
+    }
+
+    /** v9.0 Applies a ContentTheme's tailored director recipe (default people ratio + narrative skeleton, still manually adjustable!). */
+    fun applyThemeRecipe(theme: ContentTheme) {
+        val recipe = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.recipeFor(theme)
+        updateTimeline { cur ->
+            cur.copy(
+                theme = theme,
+                peopleFocusBias = recipe.defaultPeopleBias,
+                hookStyle = recipe.defaultHookStyle
+            )
+        }
+        val pct = (recipe.defaultPeopleBias * 100).toInt()
+        notify("🎬 已套用「${theme.label}」專屬配方（建議人物 $pct% · 可隨時拉滑桿微調）")
+    }
+
     fun updateTimeline(transform: (TimelineDoc) -> TimelineDoc) {
         val prev = _state.value.timeline
-        val next = transform(prev)
+        val next = syncLinkedOverlays(transform(prev))
         if (next != prev) {
             val now = System.currentTimeMillis()
             // Coalesce rapid 60fps slider drags (<400ms apart) into a SINGLE Undo step!
@@ -567,7 +618,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             st.timeline.totalPlaySec / st.timeline.clips.size
         } else 0f
         val ctx = getApplication<Application>()
-        viewModelScope.launch {
+        directorJob?.cancel()
+        directorJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     isReviewingDirector = true,
@@ -923,7 +975,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             bold = true,
                             startSec = cardStartT,
                             durationSec = safeDur,
-                            transitionStyle = "fade"
+                            transitionStyle = "fade",
+                            linkedClipId = newCard.clipId
                         )
                     )
                 }
@@ -941,7 +994,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             bold = false,
                             startSec = cardStartT,
                             durationSec = safeDur,
-                            transitionStyle = "fade"
+                            transitionStyle = "fade",
+                            linkedClipId = newCard.clipId
                         )
                     )
                 }
@@ -961,7 +1015,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         exactIndex: Int = -1
     ) {
         val ctx = getApplication<Application>()
-        viewModelScope.launch {
+        directorJob?.cancel()
+        directorJob = viewModelScope.launch {
             val isImg = ctx.contentResolver.getType(uri)?.startsWith("image/") == true
             var durSec = imageDurationSec.coerceIn(1.0f, 15.0f)
             var thumb: android.graphics.Bitmap? = null
@@ -1169,7 +1224,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     /** v7.0 Force re-analyze current music with 20ms MusicAnalyzerV7 engine (upgrades old v6 drafts in 1 tap!). */
     fun reanalyzeMusicV7() {
         val currentMusic = _state.value.timeline.musicPlan.musicItem ?: _state.value.musicList.firstOrNull() ?: return
-        viewModelScope.launch {
+        musicReanalyzeJob?.cancel()
+        musicReanalyzeJob = viewModelScope.launch {
             _state.update { it.copy(analyzingMsg = "🎵 v7 20ms 高解析音源／歌聲／頓點分析中...") }
             try {
                 val upgraded = com.travelaieditor.nativeapp.engine.MusicAnalyzerV7.analyzeMusic(

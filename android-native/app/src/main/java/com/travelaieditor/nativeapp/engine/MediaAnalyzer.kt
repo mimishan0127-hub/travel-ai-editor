@@ -494,8 +494,6 @@ object MediaAnalyzer {
      * using Day Boundary + Time Gap (<= 12 min) + GPS Distance (<= 350m) + Color Histogram similarity!
      */
     fun clusterScenes(selects: List<SelectClip>): List<SelectClip> {
-        // v8.0 Phase-Serialized RAM Release: free native neural model sessions right after video batch completes!
-        OnDeviceNeuralSuite.releaseAll()
         if (selects.isEmpty()) return selects
         val sorted = selects.sortedWith(
             compareBy<SelectClip> { if (it.capturedAtMs > 0L) 0 else 1 }

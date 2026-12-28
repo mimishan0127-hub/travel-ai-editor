@@ -378,9 +378,10 @@ object EditorBrain {
         val (burstDeduped, _) = dedupSceneBursts(dayScoped)
         // Music-First Clip Count Estimation: read actual music BPM & PacingDensity (8/6/4/3/2 beats per cut) + user anchors FIRST!
         val beatDensityFactor = when (current.beatCutMode) {
-            BeatCutMode.SMOOTH -> 1.22f
+            BeatCutMode.SMOOTH -> 1.28f
             BeatCutMode.DRUM_HITS -> 0.98f
-            BeatCutMode.RAPID_BURST -> 0.78f
+            BeatCutMode.DYNAMIC_STUTTER -> 0.92f
+            BeatCutMode.RAPID_BURST -> 0.72f
         }
         val learned1 = context?.let { AestheticMemory.getSelfLearnedWeights(it) } ?: SelfLearnedWeights()
         val combinedLenBias = (learned1.durationScaleCorrection * learned1.userTrimLengthBias).coerceIn(0.82f, 1.25f)
@@ -1600,13 +1601,13 @@ object EditorBrain {
             val idealSpan = when {
                 isFirst -> min(2.4f, remainingBudget / remainingClips)
                 isLast -> max(learned.endingFloorSec, remainingBudget).coerceAtMost(5.8f)
-                else -> ((remainingBudget / remainingClips) * tensionMul + annealNudge).coerceIn(1.15f, 5.2f)
+                else -> ((remainingBudget / remainingClips) * tensionMul * doc.pacingDensity.multiplier.coerceIn(0.65f, 1.45f) + annealNudge).coerceIn(1.05f, 5.6f)
             }
-            val minD = if (isLast) min(learned.endingFloorSec, c.sourceDurationSec) else 1.05f
-            val maxD = if (isFirst) 2.75f else min(5.8f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+            val minD = if (isLast) min(learned.endingFloorSec, c.sourceDurationSec) else if (doc.pacingDensity == PacingDensity.MUSIC_DRIVEN) 0.95f else 1.05f
+            val maxD = if (isFirst) 2.75f else min(6.2f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
             val idealEnd = curT + idealSpan
 
-            val searchTol = (learned.beatSnapTolerance + round * 0.025f).coerceIn(0.65f, 1.15f)
+            val searchTol = (learned.beatSnapTolerance + round * 0.025f + if (doc.beatCutMode == BeatCutMode.DYNAMIC_STUTTER) 0.25f else 0f).coerceIn(0.65f, 1.35f)
             val candidateBeats = snapTargets.filter { b ->
                 val d = b - curT
                 d >= minD && d <= maxD && abs(b - idealEnd) <= searchTol
@@ -1615,7 +1616,8 @@ object EditorBrain {
                 val d = b - curT
                 val distErr = abs(b - idealEnd)
                 val breathPenalty = if (prevDur > 0f && abs(d - prevDur) < 0.36f) 0.55f else 0f
-                val anchorBonus = if (userAnchors.any { abs(it - b) <= 0.15f }) -0.80f else 0f
+                val anchorWeight = if (doc.beatCutMode == BeatCutMode.DYNAMIC_STUTTER) -1.35f else -0.80f
+                val anchorBonus = if (userAnchors.any { abs(it - b) <= 0.18f }) anchorWeight else 0f
                 distErr + breathPenalty + anchorBonus
             }
 

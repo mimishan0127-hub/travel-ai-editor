@@ -176,16 +176,45 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         }
     }
 
-    val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(50)
-    ) { uris ->
-        if (uris.isNotEmpty()) vm.importVideos(uris)
+    // v6.2 Native System Gallery & Music Library Picker (Lets OPPO ColorOS open native Gallery / Files / Music instead of forcing Google Photos!)
+    val nativeVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val data = res.data ?: return@rememberLauncherForActivityResult
+        val picked = mutableListOf<android.net.Uri>()
+        val clipData = data.clipData
+        if (clipData != null) {
+            for (i in 0 until clipData.itemCount) {
+                clipData.getItemAt(i)?.uri?.let { picked.add(it) }
+            }
+        } else {
+            data.data?.let { picked.add(it) }
+        }
+        if (picked.isNotEmpty()) vm.importVideos(picked)
     }
 
-    val musicPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) vm.importMusic(uris)
+    val directFullVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val uri = res.data?.data ?: res.data?.clipData?.getItemAt(0)?.uri ?: return@rememberLauncherForActivityResult
+        vm.insertCustomMediaNoAnalysis(uri, "outro")
+        activeTab = 1
+    }
+
+    val nativeMusicPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val data = res.data ?: return@rememberLauncherForActivityResult
+        val picked = mutableListOf<android.net.Uri>()
+        val clipData = data.clipData
+        if (clipData != null) {
+            for (i in 0 until clipData.itemCount) {
+                clipData.getItemAt(i)?.uri?.let { picked.add(it) }
+            }
+        } else {
+            data.data?.let { picked.add(it) }
+        }
+        if (picked.isNotEmpty()) vm.importMusic(picked)
     }
 
     Scaffold(
@@ -215,7 +244,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v6.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v6.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -302,10 +331,29 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     subTab = mediaSubTab,
                     onChangeSubTab = { mediaSubTab = it },
                     onPickVideos = {
-                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "video/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        nativeVideoPicker.launch(Intent.createChooser(intent, "從手機原生相簿／檔案庫選取影片"))
+                    },
+                    onPickDirectFullVideo = {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "video/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        directFullVideoPicker.launch(Intent.createChooser(intent, "選取免分析完整影片（直接加字卡／濾鏡）"))
                     },
                     onImportRecentTrip = vm::importRecentTripFromGallery,
-                    onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
+                    onPickMusic = {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "audio/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        nativeMusicPicker.launch(Intent.createChooser(intent, "從手機音樂庫／檔案管理選取配樂"))
+                    },
                     onRemoveVideo = vm::removeVideo,
                     onRemoveMusic = vm::removeMusic,
                     onReanalyzeVideos = vm::reanalyzeAllVideos,
@@ -331,7 +379,14 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                 1 -> DirectorTimelineScreen(
                     state = state,
                     vm = vm,
-                    onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
+                    onPickMusic = {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "audio/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        nativeMusicPicker.launch(Intent.createChooser(intent, "從手機音樂庫／檔案管理選取配樂"))
+                    },
                     onOpenFullPreview = { fullPreviewOpen = true },
                     onGoGrading = { activeTab = 2 }
                 )
@@ -382,6 +437,7 @@ private fun MediaHubScreen(
     subTab: Int,
     onChangeSubTab: (Int) -> Unit,
     onPickVideos: () -> Unit,
+    onPickDirectFullVideo: () -> Unit,
     onImportRecentTrip: () -> Unit,
     onPickMusic: () -> Unit,
     onRemoveVideo: (String) -> Unit,
@@ -395,7 +451,7 @@ private fun MediaHubScreen(
     onDeleteDraft: (String) -> Unit,
     onToggleMust: (String) -> Unit,
     onToggleExclude: (String) -> Unit,
-    onOverrideSubject: (String, com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole) -> Unit,
+    onOverrideSubject: (String, com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole, String) -> Unit,
     onAppendToTimeline: (SelectClip) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -410,6 +466,7 @@ private fun MediaHubScreen(
             ImportSubScreen(
                 state = state,
                 onPickVideos = onPickVideos,
+                onPickDirectFullVideo = onPickDirectFullVideo,
                 onImportRecentTrip = onImportRecentTrip,
                 onPickMusic = onPickMusic,
                 onRemoveVideo = onRemoveVideo,
@@ -438,6 +495,7 @@ private fun MediaHubScreen(
 private fun ImportSubScreen(
     state: StudioUiState,
     onPickVideos: () -> Unit,
+    onPickDirectFullVideo: () -> Unit,
     onImportRecentTrip: () -> Unit,
     onPickMusic: () -> Unit,
     onRemoveVideo: (String) -> Unit,
@@ -513,14 +571,12 @@ private fun ImportSubScreen(
                                 fontSize = 11.sp,
                                 modifier = Modifier.clickable { onDuplicateDraft(d.id) }
                             )
-                            if (state.drafts.size > 1) {
-                                Text(
-                                    "✕",
-                                    fontSize = 10.sp,
-                                    color = if (isCur) Color(0xFFFFD4D4) else DangerRed,
-                                    modifier = Modifier.clickable { onDeleteDraft(d.id) }
-                                )
-                            }
+                            Text(
+                                "✕",
+                                fontSize = 11.sp,
+                                color = if (isCur) Color(0xFFFFD4D4) else DangerRed,
+                                modifier = Modifier.clickable { onDeleteDraft(d.id) }
+                            )
                         }
                     }
                 }
@@ -537,9 +593,16 @@ private fun ImportSubScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                StudioGradientButton(text = "＋ 選取相簿影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
-                StudioGradientButton(text = "🎵 選取配樂音檔", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
+                StudioGradientButton(text = "＋ 原生相簿影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
+                StudioGradientButton(text = "🎵 手機音樂庫", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
             }
+            StudioPill(
+                label = "🎬 獨立上傳完整影片（免 AI 切片・直接套濾鏡／加字卡）",
+                selected = true,
+                onClick = onPickDirectFullVideo,
+                accentColor = TealAccent,
+                modifier = Modifier.fillMaxWidth()
+            )
             StudioPill(
                 label = "⚡ 一鍵智慧匯入近期旅程影片（自動抓最近72小時連拍）",
                 selected = false,
@@ -638,7 +701,7 @@ private fun SelectsSubScreen(
     state: StudioUiState,
     onToggleMust: (String) -> Unit,
     onToggleExclude: (String) -> Unit,
-    onOverrideSubject: (String, com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole) -> Unit,
+    onOverrideSubject: (String, com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole, String) -> Unit,
     onAppendToTimeline: (SelectClip) -> Unit
 ) {
     var colorFilter by remember { mutableStateOf<ColorTag?>(null) }
@@ -839,7 +902,7 @@ private fun SelectsSubScreen(
             onToggleMust = { onToggleMust(peekSelect.id) },
             onToggleExclude = { onToggleExclude(peekSelect.id) },
             onAppendToTimeline = { onAppendToTimeline(peekSelect) },
-            onOverrideSubject = { st, pr -> onOverrideSubject(peekSelect.id, st, pr) },
+            onOverrideSubject = { st, pr, customSub -> onOverrideSubject(peekSelect.id, st, pr, customSub) },
             onDismiss = { peekSelectId = null }
         )
     }
@@ -861,6 +924,7 @@ private fun DirectorTimelineScreen(
     var showAuditLog by remember { mutableStateOf(false) }
     var customCardOpen by remember { mutableStateOf(false) }
     var customInsertPos by remember { mutableStateOf("intro") }
+    var customInsertExactIdx by remember { mutableIntStateOf(-1) }
     var trimModalClipIdx by remember { mutableStateOf<Int?>(null) }
     var transPickerTarget by remember { mutableStateOf<String?>(null) }
     var addClipOpen by remember { mutableStateOf(false) }
@@ -870,7 +934,7 @@ private fun DirectorTimelineScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            vm.insertCustomMediaNoAnalysis(uri, customInsertPos)
+            vm.insertCustomMediaNoAnalysis(uri, customInsertPos, exactIndex = customInsertExactIdx)
             customCardOpen = false
         }
     }
@@ -986,23 +1050,47 @@ private fun DirectorTimelineScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     item {
-                        TransitionChip(
-                            label = "片頭\n${StudioCatalogs.transitionById(doc.introTransition).name.take(4)}" +
-                                if (doc.introTransition != "hard_cut") "\n${"%.1f".format(doc.introTransitionDurSec)}s" else "",
-                            active = doc.introTransition != "hard_cut",
-                            onClick = { transPickerTarget = "intro" }
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TransitionChip(
+                                label = "片頭\n${StudioCatalogs.transitionById(doc.introTransition).name.take(4)}" +
+                                    if (doc.introTransition != "hard_cut") "\n${"%.1f".format(doc.introTransitionDurSec)}s" else "",
+                                active = doc.introTransition != "hard_cut",
+                                onClick = { transPickerTarget = "intro" }
+                            )
+                            StudioPill(
+                                label = "＋色片",
+                                selected = false,
+                                onClick = {
+                                    customInsertPos = "intro"
+                                    customInsertExactIdx = 0
+                                    customCardOpen = true
+                                },
+                                accentColor = AmberAccent
+                            )
+                        }
                     }
 
                     itemsIndexed(doc.clips) { idx, clip ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (idx > 0) {
-                                TransitionChip(
-                                    label = StudioCatalogs.transitionById(clip.transitionIn).name.take(4) +
-                                        if (clip.transitionIn != "hard_cut") "\n${"%.1f".format(clip.transitionDurSec)}s" else "",
-                                    active = clip.transitionIn != "hard_cut",
-                                    onClick = { transPickerTarget = idx.toString() }
-                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TransitionChip(
+                                        label = StudioCatalogs.transitionById(clip.transitionIn).name.take(4) +
+                                            if (clip.transitionIn != "hard_cut") "\n${"%.1f".format(clip.transitionDurSec)}s" else "",
+                                        active = clip.transitionIn != "hard_cut",
+                                        onClick = { transPickerTarget = idx.toString() }
+                                    )
+                                    StudioPill(
+                                        label = "＋",
+                                        selected = false,
+                                        onClick = {
+                                            customInsertPos = "playhead"
+                                            customInsertExactIdx = idx
+                                            customCardOpen = true
+                                        },
+                                        accentColor = AmberAccent
+                                    )
+                                }
                             }
                             val isSelected = idx == state.selectedClipIdx
                             Column(
@@ -1088,12 +1176,24 @@ private fun DirectorTimelineScreen(
                     }
 
                     item {
-                        TransitionChip(
-                            label = "片尾\n${StudioCatalogs.transitionById(doc.outroTransition).name.take(4)}" +
-                                if (doc.outroTransition != "hard_cut") "\n${"%.1f".format(doc.outroTransitionDurSec)}s" else "",
-                            active = doc.outroTransition != "hard_cut",
-                            onClick = { transPickerTarget = "outro" }
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TransitionChip(
+                                label = "片尾\n${StudioCatalogs.transitionById(doc.outroTransition).name.take(4)}" +
+                                    if (doc.outroTransition != "hard_cut") "\n${"%.1f".format(doc.outroTransitionDurSec)}s" else "",
+                                active = doc.outroTransition != "hard_cut",
+                                onClick = { transPickerTarget = "outro" }
+                            )
+                            StudioPill(
+                                label = "＋色片",
+                                selected = false,
+                                onClick = {
+                                    customInsertPos = "outro"
+                                    customInsertExactIdx = doc.clips.size
+                                    customCardOpen = true
+                                },
+                                accentColor = AmberAccent
+                            )
+                        }
                     }
                 }
             }
@@ -1300,12 +1400,30 @@ private fun DirectorTimelineScreen(
     if (editingIdx != null && editingIdx in doc.clips.indices) {
         val editingClip = doc.clips[editingIdx]
         val alts = vm.getSameSceneAlternates(editingClip)
+        val clipStartInTl = remember(doc.clips, editingIdx) {
+            doc.clips.take(editingIdx).sumOf { it.playDurationSec.toDouble() }.toFloat()
+        }
+        val beatCues = remember(doc.musicPlan) {
+            val m = doc.musicPlan.musicItem ?: return@remember emptyList<Pair<Float, String>>()
+            val off = doc.musicPlan.startOffsetSec
+            val out = mutableListOf<Pair<Float, String>>()
+            doc.musicPlan.userAnchors.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "📍錨點") }
+            m.pauseStutterPoints.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "🎯頓點") }
+            m.dynamicShiftPoints.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "📈轉折") }
+            m.strongDownbeats.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "🥁重拍") }
+            if (out.size < 8) {
+                m.beats.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "🎵節拍") }
+            }
+            out.sortedBy { it.first }
+        }
         ClipTrimBottomSheet(
             clip = editingClip,
             clipIdx = editingIdx,
             totalClips = doc.clips.size,
             sameSceneAltCount = alts.size,
             sameSceneAlts = alts,
+            clipStartInTimelineSec = clipStartInTl,
+            musicBeatCues = beatCues,
             onDismiss = { trimModalClipIdx = null },
             onUpdateClip = { updated ->
                 vm.learnFromManualTrim(editingClip, updated)
@@ -1355,12 +1473,28 @@ private fun DirectorTimelineScreen(
         )
     }
 
-    // v6.0 Solid Color / Gradient / Custom Media (No-AI-Slicing) Insert Dialog
+    // v6.2 Solid Color / Gradient (with Custom HSV Color Picker + Linked Text Track!) / Custom Media Dialog
     if (customCardOpen) {
         var selectedPreset by remember { mutableStateOf(StudioCatalogs.SOLID_CARD_PRESETS.first()) }
+        var useCustomColor by remember { mutableStateOf(false) }
+        var isGradientMode by remember { mutableStateOf(false) }
+        var hue1 by remember { mutableFloatStateOf(215f) }
+        var sat1 by remember { mutableFloatStateOf(0.55f) }
+        var val1 by remember { mutableFloatStateOf(0.18f) }
+        var hue2 by remember { mutableFloatStateOf(28f) }
+        var sat2 by remember { mutableFloatStateOf(0.65f) }
+        var val2 by remember { mutableFloatStateOf(0.42f) }
         var cardDurSec by remember { mutableFloatStateOf(2.5f) }
         var cardTitle by remember { mutableStateOf(doc.openingTitle.ifBlank { doc.projectName }) }
         var cardSub by remember { mutableStateOf("") }
+        var linkTextTrack by remember { mutableStateOf(true) }
+
+        val customStartHex = android.graphics.Color.HSVToColor(floatArrayOf(hue1, sat1, val1)).toLong() and 0xFFFFFFFFL
+        val customEndHex = if (isGradientMode) {
+            android.graphics.Color.HSVToColor(floatArrayOf(hue2, sat2, val2)).toLong() and 0xFFFFFFFFL
+        } else customStartHex
+        val previewStart = if (useCustomColor) customStartHex else selectedPreset.startColorHex
+        val previewEnd = if (useCustomColor) customEndHex else selectedPreset.endColorHex
 
         AlertDialog(
             onDismissRequest = { customCardOpen = false },
@@ -1369,24 +1503,77 @@ private fun DirectorTimelineScreen(
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("插入位置", fontSize = 11.sp, color = MutedText)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("intro" to "🎬 片頭開場", "playhead" to "✂️ 播放頭後", "outro" to "🏁 片尾謝幕").forEach { (k, lbl) ->
-                            StudioPill(label = lbl, selected = customInsertPos == k, onClick = { customInsertPos = k }, accentColor = TealAccent)
+                    // Live Color / Gradient Preview Box
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Brush.linearGradient(listOf(Color(previewStart), Color(previewEnd))))
+                            .border(1.dp, BorderStrong, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (cardTitle.isNotBlank()) Text(cardTitle, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            if (cardSub.isNotBlank()) Text(cardSub, fontSize = 10.sp, color = Color(0xFFE2E8F0))
                         }
                     }
 
-                    Text("選擇背景幕（純色 / 漸層）", fontSize = 11.sp, color = MutedText)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StudioCatalogs.SOLID_CARD_PRESETS.forEach { preset ->
+                    Text(
+                        if (customInsertExactIdx >= 0) "插入位置：第 #${customInsertExactIdx + 1} 鏡位置" else "插入位置",
+                        fontSize = 11.sp,
+                        color = TealAccent
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("intro" to "🎬 片頭", "playhead" to "✂️ 播放頭後", "outro" to "🏁 片尾").forEach { (k, lbl) ->
                             StudioPill(
-                                label = preset.label,
-                                selected = selectedPreset.id == preset.id,
-                                onClick = { selectedPreset = preset },
-                                accentColor = AmberAccent
+                                label = lbl,
+                                selected = customInsertExactIdx < 0 && customInsertPos == k,
+                                onClick = {
+                                    customInsertPos = k
+                                    customInsertExactIdx = -1
+                                },
+                                accentColor = TealAccent
                             )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StudioPill(label = "預設質感幕", selected = !useCustomColor, onClick = { useCustomColor = false }, accentColor = AmberAccent)
+                        StudioPill(label = "🎨 自訂色輪調色", selected = useCustomColor, onClick = { useCustomColor = true }, accentColor = TealAccent)
+                    }
+
+                    if (!useCustomColor) {
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StudioCatalogs.SOLID_CARD_PRESETS.forEach { preset ->
+                                StudioPill(
+                                    label = preset.label,
+                                    selected = selectedPreset.id == preset.id,
+                                    onClick = { selectedPreset = preset },
+                                    accentColor = AmberAccent
+                                )
+                            }
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StudioPill(label = "純色幕", selected = !isGradientMode, onClick = { isGradientMode = false }, accentColor = BlueAccent)
+                            StudioPill(label = "雙色漸層幕", selected = isGradientMode, onClick = { isGradientMode = true }, accentColor = AmberAccent)
+                        }
+                        Text("主色 色相 ${hue1.toInt()}° · 飽和 ${(sat1 * 100).toInt()}% · 亮度 ${(val1 * 100).toInt()}%", fontSize = 10.sp, color = MutedText)
+                        Slider(value = hue1, onValueChange = { hue1 = it }, valueRange = 0f..360f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Slider(value = sat1, onValueChange = { sat1 = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                            Slider(value = val1, onValueChange = { val1 = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                        }
+                        if (isGradientMode) {
+                            Text("漸層尾色 色相 ${hue2.toInt()}° · 飽和 ${(sat2 * 100).toInt()}% · 亮度 ${(val2 * 100).toInt()}%", fontSize = 10.sp, color = MutedText)
+                            Slider(value = hue2, onValueChange = { hue2 = it }, valueRange = 0f..360f)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Slider(value = sat2, onValueChange = { sat2 = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                                Slider(value = val2, onValueChange = { val2 = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                            }
                         }
                     }
 
@@ -1400,22 +1587,29 @@ private fun DirectorTimelineScreen(
                     OutlinedTextField(
                         value = cardTitle,
                         onValueChange = { cardTitle = it },
-                        label = { Text("卡片大標（可留空）", fontSize = 11.sp) },
+                        label = { Text("色片大標（可留空）", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = cardSub,
                         onValueChange = { cardSub = it },
-                        label = { Text("卡片副標／日期地點（可留空）", fontSize = 11.sp) },
+                        label = { Text("色片副標／日期地點（可留空）", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    StudioPill(
+                        label = if (linkTextTrack) "✓ 同步加入文字軌字卡（可在畫布自由拖曳改字型）" else "直接燒錄在色片中央",
+                        selected = linkTextTrack,
+                        onClick = { linkTextTrack = !linkTextTrack },
+                        accentColor = TealAccent,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     HorizontalDivider(color = BorderCol)
-                    Text("或直接整片插入自訂素材（跳過 AI 精華切片分析）", fontSize = 11.sp, color = MutedText)
                     StudioGradientButton(
-                        text = "📌 選取自訂圖片／影片（免分析整片用）",
+                        text = "📌 或選取自訂圖片／影片（免分析整片直插）",
                         onClick = { customMediaPicker.launch(arrayOf("video/*", "image/*")) },
                         modifier = Modifier.fillMaxWidth(),
                         isTeal = false
@@ -1430,16 +1624,25 @@ private fun DirectorTimelineScreen(
                             durationSec = cardDurSec,
                             title = cardTitle,
                             subtitle = cardSub,
-                            position = customInsertPos
+                            position = customInsertPos,
+                            exactIndex = customInsertExactIdx,
+                            customStartColorHex = if (useCustomColor) customStartHex else null,
+                            customEndColorHex = if (useCustomColor) customEndHex else null,
+                            isGradientOverride = if (useCustomColor) isGradientMode else null,
+                            addLinkedTextOverlay = linkTextTrack
                         )
+                        customInsertExactIdx = -1
                         customCardOpen = false
                     }
                 ) {
-                    Text("✓ 插入背景幕", color = TealAccent, fontWeight = FontWeight.Bold)
+                    Text("✓ 插入色片", color = TealAccent, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { customCardOpen = false }) {
+                TextButton(onClick = {
+                    customInsertExactIdx = -1
+                    customCardOpen = false
+                }) {
                     Text("取消", color = MutedText)
                 }
             }

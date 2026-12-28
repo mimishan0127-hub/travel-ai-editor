@@ -338,11 +338,11 @@ enum class HookStyle(val id: String, val label: String) {
 }
 
 enum class PacingDensity(val id: String, val label: String, val multiplier: Float, val beatsPerCut: Int) {
-    ULTRA_SLOW("ultra_slow", "🐢 慢", 1.40f, 8),
-    RELAXED("relaxed", "🌿 中慢", 1.18f, 6),
+    ULTRA_SLOW("ultra_slow", "🐢 慢", 1.65f, 8),
+    RELAXED("relaxed", "🌿 中慢", 1.28f, 6),
     BALANCED("balanced", "⚖️ 中", 1.0f, 4),
-    DYNAMIC("dynamic", "⚡ 中快", 0.76f, 3),
-    MUSIC_DRIVEN("music_driven", "🔥 快", 0.58f, 2)
+    DYNAMIC("dynamic", "⚡ 中快", 0.68f, 3),
+    MUSIC_DRIVEN("music_driven", "🔥 快", 0.48f, 2)
 }
 
 enum class TransitionStrategy(val id: String, val label: String) {
@@ -354,6 +354,7 @@ enum class TransitionStrategy(val id: String, val label: String) {
 enum class BeatCutMode(val id: String, val label: String) {
     SMOOTH("smooth", "🌊 柔和順流"),
     DRUM_HITS("drum_hits", "🥁 真實鼓點卡點"),
+    DYNAMIC_STUTTER("dynamic_stutter", "🎯 頓點與大小聲轉換"),
     RAPID_BURST("rapid_burst", "⚡ 咚咚咚連擊快切")
 }
 

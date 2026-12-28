@@ -774,10 +774,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun overrideSelectSubject(
         selectId: String,
         newSubject: com.travelaieditor.nativeapp.model.SubjectType,
-        newRole: com.travelaieditor.nativeapp.model.PersonRole
+        newRole: com.travelaieditor.nativeapp.model.PersonRole,
+        customSubCluster: String = ""
     ) {
         val targetClip = _state.value.selects.firstOrNull { it.id == selectId }
-        val newSubTag = "${newSubject.icon} ${newSubject.label}"
+        val cleanCustom = customSubCluster.trim()
+        val newSubTag = if (cleanCustom.isNotBlank()) cleanCustom else "${newSubject.icon} ${newSubject.label}"
         _state.update { st ->
             st.copy(
                 selects = st.selects.map { s ->
@@ -795,7 +797,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             isMemoryLocked = true,
                             subClusterTag = newSubTag,
                             subjectClarity = if (isDefect) 0.18f else maxOf(s.subjectClarity, 0.85f),
-                            summary = "📌記憶·$rolePrefix${newSubject.icon}${newSubject.label} · ${(s.highlightScore * 100).toInt()}分"
+                            summary = "📌記憶·$rolePrefix$newSubTag · ${(s.highlightScore * 100).toInt()}分"
                         )
                     }
                 }
@@ -824,7 +826,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         AestheticMemory.recordSubjectPreference(ctx, newSubject, if (isDefect) -0.06f else +0.06f, _state.value.timeline.theme)
         _state.update { it.copy(aestheticSummary = AestheticMemory.getSummary(ctx)) }
         autoSaveDraft()
-        notify("📌 已永久記憶標註：${newSubject.icon}${newSubject.label}（刪除重匯入也不會忘！）")
+        notify("📌 已永久記憶標註：$newSubTag（刪除重匯入也不會忘！）")
     }
 
     /**
@@ -836,9 +838,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         durationSec: Float = 2.5f,
         title: String = "",
         subtitle: String = "",
-        position: String = "intro" // "intro" | "playhead" | "outro"
+        position: String = "intro", // "intro" | "playhead" | "outro"
+        exactIndex: Int = -1,
+        customStartColorHex: Long? = null,
+        customEndColorHex: Long? = null,
+        isGradientOverride: Boolean? = null,
+        addLinkedTextOverlay: Boolean = false
     ) {
         val safeDur = durationSec.coerceIn(1.0f, 10.0f)
+        val startHex = customStartColorHex ?: preset.startColorHex
+        val endHex = customEndColorHex ?: preset.endColorHex
+        val finalKind = when (isGradientOverride) {
+            true -> com.travelaieditor.nativeapp.model.ClipKind.GRADIENT
+            false -> com.travelaieditor.nativeapp.model.ClipKind.SOLID_COLOR
+            null -> if (startHex != endHex) com.travelaieditor.nativeapp.model.ClipKind.GRADIENT else preset.kind
+        }
         val newCard = TimelineClip(
             selectId = "card_${java.util.UUID.randomUUID()}",
             videoId = "card_${java.util.UUID.randomUUID()}",
@@ -851,31 +865,75 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             stableOutSec = safeDur,
             coreStartSec = 0f,
             coreEndSec = safeDur,
-            clipKind = preset.kind,
-            bgColorStartHex = preset.startColorHex,
-            bgColorEndHex = preset.endColorHex,
-            cardTitle = title.trim(),
-            cardSubtitle = subtitle.trim(),
+            clipKind = finalKind,
+            bgColorStartHex = startHex,
+            bgColorEndHex = endHex,
+            cardTitle = if (addLinkedTextOverlay) "" else title.trim(),
+            cardSubtitle = if (addLinkedTextOverlay) "" else subtitle.trim(),
             bypassSelfReview = true,
             keepOriginalAudio = false,
             originalAudioGain = 0f,
-            transitionIn = if (position == "intro") "fade_black" else "cross_dissolve",
+            transitionIn = if (exactIndex == 0 || position == "intro") "fade_black" else "cross_dissolve",
             transitionDurSec = 0.55f,
             locked = true,
-            actLabel = if (position == "intro") "🎬 黑幕開場" else if (position == "outro") "🎬 片尾謝幕" else "✨ 章節字卡",
-            reason = "使用者自訂${preset.label}（已鎖定保護）"
+            actLabel = if (exactIndex == 0 || position == "intro") "🎬 色片開場" else if (position == "outro") "🎬 片尾謝幕" else "🎨 色片章節",
+            reason = "使用者自訂色片（已鎖定保護）"
         )
-        insertClipAtPosition(newCard, position)
-        notify("🎨 已插入「${preset.label}」（${"%.1f".format(safeDur)}秒，已鎖定防AI更動）")
+        val insertedIdx = insertClipAtPosition(newCard, position, exactIndex)
+        if (addLinkedTextOverlay && (title.isNotBlank() || subtitle.isNotBlank())) {
+            updateTimeline { doc ->
+                val cardStartT = doc.clips.take(insertedIdx).sumOf { it.playDurationSec.toDouble() }.toFloat()
+                val newLayers = mutableListOf<TextOverlayLayer>()
+                if (title.isNotBlank()) {
+                    newLayers.add(
+                        TextOverlayLayer(
+                            role = "title",
+                            text = title.trim(),
+                            fontId = doc.mainFontId,
+                            fontSizePct = 115f,
+                            colorHex = 0xFFFFFFFF,
+                            bgStyle = "shadow",
+                            posXPct = 50f,
+                            posYPct = if (subtitle.isNotBlank()) 46f else 50f,
+                            bold = true,
+                            startSec = cardStartT,
+                            durationSec = safeDur,
+                            transitionStyle = "fade"
+                        )
+                    )
+                }
+                if (subtitle.isNotBlank()) {
+                    newLayers.add(
+                        TextOverlayLayer(
+                            role = "subtitle",
+                            text = subtitle.trim(),
+                            fontId = doc.mainFontId,
+                            fontSizePct = 86f,
+                            colorHex = 0xFFF5D08A,
+                            bgStyle = "shadow",
+                            posXPct = 50f,
+                            posYPct = 56f,
+                            bold = false,
+                            startSec = cardStartT,
+                            durationSec = safeDur,
+                            transitionStyle = "fade"
+                        )
+                    )
+                }
+                doc.copy(overlays = doc.overlays + newLayers)
+            }
+        }
+        notify("🎨 已插入自訂色片（${"%.1f".format(safeDur)}秒${if (addLinkedTextOverlay) "＋文字軌字卡" else ""}）")
     }
 
     /**
-     * v6.0 Insert Custom Video or Image DIRECTLY without AI highlight slicing or shake rejection!
+     * v6.2 Insert Custom Video or Image DIRECTLY without AI highlight slicing or shake rejection!
      */
     fun insertCustomMediaNoAnalysis(
         uri: Uri,
         position: String = "intro",
-        imageDurationSec: Float = 3.0f
+        imageDurationSec: Float = 3.0f,
+        exactIndex: Int = -1
     ) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
@@ -923,28 +981,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 bypassSelfReview = true,
                 keepOriginalAudio = !isImg,
                 originalAudioGain = if (isImg) 0f else 0.85f,
-                transitionIn = if (position == "intro") "fade_black" else "cross_dissolve",
+                transitionIn = if (exactIndex == 0 || position == "intro") "fade_black" else "cross_dissolve",
                 locked = true,
                 thumbnail = thumb,
-                actLabel = "📌 自訂整片",
+                actLabel = "📌 免分析整片",
                 reason = "自訂免分析素材（完整保留，不經AI切片）"
             )
-            insertClipAtPosition(customClip, position)
-            notify("📌 已整片插入自訂素材「$name」（${"%.1f".format(durSec)}秒，免AI切片）")
+            insertClipAtPosition(customClip, position, exactIndex)
+            notify("📌 已整片插入「$name」（${"%.1f".format(durSec)}秒，免AI切片，可直接加字卡濾鏡）")
         }
     }
 
-    private fun insertClipAtPosition(clip: TimelineClip, position: String) {
+    private fun insertClipAtPosition(clip: TimelineClip, position: String, exactIndex: Int = -1): Int {
+        var finalIdx = 0
         updateTimeline { doc ->
             val mut = doc.clips.toMutableList()
-            val idx = when (position) {
-                "intro" -> 0
-                "outro" -> mut.size
-                else -> (_state.value.selectedClipIdx + 1).coerceIn(0, mut.size)
+            val idx = if (exactIndex >= 0) {
+                exactIndex.coerceIn(0, mut.size)
+            } else {
+                when (position) {
+                    "intro" -> 0
+                    "outro" -> mut.size
+                    else -> (_state.value.selectedClipIdx + 1).coerceIn(0, mut.size)
+                }
             }
+            finalIdx = idx
             mut.add(idx, clip)
             doc.copy(clips = mut)
         }
+        return finalIdx
     }
 
     fun applyColorToSameScene(clipIdx: Int) {

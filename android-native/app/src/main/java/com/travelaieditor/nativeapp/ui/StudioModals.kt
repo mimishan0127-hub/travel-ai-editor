@@ -104,6 +104,8 @@ fun ClipTrimBottomSheet(
     totalClips: Int,
     sameSceneAltCount: Int = 0,
     sameSceneAlts: List<SelectClip> = emptyList(),
+    clipStartInTimelineSec: Float = 0f,
+    musicBeatCues: List<Pair<Float, String>> = emptyList(),
     onDismiss: () -> Unit,
     onUpdateClip: (TimelineClip) -> Unit,
     onSwapAlternate: () -> Unit = {},
@@ -405,15 +407,90 @@ fun ClipTrimBottomSheet(
                 }
                 val outMin = clip.inSec + 0.5f
                 val outMax = max(outMin + 0.5f, maxDur)
+                var autoBeatSnap by remember { mutableStateOf(true) }
+                val curEndTimeline = clipStartInTimelineSec + clip.playDurationSec
+                val nearbyCues = remember(musicBeatCues, clipStartInTimelineSec, clip.inSec, maxDur, clip.speed) {
+                    val minEndT = clipStartInTimelineSec + 0.5f / clip.speed.coerceAtLeast(0.5f)
+                    val maxEndT = clipStartInTimelineSec + (maxDur - clip.inSec) / clip.speed.coerceAtLeast(0.5f)
+                    musicBeatCues
+                        .filter { (t, _) -> t in minEndT..maxEndT }
+                        .sortedBy { (t, _) -> kotlin.math.abs(t - curEndTimeline) }
+                        .take(4)
+                        .sortedBy { it.first }
+                }
+                val nearestCue = nearbyCues.minByOrNull { kotlin.math.abs(it.first - curEndTimeline) }
+
                 Slider(
                     value = clip.outSec.coerceIn(outMin, outMax),
                     onValueChange = { v ->
-                        val nextOut = max(clip.inSec + 0.5f, min(maxDur, v))
+                        var nextOut = max(clip.inSec + 0.5f, min(maxDur, v))
+                        if (autoBeatSnap && nearbyCues.isNotEmpty()) {
+                            val candEndT = clipStartInTimelineSec + (nextOut - clip.inSec) / clip.speed.coerceAtLeast(0.5f)
+                            val snapTarget = nearbyCues.minByOrNull { kotlin.math.abs(it.first - candEndT) }
+                            if (snapTarget != null && kotlin.math.abs(snapTarget.first - candEndT) <= 0.22f) {
+                                val snappedDur = (snapTarget.first - clipStartInTimelineSec) * clip.speed.coerceAtLeast(0.5f)
+                                nextOut = (clip.inSec + snappedDur).coerceIn(clip.inSec + 0.5f, maxDur)
+                            }
+                        }
                         onUpdateClip(clip.copy(outSec = (nextOut * 10f).toInt() / 10f, locked = true))
                     },
                     valueRange = outMin..outMax,
                     colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
                 )
+
+                // v6.2 Nearest Music Beat / Stutter / Dynamic Shift Magnetic Snap Assistant!
+                if (nearbyCues.isNotEmpty()) {
+                    val deltaNearest = nearestCue?.let { it.first - curEndTimeline } ?: 99f
+                    val isSnapped = kotlin.math.abs(deltaNearest) <= 0.14f
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0E1B24))
+                            .border(1.dp, if (isSnapped) TealAccent else Color(0xFF1F4E5F), RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (isSnapped) "✅ 已精準踩在「${nearestCue?.second}」(${"%.1f".format(nearestCue?.first ?: 0f)}s)！"
+                                else "🎵 本鏡結尾 ${"%.1f".format(curEndTimeline)}s · 距「${nearestCue?.second}」${if (deltaNearest >= 0) "+" else ""}${"%.2f".format(deltaNearest)}s",
+                                fontSize = 11.sp,
+                                color = if (isSnapped) TealAccent else AmberAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StudioPill(
+                                label = if (autoBeatSnap) "🧲自動吸附:開" else "🧲自動吸附:關",
+                                selected = autoBeatSnap,
+                                onClick = { autoBeatSnap = !autoBeatSnap },
+                                accentColor = TealAccent
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            nearbyCues.forEach { (cueT, cueLabel) ->
+                                val active = kotlin.math.abs(cueT - curEndTimeline) <= 0.14f
+                                StudioPill(
+                                    label = "🧲 $cueLabel ${"%.1f".format(cueT)}s",
+                                    selected = active,
+                                    onClick = {
+                                        val wantRaw = (cueT - clipStartInTimelineSec) * clip.speed.coerceAtLeast(0.5f)
+                                        val snappedOut = (clip.inSec + wantRaw).coerceIn(clip.inSec + 0.5f, maxDur)
+                                        onUpdateClip(clip.copy(outSec = (snappedOut * 10f).toInt() / 10f, locked = true))
+                                    },
+                                    accentColor = if (cueLabel.contains("頓點") || cueLabel.contains("轉折")) AmberAccent else TealAccent
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Speed Selection + Speed Ramp Curves
@@ -672,7 +749,7 @@ fun SelectPeekBottomSheet(
     onToggleMust: () -> Unit,
     onToggleExclude: () -> Unit,
     onAppendToTimeline: () -> Unit,
-    onOverrideSubject: (com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole) -> Unit = { _, _ -> },
+    onOverrideSubject: (com.travelaieditor.nativeapp.model.SubjectType, com.travelaieditor.nativeapp.model.PersonRole, String) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -752,8 +829,9 @@ fun SelectPeekBottomSheet(
                 )
             }
 
-            // 1-Tap Manual AI Subject & Person-Role Override!
-            Text("🏷️ 手動校正 AI 主體分類（1 秒修正零誤差）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+            // 1-Tap Manual AI Subject & Custom Sub-Category + Person-Role Override!
+            var customTagInput by remember(select.id) { mutableStateOf(select.subClusterTag) }
+            Text("🏷️ 手動校正主大類（1 秒永久記憶）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -762,10 +840,33 @@ fun SelectPeekBottomSheet(
                     StudioPill(
                         label = "${st.icon}${st.label}",
                         selected = select.subjectType == st,
-                        onClick = { onOverrideSubject(st, select.personRole) },
+                        onClick = {
+                            customTagInput = "${st.icon} ${st.label}"
+                            onOverrideSubject(st, select.personRole, customTagInput)
+                        },
                         accentColor = if (st == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT) DangerRed else TealAccent
                     )
                 }
+            }
+            Text("✨ 自訂／新增本趟專屬子分類（例：🦆 鴨川跳石、🎪 京都手作市集）", fontSize = 11.sp, color = AmberAccent, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = customTagInput,
+                    onValueChange = { customTagInput = it },
+                    placeholder = { Text("輸入自訂子分類名稱", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                StudioPill(
+                    label = "✓ 套用",
+                    selected = true,
+                    onClick = { onOverrideSubject(select.subjectType, select.personRole, customTagInput) },
+                    accentColor = AmberAccent
+                )
             }
             Text("👥 人物角色權重", fontSize = 11.sp, color = MutedText)
             Row(
@@ -776,7 +877,7 @@ fun SelectPeekBottomSheet(
                     StudioPill(
                         label = "${pr.icon}${pr.label}",
                         selected = select.personRole == pr,
-                        onClick = { onOverrideSubject(select.subjectType, pr) },
+                        onClick = { onOverrideSubject(select.subjectType, pr, customTagInput) },
                         accentColor = if (pr == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST) AmberAccent else BlueAccent
                     )
                 }

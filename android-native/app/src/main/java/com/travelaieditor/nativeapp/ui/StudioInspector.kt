@@ -354,8 +354,16 @@ private fun AiDirectorSection(
                         )
                     }
                 }
+                val pacingHint = when (doc.pacingDensity) {
+                    PacingDensity.ULTRA_SLOW -> "慢節奏電影長鏡：每鏡約 4.5～6.0s，留白呼吸感最強"
+                    PacingDensity.RELAXED -> "舒緩散步節奏：每鏡約 3.4～4.5s，適合風景與治癒系"
+                    PacingDensity.BALANCED -> "黃金 Reels 節奏：每鏡約 2.2～3.4s，快慢交替最耐看"
+                    PacingDensity.DYNAMIC -> "動感探店節奏：每鏡約 1.5～2.3s，畫面轉換明快"
+                    PacingDensity.MUSIC_DRIVEN -> "高密度鼓點快剪：每鏡約 1.0～1.6s，緊貼重拍爆發"
+                }
+                Text("↳ $pacingHint", fontSize = 10.sp, color = TealAccent)
 
-                Text("🥁 聽歌卡點模式（真實鼓點＋連擊判讀）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Text("🥁 聽歌卡點模式（鼓點／頓點／大小聲轉換）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -365,10 +373,17 @@ private fun AiDirectorSection(
                             label = bm.label,
                             selected = doc.beatCutMode == bm,
                             onClick = { vm.updateTimeline { it.copy(beatCutMode = bm) } },
-                            accentColor = if (bm == BeatCutMode.RAPID_BURST) AmberAccent else TealAccent
+                            accentColor = if (bm == BeatCutMode.RAPID_BURST || bm == BeatCutMode.DYNAMIC_STUTTER) AmberAccent else TealAccent
                         )
                     }
                 }
+                val beatHint = when (doc.beatCutMode) {
+                    BeatCutMode.SMOOTH -> "依整齊樂句與弱拍平滑換場，適合溫柔抒情配樂"
+                    BeatCutMode.DRUM_HITS -> "優先鎖定低音大鼓(咚)與小鼓(噠)真實瞬態切點"
+                    BeatCutMode.DYNAMIC_STUTTER -> "強制鎖定「音樂突然安靜的頓點」與「前奏→副歌大小聲暴增點」換場！"
+                    BeatCutMode.RAPID_BURST -> "偵測到密集連擊鼓點時，自動觸發 3 連切快閃爆發"
+                }
+                Text("↳ $beatHint", fontSize = 10.sp, color = AmberAccent)
 
                 // Collapsible Advanced Director Drawer
                 Row(

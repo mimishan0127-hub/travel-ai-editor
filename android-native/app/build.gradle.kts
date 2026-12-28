@@ -11,8 +11,8 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 61
-        versionName = "6.1.0"
+        versionCode = 62
+        versionName = "6.2.0"
     }
 
     buildTypes {

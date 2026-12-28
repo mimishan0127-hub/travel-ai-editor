@@ -514,32 +514,67 @@ object MediaAnalyzer {
     }
 
     /**
-     * v6.0 Pass 2 Global Cross-Check:
-     * Reviews ALL clips across the entire trip together to catch contextual outlier misclassifications
-     * (e.g. a lone low-confidence ANIMAL_PET inside a temple/city chapter surrounded by architecture/food!).
+     * v6.2 Pass 2 Global + 5-Minute/150m Micro-Chapter Cross-Modal Cross-Check:
+     * 1. Audio-Visual Cross-Modal Guard (crowd speech/laughter vetoes false coastal beach!).
+     * 2. 5-min / 150m Micro-Chapter Majority Voting: prevents a lone clip in a temple/market stop
+     *    from being mislabeled as a beach, castle, or animal when >=65% of neighbors agree otherwise!
      */
     private fun applyGlobalCrossCheckPass2(clips: List<SelectClip>): List<SelectClip> {
-        if (clips.size < 4) return clips
+        if (clips.size < 3) return clips
         val usable = clips.filter { !it.excluded }
         val tripSubjectCounts = usable.groupingBy { it.subjectType }.eachCount()
         val totalUsable = usable.size.coerceAtLeast(1)
 
         return clips.map { c ->
             if (c.isMemoryLocked || c.excluded) return@map c
-            val sameChapter = clips.filter { it.sceneGroupId == c.sceneGroupId && it.id != c.id && !it.excluded }
-            val chapterDom = sameChapter.groupingBy { it.subjectType }.eachCount().maxByOrNull { it.value }?.key
+
+            // 5-Minute / 150m Micro-Chapter Neighbors
+            val microNeighbors = clips.filter { o ->
+                if (o.id == c.id || o.excluded) return@filter false
+                val sameStop = o.sceneGroupId == c.sceneGroupId
+                val closeTime = c.capturedAtMs > 0L && o.capturedAtMs > 0L && abs(o.capturedAtMs - c.capturedAtMs) <= 5 * 60 * 1000L
+                val closeGps = if (c.gpsLat != null && c.gpsLng != null && o.gpsLat != null && o.gpsLng != null) {
+                    haversineMeters(c.gpsLat, c.gpsLng, o.gpsLat, o.gpsLng) <= 150.0
+                } else true
+                (closeTime && closeGps) || sameStop
+            }
+
+            val domEntry = microNeighbors.groupingBy { it.subjectType }.eachCount().maxByOrNull { it.value }
+            val chapterDom = domEntry?.key
+            val domRatio = if (microNeighbors.isNotEmpty() && domEntry != null) domEntry.value.toFloat() / microNeighbors.size else 0f
             val tripShare = (tripSubjectCounts[c.subjectType] ?: 0).toFloat() / totalUsable
 
-            // Contextual Outlier Correction: isolated single ANIMAL_PET with modest clarity in an indoor/temple/food chapter
-            if (c.subjectType == com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET &&
-                tripShare <= 0.12f &&
-                c.subjectClarity < 0.86f &&
+            // Audio-Visual Cross-Modal Veto: crowd speech/laughter on a modest-clarity "beach" -> market/street!
+            if (c.subjectType == com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER &&
+                (c.audioSceneTag == "speech" || c.audioSceneTag == "laughter") &&
+                c.subjectClarity < 0.82f &&
                 chapterDom != null &&
-                chapterDom != com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET
+                chapterDom != com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER
             ) {
-                val fixedSummary = c.summary.replace("🐾動物萌寵", "${chapterDom.icon}${chapterDom.label}(全域校正)")
-                    .replace("🐾活體萌寵", "${chapterDom.icon}${chapterDom.label}(全域校正)")
-                c.copy(subjectType = chapterDom, summary = fixedSummary)
+                return@map c.copy(
+                    subjectType = chapterDom,
+                    summary = "${chapterDom.icon}${chapterDom.label}(音畫聯防) · ${(c.highlightScore * 100).toInt()}分"
+                )
+            }
+
+            // Micro-Chapter Majority Voting: isolated outlier (animal/beach/hotel) with <0.84 clarity when >=65% neighbors agree
+            val outlierCandidate = c.subjectType in setOf(
+                com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET,
+                com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER,
+                com.travelaieditor.nativeapp.model.SubjectType.HOTEL_STAY
+            )
+            if (outlierCandidate &&
+                microNeighbors.size >= 3 &&
+                domRatio >= 0.65f &&
+                tripShare <= 0.14f &&
+                c.subjectClarity < 0.84f &&
+                chapterDom != null &&
+                chapterDom != c.subjectType
+            ) {
+                c.copy(
+                    subjectType = chapterDom,
+                    summary = "${chapterDom.icon}${chapterDom.label}(微章節聯防) · ${(c.highlightScore * 100).toInt()}分"
+                )
             } else {
                 c
             }

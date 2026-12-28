@@ -414,15 +414,28 @@ object OnDeviceVisionAI {
             val foodScore = scores[SubjectType.FOOD_SHOP] ?: 0f
             val shopScore = scores[SubjectType.SHOP_CAFE] ?: 0f
             val transportScore = scores[SubjectType.TRANSPORT_RIDE] ?: 0f
-            val waterScore = scores[SubjectType.NATURE_WATER] ?: 0f
+            var waterScore = scores[SubjectType.NATURE_WATER] ?: 0f
             val animalScore = scores[SubjectType.ANIMAL_PET] ?: 0f
             val activityScore = scores[SubjectType.ACTIVITY_EVENT] ?: 0f
             val hotelScore = scores[SubjectType.HOTEL_STAY] ?: 0f
             val craftScore = scores[SubjectType.CRAFT_SOUVENIR] ?: 0f
-            val natureScore = scores[SubjectType.NATURE_SCENERY] ?: 0f
-            val archScore = scores[SubjectType.ARCHITECTURE_LANDMARK] ?: 0f
+            var natureScore = scores[SubjectType.NATURE_SCENERY] ?: 0f
+            var archScore = scores[SubjectType.ARCHITECTURE_LANDMARK] ?: 0f
             val peopleScore = scores[SubjectType.PEOPLE_INTERACTION] ?: 0f
             val ambientScore = scores[SubjectType.AMBIENT_BROLL] ?: 0f
+
+            // v6.2 Breakthrough #2: 3-Band Spatial Color Physics Validator
+            // Prevents gravel/outdoor markets from being mislabeled as Beach/Ocean,
+            // and ensures wide rivers occupying the lower frame win over tiny distant mountains!
+            val (lowerWaterRatio, hasOceanBlue, lowerGravelNoise) = analyzeSpatialColorPhysics(bitmap)
+            if (waterScore > 0f && !hasOceanBlue && lowerWaterRatio < 0.16f && lowerGravelNoise >= 0.42f) {
+                // Grey gravel + dark crowd with zero water reflection -> VETO coastal beach!
+                waterScore = (waterScore - 0.42f).coerceAtLeast(0f)
+            } else if (lowerWaterRatio >= 0.30f && waterScore >= 0.32f) {
+                // True wide river / lake / waterfront filling lower frame -> boost NATURE_WATER over distant hills!
+                waterScore = (waterScore + 0.28f).coerceAtMost(1.10f)
+                natureScore = (natureScore - 0.10f).coerceAtLeast(0f)
+            }
 
             val bestMeaningful = maxOf(
                 foodScore, shopScore, transportScore, waterScore, animalScore,
@@ -518,6 +531,59 @@ object OnDeviceVisionAI {
         } catch (_: Exception) {
             VisionAnalysisResult()
         }
+    }
+
+    /**
+     * v6.2 3-Band Spatial Color Physics Validator:
+     * Inspects lower 45% of the frame to distinguish real rivers/oceans (cool/reflective horizontal sheen)
+     * from textured grey gravel/crowd outdoor markets!
+     * Returns Triple(lowerWaterRatio, hasOceanBlue, lowerGravelNoise).
+     */
+    private fun analyzeSpatialColorPhysics(bmp: Bitmap): Triple<Float, Boolean, Float> {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 16 || h < 16) return Triple(0f, false, 0f)
+        val y0 = (h * 0.55f).toInt()
+        val sx = max(1, w / 24)
+        val sy = max(1, (h - y0) / 14)
+        var total = 0
+        var waterLike = 0
+        var oceanBlue = 0
+        var edgeAccum = 0f
+        var y = y0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val c = bmp.getPixel(x, y)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                val sat = if (maxC > 0) (maxC - minC).toFloat() / maxC else 0f
+                val lum = (r * 0.299f + g * 0.587f + b * 0.114f) / 255f
+                // Ocean / aqua / sky-reflecting river water: blue >= red + 10 or cool reflective sheen
+                if (b >= r + 14 && b >= g - 8 && sat >= 0.14f && lum in 0.18f..0.88f) {
+                    oceanBlue++
+                    waterLike++
+                } else if (b >= r + 6 && lum in 0.28f..0.85f && sat < 0.28f) {
+                    waterLike++
+                }
+                if (x + sx < w) {
+                    val c2 = bmp.getPixel(x + sx, y)
+                    val l2 = (Color.red(c2) * 0.299f + Color.green(c2) * 0.587f + Color.blue(c2) * 0.114f) / 255f
+                    edgeAccum += abs(lum - l2)
+                }
+                total++
+                x += sx
+            }
+            y += sy
+        }
+        val n = max(1, total)
+        val waterRatio = waterLike.toFloat() / n
+        val hasOcean = (oceanBlue.toFloat() / n) >= 0.08f
+        val gravelNoise = (edgeAccum / n * 5.0f).coerceIn(0f, 1f)
+        return Triple(waterRatio, hasOcean, gravelNoise)
     }
 
     /**

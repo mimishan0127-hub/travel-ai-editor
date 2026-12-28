@@ -2188,7 +2188,8 @@ object EditorBrain {
             hookStyle = current.hookStyle,
             peopleFocusBias = current.peopleFocusBias,
             targetClipCount = targetNewClips,
-            variationSeed = current.variationSeed
+            variationSeed = current.variationSeed,
+            highlightOrderBias = current.highlightOrderBias
         )
 
         // ===== STAGE 2: 建置時間軸＋Auto-Remix＋轉場策略 =====
@@ -2197,6 +2198,10 @@ object EditorBrain {
         val favTrans = context?.let { AestheticMemory.getPreferredTransitions(it) }.orEmpty()
         val peakTrans = (favTrans + listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve")).distinct()
         val calmTrans = listOf("cross_dissolve", "blend_dream_blur", "blend_luma")
+
+        // v9.1 Speed-Ramp Restraint: cap automatic hero_slowmo to at most 2-3 true S-tier action/climax clips per 60s!
+        val maxAutoRamps = max(2, (targetSec / 22f).roundToInt()).coerceAtMost(4)
+        var autoRampUsed = 0
 
         val builtClips = plan.orderedClips.mapIndexed { idx, sel ->
             val actLbl = plan.actLabels.getOrElse(idx) { "第2幕 探索" }
@@ -2227,8 +2232,13 @@ object EditorBrain {
                 else -> "hard_cut"
             }
             val autoRamp = when {
-                !current.speedRampEnabled -> "none"
-                (sel.hasActionPose || sel.audioSceneTag == "laughter" || sel.colorTag == ColorTag.RED) && (no - ni) >= 2.0f -> "hero_slowmo"
+                !current.speedRampEnabled || autoRampUsed >= maxAutoRamps -> "none"
+                idx > 0 && idx < plan.orderedClips.lastIndex &&
+                    (sel.hasActionPose || sel.audioSceneTag == "laughter") &&
+                    (no - ni) >= 2.2f -> {
+                    autoRampUsed++
+                    "hero_slowmo"
+                }
                 else -> "none"
             }
             val baseAudioGain = when {

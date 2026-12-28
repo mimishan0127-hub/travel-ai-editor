@@ -366,4 +366,157 @@ class V7EngineVerificationTest {
         assertEquals("Food Explore VISUAL hook must pull ramen hero to Slot 0!", "ramen_hero", plan.orderedClips.first().displayName)
         assertEquals("Remaining slots must obey strict chronological order!", listOf("door", "menu", "exit"), plan.orderedClips.drop(1).map { it.displayName })
     }
+
+    @Test
+    fun testV91_KamoRiverNeverCastleAndShrineNeverTower() {
+        // Kamo River: stone embankment + bridge + river triggering false "castle"
+        val riverTag = com.travelaieditor.nativeapp.engine.VisionTaxonomyCatalog.inferSubClusterTag(
+            rawLabels = listOf("Castle", "River", "Bridge", "Water", "Sky"),
+            ocrText = "鴨川",
+            parentSubject = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK,
+            isNight = false,
+            isGoldenHour = false,
+            subjectClarity = 0.72f
+        )
+        assertEquals("Kamo River must be classified as 🌊 河岸水景, NEVER 🏯 城堡宮殿!", "🌊 河岸水景", riverTag)
+
+        // Japanese Shrine / Torii gate triggering ML Kit "Tower" + "Arch" + "Tree"
+        val shrineTag = com.travelaieditor.nativeapp.engine.VisionTaxonomyCatalog.inferSubClusterTag(
+            rawLabels = listOf("Tower", "Arch", "Tree", "Wood", "Gate"),
+            ocrText = "",
+            parentSubject = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK,
+            isNight = false,
+            isGoldenHour = false,
+            subjectClarity = 0.74f
+        )
+        assertEquals("Shrine/Torii with wood/tree/arch must be ⛩️ 神社古寺, NEVER 🗼 地標高塔!", "⛩️ 神社古寺", shrineTag)
+
+        // Warm indoor coffee cup must NEVER become coastal water
+        val coffeeTag = com.travelaieditor.nativeapp.engine.VisionTaxonomyCatalog.inferSubClusterTag(
+            rawLabels = listOf("Coffee", "Cup", "Water", "Table"),
+            ocrText = "",
+            parentSubject = com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER,
+            isNight = false,
+            isGoldenHour = false,
+            colorTemp = 0.35f,
+            shotScale = ShotScale.CLOSE_UP
+        )
+        assertEquals("Indoor coffee cup must be ☕ 咖啡館!", "☕ 咖啡館", coffeeTag)
+    }
+
+    @Test
+    fun testV91_AntiSelfieStreakShieldBreaksSixWalkingSelfies() {
+        // 6 orphan walking-selfie chapters + 10 scenery/shrine clips
+        val selfies = (1..6).map { i ->
+            SelectClip(
+                id = "selfie_$i", videoId = "vsf_$i", uri = dummyUri, displayName = "walk_$i",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = i,
+                capturedAtMs = i * 10000L, colorTag = ColorTag.YELLOW, rollType = "A",
+                qualityScore = 0.75f, highlightScore = 0.75f, motionScore = 0.55f,
+                shotScale = ShotScale.CLOSE_UP, hasPeople = true,
+                personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST,
+                subjectType = com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION, summary = "walk selfie"
+            )
+        }
+        val scenery = (7..16).map { i ->
+            SelectClip(
+                id = "sc_$i", videoId = "vsc_$i", uri = dummyUri, displayName = "shrine_$i",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 10 + (i - 7) / 3,
+                capturedAtMs = i * 10000L, colorTag = ColorTag.GREEN, rollType = "B",
+                qualityScore = 0.85f, highlightScore = 0.85f, motionScore = 0.25f,
+                shotScale = if (i % 2 == 0) ShotScale.WIDE else ShotScale.MEDIUM, hasPeople = false,
+                subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, summary = "shrine"
+            )
+        }
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = selfies + scenery,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.45f,
+            targetClipCount = 10,
+            highlightOrderBias = 0.20f
+        )
+        var maxStreak = 0; var curStreak = 0
+        for (c in plan.orderedClips) {
+            if (c.hasPeople && c.shotScale == ShotScale.CLOSE_UP) {
+                curStreak++
+                if (curStreak > maxStreak) maxStreak = curStreak
+            } else curStreak = 0
+        }
+        assertTrue("Anti-selfie-streak shield must prevent >=3 consecutive person close-ups! Got streak=$maxStreak", maxStreak <= 2)
+    }
+
+    @Test
+    fun testV91_HighlightOrderBiasSliderChangesSequenceAcrossThreeModes() {
+        val selects = listOf(
+            SelectClip(id = "c1", videoId = "v1", uri = dummyUri, displayName = "t1_close", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, capturedAtMs = 1000L, colorTag = ColorTag.GREEN, rollType = "A", qualityScore = 0.72f, highlightScore = 0.72f, shotScale = ShotScale.CLOSE_UP, subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, summary = "c1"),
+            SelectClip(id = "c2", videoId = "v2", uri = dummyUri, displayName = "t2_wide", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, capturedAtMs = 2000L, colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.75f, highlightScore = 0.75f, shotScale = ShotScale.WIDE, subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, summary = "c2"),
+            SelectClip(id = "c3", videoId = "v3", uri = dummyUri, displayName = "t3_med", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, capturedAtMs = 3000L, colorTag = ColorTag.GREEN, rollType = "B", qualityScore = 0.76f, highlightScore = 0.76f, shotScale = ShotScale.MEDIUM, subjectType = com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY, summary = "c3"),
+            SelectClip(id = "c4", videoId = "v4", uri = dummyUri, displayName = "t4_hero_red", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 3, capturedAtMs = 4000L, colorTag = ColorTag.RED, rollType = "A", qualityScore = 0.98f, highlightScore = 0.98f, shotScale = ShotScale.WIDE, subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, summary = "c4")
+        )
+        val strictPlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            selects, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL, peopleFocusBias = 0.0f, targetClipCount = 4, highlightOrderBias = 0.10f
+        )
+        val grammarPlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            selects, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL, peopleFocusBias = 0.0f, targetClipCount = 4, highlightOrderBias = 0.50f
+        )
+        val heroPlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            selects, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL, peopleFocusBias = 0.0f, targetClipCount = 4, highlightOrderBias = 0.90f
+        )
+        assertEquals("0-35% strict chrono keeps t1_close before t2_wide!", "t1_close", strictPlan.orderedClips.first().displayName)
+        assertEquals("36-69% chapter grammar puts t2_wide before t1_close inside chapter 1!", "t2_wide", grammarPlan.orderedClips.first().displayName)
+        assertEquals("70-100% hero-first pulls t4_hero_red to Slot 0!", "t4_hero_red", heroPlan.orderedClips.first().displayName)
+    }
+
+    @Test
+    fun testV91_TrueZeroPercentPeopleUsesSecondaryScenerySlices() {
+        // Only 3 unique scenery videos (each with 2 non-overlapping slices >=4.5s apart) + 5 people videos, requesting 6 clips at 0% people!
+        val sceneryMulti = (1..3).flatMap { v ->
+            listOf(
+                SelectClip(id = "s_${v}_a", videoId = "vs_$v", uri = dummyUri, displayName = "sc_${v}_a", sourceDurationSec = 15f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = v, colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.85f, highlightScore = 0.85f, hasPeople = false, shotScale = ShotScale.WIDE, subjectType = com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY, summary = "scA"),
+                SelectClip(id = "s_${v}_b", videoId = "vs_$v", uri = dummyUri, displayName = "sc_${v}_b", sourceDurationSec = 15f, inSec = 7f, outSec = 10f, dayIndex = 1, sceneGroupId = v, colorTag = ColorTag.GREEN, rollType = "B", qualityScore = 0.82f, highlightScore = 0.82f, hasPeople = false, shotScale = ShotScale.MEDIUM, subjectType = com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY, summary = "scB")
+            )
+        }
+        val people = (1..5).map { p ->
+            SelectClip(id = "p_$p", videoId = "vp_$p", uri = dummyUri, displayName = "pe_$p", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = p, colorTag = ColorTag.YELLOW, rollType = "A", qualityScore = 0.88f, highlightScore = 0.88f, hasPeople = true, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, subjectType = com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION, summary = "pe")
+        }
+        val plan0 = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            sceneryMulti + people, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL, peopleFocusBias = 0.0f, targetClipCount = 6
+        )
+        assertEquals("0% people must unlock secondary scenery slices to achieve true 0% people!", 0, plan0.orderedClips.count { it.hasPeople })
+        assertEquals("Should still fill all 6 requested slots!", 6, plan0.orderedClips.size)
+    }
+
+    @Test
+    fun testV91_SpeedRampRestraintCapsHeroSlowmo() {
+        val selects = (1..12).map { i ->
+            SelectClip(
+                id = "r_$i", videoId = "vr_$i", uri = dummyUri, displayName = "clip_$i",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 4f, dayIndex = 1, sceneGroupId = i / 3 + 1,
+                capturedAtMs = i * 5000L, colorTag = ColorTag.RED, rollType = "A",
+                qualityScore = 0.90f, highlightScore = 0.90f, hasActionPose = true,
+                subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, summary = "hero"
+            )
+        }
+        val doc = TimelineDoc(
+            targetDurationSec = 40,
+            speedRampEnabled = true,
+            peopleFocusBias = 0.3f
+        )
+        val out = kotlinx.coroutines.runBlocking {
+            com.travelaieditor.nativeapp.engine.EditorBrain.runSixStageDirectorPipeline(
+                context = null,
+                current = doc,
+                selects = selects,
+                musicList = emptyList(),
+                onStage = {}
+            )
+        }
+        val rampCount = out.clips.count { it.speedRamp != "none" }
+        assertTrue("Speed ramp must be restrained to <= 3 hero clips (got $rampCount / ${out.clips.size})!", rampCount in 1..3)
+    }
 }

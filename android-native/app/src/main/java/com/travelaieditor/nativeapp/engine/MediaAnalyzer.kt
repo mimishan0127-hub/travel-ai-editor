@@ -599,12 +599,13 @@ object MediaAnalyzer {
                 )
             }
 
-            // Micro-Chapter Majority Voting: isolated outlier (animal/beach/hotel) with <0.84 clarity when >=65% neighbors agree
+            // Micro-Chapter Majority Voting: isolated outlier (animal/beach/hotel/landmark-in-water) with <0.84 clarity when >=65% neighbors agree
             val outlierCandidate = c.subjectType in setOf(
                 com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET,
                 com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER,
                 com.travelaieditor.nativeapp.model.SubjectType.HOTEL_STAY
-            )
+            ) || (c.subjectType == com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK &&
+                chapterDom == com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER)
             if (outlierCandidate &&
                 microNeighbors.size >= 3 &&
                 domRatio >= 0.65f &&
@@ -630,19 +631,42 @@ object MediaAnalyzer {
      */
     private fun assignDynamicTwelveSubClusters(clips: List<SelectClip>): List<SelectClip> {
         if (clips.isEmpty()) return clips
-        val tentative = clips.map { c ->
-            if (c.subClusterTag.isNotBlank()) c.subClusterTag else {
+        val initialTags = clips.map { c ->
+            if (c.isMemoryLocked && c.subClusterTag.isNotBlank()) c.subClusterTag else {
                 VisionTaxonomyCatalog.inferSubClusterTag(
                     rawLabels = c.rawLabels,
                     ocrText = c.detectedSignText,
                     parentSubject = c.subjectType,
                     isNight = c.lightingMood == LightingMood.NIGHT,
-                    isGoldenHour = c.lightingMood == LightingMood.GOLDEN_HOUR
+                    isGoldenHour = c.lightingMood == LightingMood.GOLDEN_HOUR,
+                    colorTemp = c.colorTemp,
+                    shotScale = c.shotScale,
+                    subjectClarity = c.subjectClarity
                 )
             }
+        }.toMutableList()
+
+        // v9.1 Pass 2B Sub-Cluster Chapter Consensus:
+        // Prevents a lone clip in a river/shrine stop from keeping a high-risk false-specific tag (城堡/高塔/萌寵)
+        // when >=60% of same-chapter neighbors agree on a calmer/true tag (e.g. 🌊 河岸水景 / ⛩️ 神社古寺)!
+        val highRiskTags = setOf("🏯 城堡宮殿", "🗼 地標高塔", "🐾 活體萌寵")
+        val byChapterIdx = clips.indices.groupBy { clips[it].dayIndex to clips[it].sceneGroupId }
+        for ((_, idxs) in byChapterIdx) {
+            if (idxs.size < 3) continue
+            val tagCounts = idxs.map { initialTags[it] }.filter { !it.startsWith("⚠️") }.groupingBy { it }.eachCount()
+            val dom = tagCounts.maxByOrNull { it.value } ?: continue
+            val domRatio = dom.value.toFloat() / idxs.size
+            if (domRatio >= 0.60f && dom.key !in highRiskTags) {
+                for (i in idxs) {
+                    if (!clips[i].isMemoryLocked && initialTags[i] in highRiskTags && clips[i].subjectClarity < 0.86f) {
+                        initialTags[i] = dom.key
+                    }
+                }
+            }
         }
+
         // Keep at most 12 most significant non-defect clusters for this trip
-        val top12 = tentative
+        val top12 = initialTags
             .filter { !it.startsWith("⚠️") }
             .groupingBy { it }.eachCount()
             .entries.sortedByDescending { it.value }
@@ -651,7 +675,7 @@ object MediaAnalyzer {
             .toSet()
 
         return clips.mapIndexed { idx, c ->
-            val rawTag = tentative[idx]
+            val rawTag = initialTags[idx]
             val finalTag = if (rawTag in top12 || rawTag.startsWith("⚠️")) {
                 rawTag
             } else {

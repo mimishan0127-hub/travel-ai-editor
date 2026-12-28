@@ -78,13 +78,16 @@ object SelfReviewEngineV7 {
             }
 
             // 1 & 2. Beat Cut Error + S/A Hit Rate
+            var cutErrMs = 400
+            var onStrongBeat = false
             if (cues.isNotEmpty()) {
                 val nearest = cues.minByOrNull { abs(it.timeSec + learnedCutOffsetSec - endT) }
-                val errMs = if (nearest != null) (abs(nearest.timeSec + learnedCutOffsetSec - endT) * 1000f).roundToInt() else 400
-                errSumMs += min(errMs, 600)
+                cutErrMs = if (nearest != null) (abs(nearest.timeSec + learnedCutOffsetSec - endT) * 1000f).roundToInt() else 400
+                errSumMs += min(cutErrMs, 600)
                 if (nearest != null && (nearest.tier == CutCueTier.S_CLIMAX || nearest.tier == CutCueTier.A_PHRASE)) {
                     sTotal++
-                    if (errMs <= 120) sHit++
+                    if (cutErrMs <= 120) sHit++
+                    if (cutErrMs <= 80) onStrongBeat = true
                 }
             }
 
@@ -92,10 +95,10 @@ object SelfReviewEngineV7 {
             val coreOk = c.clipKind != ClipKind.VIDEO || (c.inSec <= c.coreStartSec + 0.15f && c.outSec >= max(c.coreEndSec, c.actionHoldEndSec) - 0.18f)
             if (coreOk) actionIntact++
 
-            // 5. Mid-Vocal Cut Check
-            if (i < clips.lastIndex && vocal4Hz.isNotEmpty()) {
+            // 5. Mid-Vocal Cut Check (v9.1 Calibrated: never penalize cuts locked <=80ms onto a true S/A drum or phrase beat!)
+            if (i < clips.lastIndex && vocal4Hz.isNotEmpty() && !onStrongBeat) {
                 val vIdx = ((endT + musicOff) * 4f).roundToInt()
-                if (vIdx in 1 until vocal4Hz.lastIndex && vocal4Hz[vIdx] >= 0.48f && vocal4Hz[vIdx - 1] >= 0.45f && vocal4Hz[vIdx + 1] >= 0.45f) {
+                if (vIdx in 1 until vocal4Hz.lastIndex && vocal4Hz[vIdx] >= 0.72f && vocal4Hz[vIdx - 1] >= 0.68f && vocal4Hz[vIdx + 1] >= 0.68f) {
                     vocalMidCuts++
                 }
             }
@@ -223,6 +226,12 @@ object SelfReviewEngineV7 {
             val swapped = mutateSwapWeakOrDuplicate(bestDoc, allSelects, taboo)
             if (swapped != null) {
                 candidates.add(Triple(swapped.first, "汰換重複／低分軟鏡以提升畫面豐富度", swapped.second))
+            }
+
+            // Candidate E (v9.1): Break >=3 Consecutive Person Close-Up / Selfie Streaks with Unused Establishing/Scenery Shot
+            val streakBroken = mutateBreakSelfieStreak(bestDoc, allSelects, taboo)
+            if (streakBroken != null) {
+                candidates.add(Triple(streakBroken.first, "打散連續人物特寫並穿插空景呼吸", streakBroken.second))
             }
 
             var improved = false
@@ -392,6 +401,69 @@ object SelfReviewEngineV7 {
         val mut = clips.toMutableList()
         mut[targetIdx] = newClip
         return key to doc.copy(clips = mut)
+    }
+
+    /**
+     * v9.1 Candidate E: Detects >=3 consecutive person CLOSE_UP clips and swaps the weakest middle one
+     * with an unused non-person WIDE/MEDIUM establishing clip to restore cinema pacing!
+     */
+    private fun mutateBreakSelfieStreak(doc: TimelineDoc, allSelects: List<SelectClip>, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4 || doc.peopleFocusBias >= 0.85f) return null
+        val usedVideoIds = clips.map { it.videoId }.toSet()
+        val unusedScenery = allSelects
+            .filter { !it.excluded && !it.hasPeople && it.videoId !in usedVideoIds }
+            .sortedByDescending { it.highlightScore + it.aestheticScore * 0.4f }
+        if (unusedScenery.isEmpty()) return null
+
+        var streak = 0
+        for (i in clips.indices) {
+            val c = clips[i]
+            val isSelfieClose = c.hasPeople && c.shotScale == com.travelaieditor.nativeapp.model.ShotScale.CLOSE_UP
+            if (isSelfieClose) {
+                streak++
+                if (streak >= 3 && !isHardLocked(c)) {
+                    val rep = unusedScenery.firstOrNull { cand ->
+                        "streak_${c.clipId}_${cand.id}" !in taboo && abs(cand.sceneGroupId - c.sceneGroupId) <= 1
+                    } ?: unusedScenery.firstOrNull { cand ->
+                        "streak_${c.clipId}_${cand.id}" !in taboo
+                    } ?: return null
+                    val key = "streak_${c.clipId}_${rep.id}"
+                    val newClip = c.copy(
+                        selectId = rep.id,
+                        videoId = rep.videoId,
+                        uri = rep.uri,
+                        displayName = rep.displayName,
+                        sourceDurationSec = rep.sourceDurationSec,
+                        inSec = rep.inSec,
+                        outSec = rep.outSec,
+                        stableInSec = rep.stableInSec,
+                        stableOutSec = rep.stableOutSec,
+                        colorTag = rep.colorTag,
+                        rollType = rep.rollType,
+                        shotScale = rep.shotScale,
+                        lightingMood = rep.lightingMood,
+                        hasPeople = rep.hasPeople,
+                        personRole = rep.personRole,
+                        aestheticScore = rep.aestheticScore,
+                        motionScore = rep.motionScore,
+                        colorTemp = rep.colorTemp,
+                        semanticSig = rep.semanticSig,
+                        peakSec = rep.peakSec,
+                        coreStartSec = rep.coreStartSec,
+                        coreEndSec = rep.coreEndSec,
+                        actionHoldEndSec = rep.actionHoldEndSec,
+                        thumbnail = rep.thumbnail
+                    )
+                    val mut = clips.toMutableList()
+                    mut[i] = newClip
+                    return key to doc.copy(clips = mut)
+                }
+            } else {
+                streak = 0
+            }
+        }
+        return null
     }
 
     private fun l1Dist(a: List<Float>, b: List<Float>): Float {

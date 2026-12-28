@@ -161,19 +161,25 @@ object ChapterStoryPlanner {
         hookStyle: HookStyle,
         peopleFocusBias: Float,
         targetClipCount: Int,
-        variationSeed: Int = 0
+        variationSeed: Int = 0,
+        highlightOrderBias: Float = 0.25f
     ): NarrativePlan {
         val usable = clusteredSelects.filter { !it.excluded && it.subjectType != SubjectType.NO_SUBJECT_DEFECT }
         if (usable.isEmpty()) return NarrativePlan(emptyList(), emptyList(), 0, "無可用素材")
 
         val wantTotal = targetClipCount.coerceIn(3, usable.size)
         val peopleBias = peopleFocusBias.coerceIn(0f, 1f)
+        val orderBias = highlightOrderBias.coerceIn(0f, 1f)
         val wantPeople = (wantTotal * peopleBias).roundToInt().coerceIn(0, wantTotal)
         val wantScenery = (wantTotal - wantPeople).coerceAtLeast(0)
 
         fun isPersonShot(c: SelectClip): Boolean =
             c.personRole == PersonRole.PROTAGONIST || c.personRole == PersonRole.SUPPORTING ||
                 (c.hasPeople && c.personRole != PersonRole.PASSERBY)
+
+        fun isWalkingSelfie(c: SelectClip): Boolean =
+            isPersonShot(c) && c.shotScale == ShotScale.CLOSE_UP &&
+                c.audioSceneTag != "laughter" && !c.hasActionPose && c.motionScore > 0.36f
 
         // Subtle deterministic jitter for variationSeed > 0 so "🎲 變奏" explores real alternate takes without breaking grammar!
         fun seededScore(c: SelectClip): Float {
@@ -222,13 +228,16 @@ object ChapterStoryPlanner {
             list.filter { it.mustInclude }.forEach { tryAddClip(chIdx, it, enforceQuota = false) }
         }
 
-        // Pass 1B: Guarantee every chapter gets an Establishing WIDE/Medium + Experience/Detail up to basePerChapter!
+        // Pass 1B: Guarantee every meaningful chapter gets an Establishing WIDE/Medium + Experience/Detail up to basePerChapter!
+        // v9.1: Do NOT give guaranteed quota to tiny 1-clip orphan chapters consisting solely of low-value walking selfies!
         chaptersChrono.forEachIndexed { chIdx, list ->
             if (chosenByChapter[chIdx].size >= basePerChapter) return@forEachIndexed
+            val isOrphanWalkingSelfieChapter = list.size <= 2 && list.all { isWalkingSelfie(it) } && peopleBias < 0.70f
+            if (isOrphanWalkingSelfieChapter) return@forEachIndexed
             // First try to pick an Establishing shot (WIDE or non-people) for this stop
             val est = list.firstOrNull { !isPersonShot(it) && it.shotScale == ShotScale.WIDE && it.videoId !in usedVideoIds }
                 ?: list.firstOrNull { !isPersonShot(it) && it.videoId !in usedVideoIds }
-            if (est != null && chosenByChapter[chIdx].size < basePerChapter) {
+            if (est != null && chosenByChapter[chIdx].size < basePerChapter && peopleBias < 0.85f) {
                 tryAddClip(chIdx, est, enforceQuota = true)
             }
             for (cand in list) {
@@ -244,7 +253,28 @@ object ChapterStoryPlanner {
             if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
             tryAddClip(chIdx, cand, enforceQuota = true)
         }
-        // Pass 1D: Safety fill if strict quota ran out of one pool (e.g. user requested 0% people but only has 5 scenery clips for 20 slots)
+        // Pass 1D-1 (v9.1 True 0% People / 100% People Support):
+        // If user strongly prefers scenery (<=15% people) or people (>=85%) and unique videos ran out,
+        // unlock non-overlapping 2nd highlight slices (>=4.0s apart) from the preferred pool BEFORE crossing over!
+        if (pickedPeopleCnt + pickedSceneryCnt < wantTotal && (peopleBias <= 0.15f || peopleBias >= 0.85f)) {
+            val wantPersonOnly = peopleBias >= 0.85f
+            val chosenSoFar = chosenByChapter.flatten().toMutableList()
+            val secondaryCands = usable
+                .filter { c -> isPersonShot(c) == wantPersonOnly && chosenSoFar.none { it.id == c.id } }
+                .sortedByDescending { seededScore(it) }
+            for (cand in secondaryCands) {
+                if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+                val farEnough = chosenSoFar.filter { it.videoId == cand.videoId }.all { abs(it.inSec - cand.inSec) >= 4.0f }
+                if (farEnough) {
+                    val chIdx = chaptersChrono.indexOfFirst { ch -> ch.any { it.dayIndex == cand.dayIndex && it.sceneGroupId == cand.sceneGroupId } }
+                        .coerceIn(0, numChapters - 1)
+                    chosenByChapter[chIdx].add(cand)
+                    chosenSoFar.add(cand)
+                    if (isPersonShot(cand)) pickedPeopleCnt++ else pickedSceneryCnt++
+                }
+            }
+        }
+        // Pass 1D-2: Final safety fill if still short
         if (pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
             for ((chIdx, cand) in allRemaining) {
                 if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
@@ -252,27 +282,51 @@ object ChapterStoryPlanner {
             }
         }
 
-        // Step 2: Order Strictly According to Selected Narrative Skeleton!
-        val finalOrdered: MutableList<SelectClip> = when (hookStyle) {
-            HookStyle.MONTAGE_TEASER -> {
-                // Pure MV Mood Flow: Lighting/Color-Mood progression (Day -> Indoor -> Golden -> Night) + Rising Energy!
+        // Step 2: Order Strictly According to Selected Narrative Skeleton + highlightOrderBias (0%..100%)!
+        val finalOrdered: MutableList<SelectClip> = when {
+            hookStyle == HookStyle.MONTAGE_TEASER || orderBias >= 0.70f -> {
+                // Pure MV Mood Flow OR High-Impact Highlight Ordering (orderBias >= 70%):
                 val flat = chosenByChapter.flatten()
-                val byLighting = flat.sortedWith(
-                    compareBy<SelectClip> { it.lightingMood.order }
-                        .thenBy { it.colorTemp }
-                        .thenBy { seededScore(it) }
-                ).toMutableList()
-                enforceCinematicCloser(byLighting, theme, peopleBias)
-                byLighting
+                val arranged = if (orderBias >= 0.70f && hookStyle != HookStyle.MONTAGE_TEASER) {
+                    // Rising Cinema Impact Arc: top hero hook first, build toward climax at 65%-85%, calm closer!
+                    val byScore = flat.sortedByDescending { seededScore(it) }.toMutableList()
+                    val arc = MutableList<SelectClip?>(byScore.size) { null }
+                    if (byScore.isNotEmpty()) arc[0] = byScore.removeAt(0)
+                    val climaxIdx = ((arc.size * 0.72f).roundToInt()).coerceIn(1, max(1, arc.lastIndex))
+                    if (byScore.isNotEmpty() && climaxIdx < arc.size && arc[climaxIdx] == null) {
+                        arc[climaxIdx] = byScore.removeAt(0)
+                    }
+                    // Sort remaining by lighting mood progression so transitions stay silky smooth!
+                    val rest = byScore.sortedWith(compareBy<SelectClip> { it.lightingMood.order }.thenBy { it.colorTemp })
+                    var rIdx = 0
+                    for (i in arc.indices) {
+                        if (arc[i] == null && rIdx < rest.size) arc[i] = rest[rIdx++]
+                    }
+                    arc.filterNotNull().toMutableList()
+                } else {
+                    flat.sortedWith(
+                        compareBy<SelectClip> { it.lightingMood.order }
+                            .thenBy { it.colorTemp }
+                            .thenBy { seededScore(it) }
+                    ).toMutableList()
+                }
+                enforceCinematicCloser(arranged, theme, peopleBias)
+                arranged
             }
-            HookStyle.CHRONOLOGICAL, HookStyle.VISUAL -> {
+            else -> {
                 // STRICT Chapter Coherence: each stop stays together as an intact Mini-Story Block!
-                // Inside each chapter: Establishing (WIDE) -> Medium/Action -> Close-Up/Detail!
+                // v9.1 highlightOrderBias wiring:
+                // - 0%..35%: Strict capture-time chronological order BOTH across and inside chapters!
+                // - 36%..69%: Chapter order stays chronological, intra-chapter uses WIDE -> MEDIUM -> CLOSE_UP grammar!
                 val chapterBlocks = chosenByChapter.map { chClips ->
-                    orderWithinChapterGrammar(chClips, theme, ::seededScore)
+                    if (orderBias <= 0.35f) {
+                        chClips.sortedWith(compareBy<SelectClip> { if (it.capturedAtMs > 0L) it.capturedAtMs else Long.MAX_VALUE }.thenBy { it.displayName })
+                    } else {
+                        orderWithinChapterGrammar(chClips, theme, ::seededScore)
+                    }
                 }.filter { it.isNotEmpty() }.toMutableList()
 
-                // Relocate an isolated all-NIGHT chapter sandwiched between daytime chapters to the evening tail!
+                // Relocate an isolated all-NIGHT outdoor chapter sandwiched between daytime chapters to the evening tail!
                 val nightBlocks = mutableListOf<List<SelectClip>>()
                 val nonNightBlocks = mutableListOf<List<SelectClip>>()
                 chapterBlocks.forEach { blk ->
@@ -302,6 +356,77 @@ object ChapterStoryPlanner {
             }
         }
 
+        // Step 2B (v9.1 Hard Anti-Selfie-Streak Shield):
+        // Never allow >= 3 consecutive person CLOSE_UP / walking selfies when peopleBias < 0.85!
+        if (peopleBias < 0.85f && finalOrdered.size >= 4) {
+            val chosenIds = finalOrdered.map { it.id }.toMutableSet()
+            val unusedScenery = usable
+                .filter { !isPersonShot(it) && it.id !in chosenIds && it.videoId !in finalOrdered.map { f -> f.videoId }.toSet() }
+                .sortedByDescending { seededScore(it) }
+                .toMutableList()
+
+            var streak = 0
+            var i = 0
+            while (i < finalOrdered.size) {
+                val c = finalOrdered[i]
+                val isSelfieClose = isPersonShot(c) && c.shotScale == ShotScale.CLOSE_UP
+                if (isSelfieClose) {
+                    streak++
+                    if (streak >= 3 && !c.mustInclude) {
+                        val sameChapterOnly = (hookStyle == HookStyle.CHRONOLOGICAL || hookStyle == HookStyle.VISUAL) && orderBias < 0.70f
+                        // 1. Try local swap (+1..+3) strictly inside the SAME chapter (zero cross-chapter teleportation!)
+                        val localSwapIdx = (i + 1..min(finalOrdered.lastIndex, i + 3)).firstOrNull { j ->
+                            val cand = finalOrdered[j]
+                            val chapterOk = !sameChapterOnly || cand.sceneGroupId == c.sceneGroupId
+                            chapterOk && !(isPersonShot(cand) && cand.shotScale == ShotScale.CLOSE_UP)
+                        }
+                        if (localSwapIdx != null) {
+                            val tmp = finalOrdered[i]
+                            finalOrdered[i] = finalOrdered[localSwapIdx]
+                            finalOrdered[localSwapIdx] = tmp
+                            streak = 0
+                            i++
+                            continue
+                        }
+                        // 2. Replace with unused scenery from same chapter or monotonic chapter range
+                        val prevGrp = if (i > 0) finalOrdered[i - 1].sceneGroupId else Int.MIN_VALUE
+                        val nextGrp = if (i < finalOrdered.lastIndex) finalOrdered[i + 1].sceneGroupId else Int.MAX_VALUE
+                        val inPlaceIdx = unusedScenery.indexOfFirst { it.sceneGroupId == c.sceneGroupId }
+                            .takeIf { it >= 0 }
+                            ?: unusedScenery.indexOfFirst { !sameChapterOnly || (it.sceneGroupId in prevGrp..nextGrp) }
+                        if (inPlaceIdx >= 0) {
+                            val rep = unusedScenery.removeAt(inPlaceIdx)
+                            finalOrdered[i] = rep
+                            chosenIds.add(rep.id)
+                            streak = 0
+                            i++
+                            continue
+                        }
+                        // 3. Real Human Editor Move: prune excess 3rd+ consecutive walking selfie and insert an unused
+                        //    scenery clip at its OWN true chronological chapter position (breaks streak + ZERO teleportation!)
+                        if (unusedScenery.isNotEmpty()) {
+                            finalOrdered.removeAt(i)
+                            val rep = unusedScenery.removeAt(0)
+                            chosenIds.add(rep.id)
+                            val insertPos = if (sameChapterOnly) {
+                                finalOrdered.indexOfLast { it.dayIndex < rep.dayIndex || (it.dayIndex == rep.dayIndex && it.sceneGroupId <= rep.sceneGroupId) } + 1
+                            } else finalOrdered.size
+                            finalOrdered.add(insertPos.coerceIn(0, finalOrdered.size), rep)
+                            // Re-evaluate from same index i (do not increment)
+                            streak--
+                            continue
+                        }
+                    }
+                } else {
+                    streak = 0
+                }
+                i++
+            }
+        }
+
+        val finalPeopleCnt = finalOrdered.count { isPersonShot(it) }
+        val finalSceneryCnt = finalOrdered.size - finalPeopleCnt
+
         // Step 3: Assign meaningful 4-Act Labels aligned to real story position
         val n = finalOrdered.size
         val acts = finalOrdered.mapIndexed { idx, _ ->
@@ -321,7 +446,12 @@ object ChapterStoryPlanner {
             HookStyle.VISUAL -> "🔥倒敘破題+順敘(${numChapters}站)"
             HookStyle.MONTAGE_TEASER -> "⚡高光氛圍MV流"
         }
-        val summary = "${theme.label} · $skeletonName · 精選${n}鏡(人物${pickedPeopleCnt}/風景${pickedSceneryCnt})"
+        val orderTag = when {
+            orderBias <= 0.35f -> "嚴格順敘"
+            orderBias < 0.70f -> "章節微調"
+            else -> "神畫面優先"
+        }
+        val summary = "${theme.label} · $skeletonName($orderTag) · 精選${n}鏡(人物${finalPeopleCnt}/風景${finalSceneryCnt})"
         return NarrativePlan(finalOrdered, acts, numChapters, summary)
     }
 

@@ -303,11 +303,11 @@ object VisionTaxonomyCatalog {
         "gravel", "soil", "dirt", "carpet", "wall", "plaster", "drywall"
     )
 
-    // Friendly Traditional Chinese sub-cluster label mapping for TF-IDF Dynamic 12 Sub-Clusters
+    // Friendly Traditional Chinese sub-cluster label mapping for TF-IDF Dynamic 12 Sub-Clusters (v9.1 Precision-Hardened)
     private val DYNAMIC_CLUSTER_MAP: List<Pair<Set<String>, Pair<String, SubjectType>>> = listOf(
-        setOf("temple", "shrine", "pagoda", "torii", "神社", "寺", "神宮", "wat", "chùa") to ("⛩️ 神社古寺" to SubjectType.ARCHITECTURE_LANDMARK),
-        setOf("castle", "palace", "fortress", "城", "궁", "palace") to ("🏯 城堡宮殿" to SubjectType.ARCHITECTURE_LANDMARK),
-        setOf("tower", "skyscraper", "bridge", "ferris wheel", "塔", "展望台", "타워", "bridge") to ("🗼 地標高塔" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("temple", "shrine", "pagoda", "torii", "神社", "寺", "神宮", "大社", "鳥居", "本殿", "wat", "chùa") to ("⛩️ 神社古寺" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("castle", "palace", "fortress", "天守", "大阪城", "姬路城", "名古屋城", "熊本城", "二條城", "경복궁", "창덕궁") to ("🏯 城堡宮殿" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("skyscraper", "ferris wheel", "observation", "展望台", "鐵塔", "晴空塔", "101", "타워", "tower") to ("🗼 地標高塔" to SubjectType.ARCHITECTURE_LANDMARK),
         setOf("street", "alley", "downtown", "urban", "city", "lantern", "老街", "廣場") to ("🏮 城市街景" to SubjectType.ARCHITECTURE_LANDMARK),
         setOf("ramen", "noodle", "soup", "pho", "phở", "拉麵", "麵", "라멘") to ("🍜 麵食湯品" to SubjectType.FOOD_SHOP),
         setOf("sushi", "seafood", "sashimi", "壽司", "海鮮") to ("🍣 壽司海鮮" to SubjectType.FOOD_SHOP),
@@ -318,7 +318,7 @@ object VisionTaxonomyCatalog {
         setOf("train", "railway", "subway", "tram", "station", "駅", "電車", "地鐵", "역") to ("🚃 電車鐵道" to SubjectType.TRANSPORT_RIDE),
         setOf("cable car", "gondola", "airplane", "ferry", "ship", "boat", "纜車", "機場", "渡輪") to ("🚡 纜車航程" to SubjectType.TRANSPORT_RIDE),
         setOf("beach", "ocean", "sea", "coast", "wave", "island", "海", "灘", "바다", "biển") to ("🌊 海岸沙灘" to SubjectType.NATURE_WATER),
-        setOf("waterfall", "lake", "river", "stream", "pond", "瀑布", "湖", "溪", "호수") to ("🏞️ 湖泊瀑布" to SubjectType.NATURE_WATER),
+        setOf("waterfall", "lake", "river", "stream", "canal", "pond", "bridge", "瀑布", "湖", "溪", "川", "河", "호수") to ("🌊 河岸水景" to SubjectType.NATURE_WATER),
         setOf("mountain", "peak", "volcano", "valley", "canyon", "cliff", "snow", "山", "산") to ("🏔️ 山岳壯景" to SubjectType.NATURE_SCENERY),
         setOf("forest", "woodland", "flower", "blossom", "sakura", "garden", "tree", "櫻", "楓", "花") to ("🌸 森林花景" to SubjectType.NATURE_SCENERY),
         setOf("sunset", "sunrise", "dusk", "dawn", "twilight", "sky", "cloud") to ("🌇 夕陽雲景" to SubjectType.AMBIENT_BROLL),
@@ -419,26 +419,73 @@ object VisionTaxonomyCatalog {
     }
 
     /**
-     * Maps a clip's top distinctive labels + OCR + parent subject into a human-friendly
-     * Traditional Chinese sub-cluster tag for Pass 2 Dynamic 12 Sub-Clusters.
+     * v9.1 Maps a clip's top distinctive labels + OCR + parent subject into a human-friendly
+     * Traditional Chinese sub-cluster tag with Physical Veto Matrix + Confidence-Gated Honesty!
+     * Fixes false-specific labels like Kamo River -> Castle and Japanese Shrine/Torii -> Tower.
      */
     fun inferSubClusterTag(
         rawLabels: List<String>,
         ocrText: String,
         parentSubject: SubjectType,
         isNight: Boolean,
-        isGoldenHour: Boolean
+        isGoldenHour: Boolean,
+        colorTemp: Float = 0f,
+        shotScale: com.travelaieditor.nativeapp.model.ShotScale = com.travelaieditor.nativeapp.model.ShotScale.MEDIUM,
+        subjectClarity: Float = 0.75f
     ): String {
         if (parentSubject == SubjectType.NO_SUBJECT_DEFECT) return "⚠️ 無效淘汰"
-        val combined = (rawLabels.map { it.lowercase(Locale.US) } + ocrText.lowercase(Locale.US)).joinToString(" ")
+        val lowerRaw = rawLabels.map { it.lowercase(Locale.US) }
+        val lowerOcr = ocrText.lowercase(Locale.US)
+        val combined = (lowerRaw + lowerOcr).joinToString(" ")
+
+        // Physical Veto 1: Indoor close-up warm drink/cup NEVER becomes coastal/river water
+        val hasDrinkCue = listOf("coffee", "cup", "glass", "drink", "latte", "espresso", "tea", "cafe", "咖啡", "茶").any { combined.contains(it) }
+        if (hasDrinkCue && shotScale == com.travelaieditor.nativeapp.model.ShotScale.CLOSE_UP && colorTemp >= 0.05f) {
+            return "☕ 咖啡館"
+        }
+
+        // Physical Veto 2: River / Waterway / Bridge scenes (e.g. Kamo River) NEVER become Castle or Tower!
+        val hasWaterCue = listOf("river", "water", "stream", "canal", "lake", "pond", "waterway", "reflection", "bridge", "川", "河", "湖", "鴨川").any { combined.contains(it) }
+        if (hasWaterCue && parentSubject in setOf(SubjectType.NATURE_WATER, SubjectType.ARCHITECTURE_LANDMARK, SubjectType.NATURE_SCENERY, SubjectType.AMBIENT_BROLL)) {
+            if (isNight) return "🌃 河岸夜景"
+            if (isGoldenHour) return "🌇 河岸夕陽"
+            return "🌊 河岸水景"
+        }
+
+        // Physical Veto 3: Wide nature/forest shot NEVER becomes Food (salad)
+        val hasForestCue = listOf("forest", "tree", "woodland", "mountain", "sky", "sakura", "blossom").any { combined.contains(it) }
+        if (shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE && hasForestCue && parentSubject == SubjectType.FOOD_SHOP) {
+            return "🌸 森林花景"
+        }
+
+        // Physical Veto 4: Shrine / Torii / Temple vs High Tower disambiguation!
+        val hasShrineOcr = listOf("神社", "神宮", "大社", "鳥居", "寺", "本殿", "temple", "shrine", "pagoda", "torii", "wat", "chùa").any { combined.contains(it) }
+        if (hasShrineOcr && parentSubject == SubjectType.ARCHITECTURE_LANDMARK) {
+            return "⛩️ 神社古寺"
+        }
+        val hasWoodArchNature = listOf("arch", "gate", "wood", "tree", "forest", "roof", "lantern").any { combined.contains(it) }
+        val hasTrueSkyscraper = listOf("skyscraper", "ferris wheel", "observation", "展望台", "鐵塔", "晴空塔", "101", "타워").any { combined.contains(it) }
+
         for ((keys, tagPair) in DYNAMIC_CLUSTER_MAP) {
             if (keys.any { combined.contains(it) }) {
-                // Only accept sub-cluster if compatible with final verified parentSubject (or close sibling)
+                val candidateTag = tagPair.first
+                // Confidence-Gated Honesty for high-risk specific labels!
+                if (candidateTag == "🗼 地標高塔") {
+                    if (!hasTrueSkyscraper && (hasWoodArchNature || hasWaterCue || subjectClarity < 0.80f)) {
+                        return if (hasWoodArchNature) "⛩️ 神社古寺" else "🏛️ 歷史建築"
+                    }
+                }
+                if (candidateTag == "🏯 城堡宮殿") {
+                    val explicitCastleOcr = listOf("天守", "大阪城", "姬路城", "名古屋城", "熊本城", "二條城", "경복궁", "창덕궁").any { lowerOcr.contains(it) }
+                    if (!explicitCastleOcr && (hasWaterCue || subjectClarity < 0.82f)) {
+                        return "🏛️ 歷史建築"
+                    }
+                }
                 if (tagPair.second == parentSubject ||
                     (parentSubject == SubjectType.FOOD_SHOP && tagPair.second == SubjectType.SHOP_CAFE) ||
                     (parentSubject == SubjectType.SHOP_CAFE && tagPair.second == SubjectType.FOOD_SHOP)
                 ) {
-                    return tagPair.first
+                    return candidateTag
                 }
             }
         }

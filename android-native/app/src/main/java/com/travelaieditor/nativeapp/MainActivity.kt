@@ -215,7 +215,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v6.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -916,12 +916,20 @@ private fun DirectorTimelineScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("🎞️ 多軌剪輯時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (doc.directorNote.isNotBlank()) {
                         StudioPill(label = if (showAiNotes) "收起" else "✨ 筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
                     }
-                    StudioPill(label = "＋ 黑幕/自訂", selected = true, onClick = { customCardOpen = true }, accentColor = AmberAccent)
                     StudioPill(label = "＋ 補鏡頭", selected = true, onClick = { addClipOpen = true }, accentColor = BlueAccent)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StudioPill(label = "🎨 ＋黑幕／漸層／自訂片", selected = true, onClick = { customCardOpen = true }, accentColor = AmberAccent)
+                if (doc.reviewAuditLog.isNotEmpty()) {
+                    StudioPill(label = if (showAuditLog) "▲ 收起自評履歷" else "🧠 查看自評履歷", selected = showAuditLog, onClick = { showAuditLog = !showAuditLog }, accentColor = TealAccent)
                 }
             }
 

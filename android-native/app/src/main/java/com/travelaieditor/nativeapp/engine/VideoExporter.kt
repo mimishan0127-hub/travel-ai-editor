@@ -677,7 +677,7 @@ object VideoExporter {
      * Renders exact target resolution (1080p/4K) with smooth LinearGradient + subtle anti-banding dithering
      * and optional centered title/subtitle text overlays!
      */
-    private fun renderSolidOrGradientCardPng(
+    fun renderSolidOrGradientCardPng(
         context: Context,
         clip: TimelineClip,
         doc: TimelineDoc,

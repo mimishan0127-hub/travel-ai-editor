@@ -1274,19 +1274,39 @@ fun FullSequencePreviewDialog(
     val videoPlayer = remember(doc.clips, doc.muteAllOriginalAudio) {
         ExoPlayer.Builder(context).build().apply {
             val items = doc.clips.map { c ->
-                val sMs = (c.inSec * 1000f).toLong().coerceAtLeast(0L)
-                val eMs = (c.outSec * 1000f).toLong().coerceAtLeast(sMs + 600L)
-                MediaItem.Builder()
-                    .setUri(c.uri)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(sMs)
-                            .setEndPositionMs(eMs)
-                            // Preview-only fast keyframe start: eliminates 4K GOP pre-roll decode stalls/freezes!
-                            .setStartsAtKeyFrame(true)
-                            .build()
-                    )
-                    .build()
+                val isStaticCard = c.clipKind == com.travelaieditor.nativeapp.model.ClipKind.SOLID_COLOR ||
+                    c.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT
+                val isCustomImg = c.clipKind == com.travelaieditor.nativeapp.model.ClipKind.CUSTOM_MEDIA &&
+                    (context.contentResolver.getType(c.uri)?.startsWith("image/") == true)
+                val durMs = (c.playDurationSec * 1000f).toLong().coerceAtLeast(600L)
+                if (isStaticCard) {
+                    val pw = if (doc.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) 540 else 960
+                    val ph = if (doc.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) 960 else 540
+                    val cardFile = com.travelaieditor.nativeapp.engine.VideoExporter.renderSolidOrGradientCardPng(context, c, doc, pw, ph, false)
+                    MediaItem.Builder()
+                        .setUri(android.net.Uri.fromFile(cardFile))
+                        .setImageDurationMs(durMs)
+                        .build()
+                } else if (isCustomImg) {
+                    MediaItem.Builder()
+                        .setUri(c.uri)
+                        .setImageDurationMs(durMs)
+                        .build()
+                } else {
+                    val sMs = (c.inSec * 1000f).toLong().coerceAtLeast(0L)
+                    val eMs = (c.outSec * 1000f).toLong().coerceAtLeast(sMs + 600L)
+                    MediaItem.Builder()
+                        .setUri(c.uri)
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(sMs)
+                                .setEndPositionMs(eMs)
+                                // Preview-only fast keyframe start: eliminates 4K GOP pre-roll decode stalls/freezes!
+                                .setStartsAtKeyFrame(true)
+                                .build()
+                        )
+                        .build()
+                }
             }
             setMediaItems(items)
             val firstClip = doc.clips.firstOrNull()

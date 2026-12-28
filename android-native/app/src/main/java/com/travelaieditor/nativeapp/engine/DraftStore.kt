@@ -274,6 +274,11 @@ object DraftStore {
                     put("fastPanBlur", s.fastPanBlur)
                     put("endsWithSettle", s.endsWithSettle)
                     put("peakSec", s.peakSec.toDouble())
+                    put("coreStartSec", s.coreStartSec.toDouble())
+                    put("coreEndSec", s.coreEndSec.toDouble())
+                    put("rawLabels", JSONArray(s.rawLabels))
+                    put("subClusterTag", s.subClusterTag)
+                    put("isMemoryLocked", s.isMemoryLocked)
                     put("panX", s.panX.toDouble())
                     put("focusX", s.focusX.toDouble())
                     put("focusY", s.focusY.toDouble())
@@ -344,6 +349,7 @@ object DraftStore {
                 put("ratioReport", timeline.ratioReport)
                 put("reviewScore", timeline.reviewScore)
                 put("reviewRounds", timeline.reviewRounds)
+                put("reviewAuditLog", JSONArray(timeline.reviewAuditLog))
 
                 put("musicPlan", JSONObject().apply {
                     put("musicId", timeline.musicPlan.musicItem?.id ?: "")
@@ -430,8 +436,18 @@ object DraftStore {
                         put("cropPanY", c.cropPanY.toDouble())
                         put("sceneGroupId", c.sceneGroupId)
                         put("motionScore", c.motionScore.toDouble())
+                        put("panX", c.panX.toDouble())
+                        put("semanticSig", JSONArray(c.semanticSig.map { it.toDouble() }))
                         put("endsWithSettle", c.endsWithSettle)
                         put("peakSec", c.peakSec.toDouble())
+                        put("coreStartSec", c.coreStartSec.toDouble())
+                        put("coreEndSec", c.coreEndSec.toDouble())
+                        put("clipKind", c.clipKind.name)
+                        put("bgColorStartHex", c.bgColorStartHex)
+                        put("bgColorEndHex", c.bgColorEndHex)
+                        put("cardTitle", c.cardTitle)
+                        put("cardSubtitle", c.cardSubtitle)
+                        put("bypassSelfReview", c.bypassSelfReview)
                         put("actLabel", c.actLabel)
                         put("reason", c.reason)
                         put("transitionIn", c.transitionIn)
@@ -624,6 +640,11 @@ object DraftStore {
                         fastPanBlur = o.optBoolean("fastPanBlur", false),
                         endsWithSettle = o.optBoolean("endsWithSettle", false),
                         peakSec = o.optDouble("peakSec", ((inS + outS) * 0.5).toDouble()).toFloat(),
+                        coreStartSec = o.optDouble("coreStartSec", inS.toDouble()).toFloat(),
+                        coreEndSec = o.optDouble("coreEndSec", outS.toDouble()).toFloat(),
+                        rawLabels = (o.optJSONArray("rawLabels") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optString(idx, "") }.filter { it.isNotBlank() } },
+                        subClusterTag = o.optString("subClusterTag", ""),
+                        isMemoryLocked = o.optBoolean("isMemoryLocked", false),
                         panX = o.optDouble("panX", 0.0).toFloat(),
                         focusX = o.optDouble("focusX", 0.5).toFloat(),
                         focusY = o.optDouble("focusY", 0.5).toFloat(),
@@ -755,8 +776,18 @@ object DraftStore {
                         cropPanY = o.optDouble("cropPanY", 0.0).toFloat(),
                         sceneGroupId = o.optInt("sceneGroupId", 0),
                         motionScore = o.optDouble("motionScore", 0.45).toFloat(),
+                        panX = o.optDouble("panX", 0.0).toFloat(),
+                        semanticSig = (o.optJSONArray("semanticSig") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optDouble(idx, 0.0).toFloat() } },
                         endsWithSettle = o.optBoolean("endsWithSettle", false),
                         peakSec = o.optDouble("peakSec", ((inS + outS) * 0.5).toDouble()).toFloat(),
+                        coreStartSec = o.optDouble("coreStartSec", inS.toDouble()).toFloat(),
+                        coreEndSec = o.optDouble("coreEndSec", outS.toDouble()).toFloat(),
+                        clipKind = runCatching { com.travelaieditor.nativeapp.model.ClipKind.valueOf(o.optString("clipKind", "VIDEO")) }.getOrDefault(com.travelaieditor.nativeapp.model.ClipKind.VIDEO),
+                        bgColorStartHex = o.optLong("bgColorStartHex", 0xFF0A0C12),
+                        bgColorEndHex = o.optLong("bgColorEndHex", 0xFF1A2236),
+                        cardTitle = o.optString("cardTitle", ""),
+                        cardSubtitle = o.optString("cardSubtitle", ""),
+                        bypassSelfReview = o.optBoolean("bypassSelfReview", false),
                         actLabel = o.optString("actLabel", ""),
                         reason = o.optString("reason", ""),
                         transitionIn = o.optString("transitionIn", "hard_cut"),
@@ -813,7 +844,8 @@ object DraftStore {
                 directorNote = tlObj.optString("directorNote", ""),
                 ratioReport = tlObj.optString("ratioReport", ""),
                 reviewScore = tlObj.optInt("reviewScore", 0),
-                reviewRounds = tlObj.optInt("reviewRounds", 0)
+                reviewRounds = tlObj.optInt("reviewRounds", 0),
+                reviewAuditLog = (tlObj.optJSONArray("reviewAuditLog") ?: JSONArray()).let { arr -> List(arr.length()) { idx -> arr.optString(idx, "") }.filter { it.isNotBlank() } }
             )
 
             LoadedDraft(draftId, videos, musicList, selects, timeline)

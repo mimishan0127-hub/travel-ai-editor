@@ -829,6 +829,47 @@ fun SelectPeekBottomSheet(
                 )
             }
 
+            // v9.2 AI Recognition Full X-Ray Card (Complete transparency into Vision + Audio + Depth + Hand + Chapter!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0E1525))
+                    .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("🔬 AI 辨識全透視卡（X-Ray）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text(
+                    "📍 章節：Day ${select.dayIndex} · 第 ${select.sceneGroupId} 站 ｜ 主大類：${select.subjectType.icon}${select.subjectType.label} ｜ 子類：${select.subClusterTag.ifBlank { "未細分" }}",
+                    fontSize = 10.sp,
+                    color = TextPrimary
+                )
+                Text(
+                    "👁️ 視覺標籤：${select.rawLabels.take(6).joinToString(" · ").ifBlank { "無原始標籤" }}",
+                    fontSize = 10.sp,
+                    color = MutedText
+                )
+                Text(
+                    "📐 景別：${select.shotScale.label}（景深 ${(select.shallowDepthScore * 100).toInt()}% · 傾斜 ${"%.1f".format(select.horizonTiltDeg)}° · 動態 ${(select.motionScore * 100).toInt()}%）",
+                    fontSize = 10.sp,
+                    color = MutedText
+                )
+                Text(
+                    "🎙️ 音訊：${select.audioSceneTag}（原音人聲：${if (select.hasSpeech) "有" else "無"}）｜ 🖐️ 動作偵測：${if (select.hasActionPose) "偵測到動作/手勢" else "平穩畫面"}",
+                    fontSize = 10.sp,
+                    color = MutedText
+                )
+                Text(
+                    "🎯 黃金核：${"%.1f".format(select.coreStartSec)}s → ${"%.1f".format(select.coreEndSec)}s ｜ 美感 ${(select.aestheticScore * 100).toInt()} · 高光 ${(select.highlightScore * 100).toInt()} · 清晰 ${(select.subjectClarity * 100).toInt()}",
+                    fontSize = 10.sp,
+                    color = AmberAccent
+                )
+                if (select.detectedSignText.isNotBlank()) {
+                    Text("🪧 OCR 看板文字：${select.detectedSignText}", fontSize = 10.sp, color = TealAccent)
+                }
+            }
+
             // 1-Tap Manual AI Subject & Custom Sub-Category + Person-Role Override!
             var customTagInput by remember(select.id) { mutableStateOf(select.subClusterTag) }
             Text("🏷️ 手動校正主大類（1 秒永久記憶）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)

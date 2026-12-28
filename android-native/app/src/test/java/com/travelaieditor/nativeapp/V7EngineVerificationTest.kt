@@ -519,4 +519,85 @@ class V7EngineVerificationTest {
         val rampCount = out.clips.count { it.speedRamp != "none" }
         assertTrue("Speed ramp must be restrained to <= 3 hero clips (got $rampCount / ${out.clips.size})!", rampCount in 1..3)
     }
+
+    @Test
+    fun testV92_VariationForcesPoolWideMaterialSubstitution() {
+        val pool = (1..24).map { i ->
+            SelectClip(
+                id = "pool_$i", videoId = "vp_$i", uri = dummyUri, displayName = "clip_$i",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = (i - 1) / 6 + 1,
+                capturedAtMs = i * 10000L, colorTag = ColorTag.BLUE, rollType = "B",
+                qualityScore = 0.80f, highlightScore = 0.80f, hasPeople = false,
+                shotScale = if (i % 2 == 0) ShotScale.WIDE else ShotScale.MEDIUM,
+                subjectType = com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK, summary = "pool"
+            )
+        }
+        val basePlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = pool, theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.0f, targetClipCount = 8, variationSeed = 0
+        )
+        val baseIds = basePlan.orderedClips.map { it.videoId }.toSet()
+        val varPlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = pool, theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.0f, targetClipCount = 8, variationSeed = 1, previousVideoIds = baseIds
+        )
+        val freshCount = varPlan.orderedClips.count { it.videoId !in baseIds }
+        assertTrue("Variation must pull >= 50% genuinely fresh bench clips (got $freshCount / 8)!", freshCount >= 4)
+    }
+
+    @Test
+    fun testV92_ShoppingArcadeVanCrosswalkAndMarketRescuedFromOtherDetail() {
+        val vanStreet = com.travelaieditor.nativeapp.engine.VisionTaxonomyCatalog.inferSubClusterTag(
+            rawLabels = listOf("Van", "Street", "Building", "Shop", "Pedestrian"),
+            ocrText = "", parentSubject = com.travelaieditor.nativeapp.model.SubjectType.TRANSPORT_RIDE,
+            isNight = false, isGoldenHour = false
+        )
+        assertEquals("Parked van in shopping street must be 🏮 城市街景, NOT 🚃 電車鐵道!", "🏮 城市街景", vanStreet)
+
+        val crosswalk = com.travelaieditor.nativeapp.engine.VisionTaxonomyCatalog.inferSubClusterTag(
+            rawLabels = listOf("Crosswalk", "Road", "Sky", "Car"),
+            ocrText = "", parentSubject = com.travelaieditor.nativeapp.model.SubjectType.OTHER_DETAIL,
+            isNight = false, isGoldenHour = false
+        )
+        assertEquals("Crosswalk must be 🏮 城市街景, NOT 其他特寫!", "🏮 城市街景", crosswalk)
+
+        val market = com.travelaieditor.nativeapp.engine.VisionTaxonomyCatalog.inferSubClusterTag(
+            rawLabels = listOf("Tent", "Clothing", "Crowd", "Market"),
+            ocrText = "", parentSubject = com.travelaieditor.nativeapp.model.SubjectType.OTHER_DETAIL,
+            isNight = false, isGoldenHour = false
+        )
+        assertEquals("Outdoor market stall must be 🛍️ 市集探店!", "🛍️ 市集探店", market)
+    }
+
+    @Test
+    fun testV92_SelfReview20RoundsBenchSwapAndBreakdown() {
+        val clips = (0 until 5).map { i ->
+            TimelineClip(
+                selectId = "s$i", videoId = "v$i", uri = dummyUri, displayName = "c$i",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 3.0f,
+                colorTag = ColorTag.BLUE, rollType = "B",
+                shotScale = ShotScale.CLOSE_UP, sceneGroupId = 1,
+                aestheticScore = 0.65f, motionScore = 0.3f, colorTemp = 0.0f
+            )
+        }
+        val bench = listOf(
+            SelectClip(
+                id = "b1", videoId = "vb1", uri = dummyUri, displayName = "wide_hero",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 3.0f, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.RED, rollType = "B", qualityScore = 0.92f, highlightScore = 0.92f,
+                aestheticScore = 0.92f, shotScale = ShotScale.WIDE, summary = "hero wide"
+            )
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 15),
+            allSelects = bench,
+            musicList = emptyList(),
+            targetSec = 15f,
+            maxRounds = 20
+        )
+        assertTrue("Bench swap should substitute wide_hero to break CLOSE_UP monotony!", out.timeline.clips.any { it.videoId == "vb1" })
+        assertTrue("Diagnostic stopReason must include transparent pillar breakdown!", out.report.stopReason.contains("卡點") && out.report.stopReason.contains("景別"))
+    }
 }

@@ -646,17 +646,17 @@ object MediaAnalyzer {
             }
         }.toMutableList()
 
-        // v9.1 Pass 2B Sub-Cluster Chapter Consensus:
-        // Prevents a lone clip in a river/shrine stop from keeping a high-risk false-specific tag (城堡/高塔/萌寵)
-        // when >=60% of same-chapter neighbors agree on a calmer/true tag (e.g. 🌊 河岸水景 / ⛩️ 神社古寺)!
-        val highRiskTags = setOf("🏯 城堡宮殿", "🗼 地標高塔", "🐾 活體萌寵")
+        // v9.2 Pass 2B Sub-Cluster Chapter Consensus:
+        // Prevents a lone clip in a river/shrine/street stop from keeping a false-specific tag (城堡/高塔/萌寵)
+        // OR falling into the generic "其他特寫" bucket (e.g. Kamo River stepping stones tagged "Sky")!
+        val highRiskTags = setOf("🏯 城堡宮殿", "🗼 地標高塔", "🐾 活體萌寵", "📦 其他特寫", "🚃 電車鐵道")
         val byChapterIdx = clips.indices.groupBy { clips[it].dayIndex to clips[it].sceneGroupId }
         for ((_, idxs) in byChapterIdx) {
             if (idxs.size < 3) continue
-            val tagCounts = idxs.map { initialTags[it] }.filter { !it.startsWith("⚠️") }.groupingBy { it }.eachCount()
+            val tagCounts = idxs.map { initialTags[it] }.filter { !it.startsWith("⚠️") && it !in highRiskTags }.groupingBy { it }.eachCount()
             val dom = tagCounts.maxByOrNull { it.value } ?: continue
             val domRatio = dom.value.toFloat() / idxs.size
-            if (domRatio >= 0.60f && dom.key !in highRiskTags) {
+            if (domRatio >= 0.55f) {
                 for (i in idxs) {
                     if (!clips[i].isMemoryLocked && initialTags[i] in highRiskTags && clips[i].subjectClarity < 0.86f) {
                         initialTags[i] = dom.key

@@ -11,8 +11,8 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 91
-        versionName = "9.1.0"
+        versionCode = 92
+        versionName = "9.2.0"
         ndk {
             // All modern flagship & mid-range Android devices (Snapdragon, Dimensity, Tensor, Exynos)
             abiFilters += listOf("arm64-v8a")
@@ -87,9 +87,10 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
 
-    // v8.0 On-Device Neural Network Runtimes (100% Offline: MediaPipe Vision/Audio + ONNX Runtime!)
+    // v9.2 On-Device Neural Network Runtimes (100% Offline, ZERO .so JNI collision!):
+    // MediaPipe Vision (HandLandmarker + MobileNetV3) + Native TFLite (YAMNet 521) + ONNX Runtime (Silero VAD + Depth V2)
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
-    implementation("com.google.mediapipe:tasks-audio:0.10.14")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.17.3")
 
     // Automated Unit Testing (v8.0 Regression & Flagship Verification Suite)

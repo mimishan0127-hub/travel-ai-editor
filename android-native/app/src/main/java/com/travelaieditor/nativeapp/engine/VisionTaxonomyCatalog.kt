@@ -308,13 +308,13 @@ object VisionTaxonomyCatalog {
         setOf("temple", "shrine", "pagoda", "torii", "神社", "寺", "神宮", "大社", "鳥居", "本殿", "wat", "chùa") to ("⛩️ 神社古寺" to SubjectType.ARCHITECTURE_LANDMARK),
         setOf("castle", "palace", "fortress", "天守", "大阪城", "姬路城", "名古屋城", "熊本城", "二條城", "경복궁", "창덕궁") to ("🏯 城堡宮殿" to SubjectType.ARCHITECTURE_LANDMARK),
         setOf("skyscraper", "ferris wheel", "observation", "展望台", "鐵塔", "晴空塔", "101", "타워", "tower") to ("🗼 地標高塔" to SubjectType.ARCHITECTURE_LANDMARK),
-        setOf("street", "alley", "downtown", "urban", "city", "lantern", "老街", "廣場") to ("🏮 城市街景" to SubjectType.ARCHITECTURE_LANDMARK),
+        setOf("street", "alley", "downtown", "urban", "city", "lantern", "crosswalk", "intersection", "sidewalk", "road", "arcade", "老街", "廣場", "商店街", "路口") to ("🏮 城市街景" to SubjectType.ARCHITECTURE_LANDMARK),
         setOf("ramen", "noodle", "soup", "pho", "phở", "拉麵", "麵", "라멘") to ("🍜 麵食湯品" to SubjectType.FOOD_SHOP),
         setOf("sushi", "seafood", "sashimi", "壽司", "海鮮") to ("🍣 壽司海鮮" to SubjectType.FOOD_SHOP),
         setOf("cake", "dessert", "pastry", "ice cream", "gelato", "waffle", "甜點", "蛋糕", "抹茶", "디저트") to ("🍰 甜點午茶" to SubjectType.FOOD_SHOP),
         setOf("coffee", "espresso", "latte", "cafe", "café", "咖啡", "珈琲", "카페", "cà phê") to ("☕ 咖啡館" to SubjectType.SHOP_CAFE),
         setOf("meat", "steak", "barbecue", "grill", "bbq", "燒肉", "고기", "burger", "pizza") to ("🥩 燒肉主餐" to SubjectType.FOOD_SHOP),
-        setOf("market", "bazaar", "shop", "store", "boutique", "mall", "市場", "夜市", "시장", "商店街") to ("🛍️ 市集探店" to SubjectType.SHOP_CAFE),
+        setOf("market", "bazaar", "shop", "store", "boutique", "mall", "stall", "booth", "tent", "clothing", "flea", "市場", "夜市", "市集", "攤", "시장", "商店街") to ("🛍️ 市集探店" to SubjectType.SHOP_CAFE),
         setOf("train", "railway", "subway", "tram", "station", "駅", "電車", "地鐵", "역") to ("🚃 電車鐵道" to SubjectType.TRANSPORT_RIDE),
         setOf("cable car", "gondola", "airplane", "ferry", "ship", "boat", "纜車", "機場", "渡輪") to ("🚡 纜車航程" to SubjectType.TRANSPORT_RIDE),
         setOf("beach", "ocean", "sea", "coast", "wave", "island", "海", "灘", "바다", "biển") to ("🌊 海岸沙灘" to SubjectType.NATURE_WATER),
@@ -450,6 +450,19 @@ object VisionTaxonomyCatalog {
             if (isNight) return "🌃 河岸夜景"
             if (isGoldenHour) return "🌇 河岸夕陽"
             return "🌊 河岸水景"
+        }
+
+        // Physical Veto 2B (v9.2): Parked van/car inside a shopping arcade or crosswalk NEVER becomes 🚃 電車鐵道!
+        val hasRailCue = listOf("train", "railway", "subway", "tram", "rail", "station", "駅", "電車", "地鐵", "역", "新幹線").any { combined.contains(it) }
+        val hasStreetRoadCue = listOf("street", "alley", "crosswalk", "sidewalk", "road", "intersection", "arcade", "building", "shop", "store", "pedestrian").any { combined.contains(it) }
+        if (!hasRailCue && hasStreetRoadCue && parentSubject in setOf(SubjectType.TRANSPORT_RIDE, SubjectType.OTHER_DETAIL, SubjectType.AMBIENT_BROLL)) {
+            return "🏮 城市街景"
+        }
+
+        // Physical Veto 2C (v9.2): Outdoor market stalls / tents / clothing racks / omamori / fortune sticks rescue from 其他特寫!
+        val hasMarketStallCue = listOf("tent", "booth", "stall", "market", "bazaar", "clothing", "jacket", "rack", "souvenir", "gift", "craft", "御守", "籤", "市集").any { combined.contains(it) }
+        if (hasMarketStallCue && parentSubject in setOf(SubjectType.OTHER_DETAIL, SubjectType.AMBIENT_BROLL, SubjectType.SHOP_CAFE)) {
+            return "🛍️ 市集探店"
         }
 
         // Physical Veto 3: Wide nature/forest shot NEVER becomes Food (salad)

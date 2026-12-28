@@ -6,13 +6,13 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.audio.audioclassifier.AudioClassifier
-import com.google.mediapipe.tasks.audio.core.RunningMode as AudioRunningMode
-import com.google.mediapipe.tasks.components.containers.AudioData
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode as VisionRunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.imageembedder.ImageEmbedder
+import org.tensorflow.lite.Interpreter
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.max
@@ -51,7 +51,7 @@ object OnDeviceNeuralSuite {
         val usedOnnxModel: Boolean = false
     )
 
-    @Volatile private var yamnetClassifier: AudioClassifier? = null
+    @Volatile private var yamnetInterpreter: Interpreter? = null
     @Volatile private var handLandmarker: HandLandmarker? = null
     @Volatile private var imageEmbedder: ImageEmbedder? = null
     @Volatile private var ortEnv: OrtEnvironment? = null
@@ -66,21 +66,20 @@ object OnDeviceNeuralSuite {
         }
     }
 
-    // ==================== 1. YAMNet 521-Class Audio Neural Network ====================
+    // ==================== 1. YAMNet 521-Class Audio Neural Network (Native TFLite — Zero MediaPipe .so Collision!) ====================
     @Synchronized
-    private fun getYamnet(context: Context): AudioClassifier? {
-        if (yamnetClassifier != null) return yamnetClassifier
+    private fun getYamnet(context: Context): Interpreter? {
+        if (yamnetInterpreter != null) return yamnetInterpreter
         return try {
-            val opts = AudioClassifier.AudioClassifierOptions.builder()
-                .setBaseOptions(BaseOptions.builder().setModelAssetPath("models/yamnet.tflite").build())
-                .setRunningMode(AudioRunningMode.AUDIO_CLIPS)
-                .setMaxResults(8)
-                .setScoreThreshold(0.14f)
-                .build()
-            yamnetClassifier = AudioClassifier.createFromOptions(context.applicationContext, opts)
-            yamnetClassifier
+            val bytes = context.assets.open("models/yamnet.tflite").use { it.readBytes() }
+            val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+            buf.put(bytes)
+            buf.rewind()
+            val opts = Interpreter.Options().apply { setNumThreads(2) }
+            yamnetInterpreter = Interpreter(buf, opts)
+            yamnetInterpreter
         } catch (e: Exception) {
-            AiRuntimeTelemetry.recordError("yamnet", e.message ?: "init failed")
+            AiRuntimeTelemetry.recordError("yamnet", e.message ?: "tflite init failed")
             null
         }
     }
@@ -88,36 +87,59 @@ object OnDeviceNeuralSuite {
     fun classifyAudioYamnet(context: Context, pcmFloat16k: FloatArray, sampleRate: Int = 16000): YamnetResult {
         if (pcmFloat16k.size < 1600) return YamnetResult()
         val t0 = System.currentTimeMillis()
-        val clf = getYamnet(context) ?: return YamnetResult()
+        val interp = getYamnet(context) ?: return YamnetResult()
         return try {
-            val format = AudioData.AudioDataFormat.builder()
-                .setNumOfChannels(1)
-                .setSampleRate(sampleRate.toFloat())
-                .build()
-            val audioData = AudioData.create(format, pcmFloat16k.size)
-            audioData.load(pcmFloat16k)
-            val res = clf.classify(audioData)
-            val scoreMap = mutableMapOf<String, Float>()
-            res.classificationResults().forEach { cr ->
-                cr.classifications().forEach { cls ->
-                    cls.categories().forEach { cat ->
-                        val lbl = cat.categoryName().lowercase()
-                        scoreMap[lbl] = max(scoreMap[lbl] ?: 0f, cat.score())
-                    }
+            // YAMNet expects 15600-sample (0.975s @ 16kHz) float32 waveform window
+            val winSize = 15600
+            val input = FloatArray(winSize)
+            val copyLen = min(winSize, pcmFloat16k.size)
+            System.arraycopy(pcmFloat16k, 0, input, 0, copyLen)
+
+            val outShape = interp.getOutputTensor(0).shape()
+            val numClasses = outShape.lastOrNull()?.coerceAtLeast(1) ?: 521
+            val numFrames = if (outShape.size >= 2) outShape[0].coerceAtLeast(1) else 1
+            val scores = Array(numFrames) { FloatArray(numClasses) }
+            synchronized(interp) {
+                if (interp.getInputTensor(0).shape().size == 1) {
+                    interp.run(input, scores)
+                } else {
+                    interp.run(arrayOf(input), scores)
                 }
             }
-            val top = scoreMap.entries.sortedByDescending { it.value }.take(6).map { it.key to it.value }
-            val hasLaughter = scoreMap.any { (k, v) -> v >= 0.18f && (k.contains("laugh") || k.contains("giggle") || k.contains("chuckle") || k.contains("cheer") || k.contains("applause")) }
-            val hasSpeech = scoreMap.any { (k, v) -> v >= 0.22f && (k.contains("speech") || k.contains("conversation") || k.contains("chatter") || k.contains("narration")) }
-            val hasNature = scoreMap.any { (k, v) -> v >= 0.20f && (k.contains("ocean") || k.contains("wave") || k.contains("water") || k.contains("bird") || k.contains("rain") || k.contains("stream")) }
-            val hasWind = scoreMap.any { (k, v) -> v >= 0.30f && (k.contains("wind") && !k.contains("chime")) }
-            val hasCrowdFood = scoreMap.any { (k, v) -> v >= 0.18f && (k.contains("crowd") || k.contains("dishes") || k.contains("cutlery") || k.contains("sizzle") || k.contains("restaurant")) }
+            // Average across output frames
+            val avg = FloatArray(numClasses)
+            for (f in 0 until numFrames) {
+                for (c in 0 until numClasses) avg[c] += scores[f][c] / numFrames
+            }
+
+            fun maxIdx(vararg idxs: Int): Float = idxs.filter { it in avg.indices }.maxOfOrNull { avg[it] } ?: 0f
+            val speechScore = maxIdx(0, 1, 2, 3)
+            val laughScore = maxIdx(13, 14, 15, 16, 17, 18, 63, 64)
+            val crowdFoodScore = maxIdx(65, 66, 67, 358, 359, 360, 361)
+            val natureScore = maxIdx(106, 107, 284, 285, 286, 287, 288, 289, 290, 291)
+            val windScore = maxIdx(280, 281, 282)
+            val musicScore = maxIdx(132, 133, 134, 137)
+
+            val top = listOf(
+                "speech" to speechScore,
+                "laughter" to laughScore,
+                "crowd_food" to crowdFoodScore,
+                "nature_water" to natureScore,
+                "wind" to windScore,
+                "music" to musicScore
+            ).filter { it.second >= 0.08f }.sortedByDescending { it.second }.take(4)
+
+            val hasLaughter = laughScore >= 0.16f
+            val hasSpeech = speechScore >= 0.22f
+            val hasNature = natureScore >= 0.18f
+            val hasWind = windScore >= 0.28f
+            val hasCrowdFood = crowdFoodScore >= 0.16f
 
             val hint = top.take(2).joinToString(", ") { "${it.first}(${(it.second * 100).toInt()}%)" }.ifBlank { "clean" }
             AiRuntimeTelemetry.recordSuccess("yamnet", System.currentTimeMillis() - t0, hint)
             YamnetResult(top, hasLaughter, hasSpeech, hasNature, hasWind, hasCrowdFood)
         } catch (e: Exception) {
-            AiRuntimeTelemetry.recordError("yamnet", e.message ?: "infer error")
+            AiRuntimeTelemetry.recordError("yamnet", e.message ?: "tflite infer error")
             YamnetResult()
         }
     }
@@ -404,7 +426,7 @@ object OnDeviceNeuralSuite {
     /** Phase-Serialized Memory Cleanup: releases native model sessions immediately after batch completes (Zero OOM!). */
     @Synchronized
     fun releaseAll() {
-        runCatching { yamnetClassifier?.close() }; yamnetClassifier = null
+        runCatching { yamnetInterpreter?.close() }; yamnetInterpreter = null
         runCatching { handLandmarker?.close() }; handLandmarker = null
         runCatching { imageEmbedder?.close() }; imageEmbedder = null
         runCatching { sileroSession?.close() }; sileroSession = null

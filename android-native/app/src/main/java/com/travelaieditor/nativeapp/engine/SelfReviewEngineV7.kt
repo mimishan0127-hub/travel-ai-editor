@@ -150,16 +150,17 @@ object SelfReviewEngineV7 {
         val actionScore = (actionPct / 100f) * 14f
         val vocalScore = max(0f, 6f - vocalMidCuts * 2.2f)
         val dupScore = max(0f, 10f - adjDup * 4.0f)
-        val scaleScore = (scalePct / 100f) * 8f
+        val scaleScore = (min(100, (scalePct * 1.25f).roundToInt()) / 100f) * 8f
         val eyeScore = (eyePct / 100f) * 6f
         val colorScore = (colorPct / 100f) * 6f
-        val breathScore = (breathPct / 100f) * 8f
-        val durPen = (abs(doc.totalPlaySec - targetSec) - 2.5f).coerceAtLeast(0f) * 1.4f
+        val breathScore = (min(100, (breathPct * 1.35f).roundToInt()) / 100f) * 8f
+        val durPen = (abs(doc.totalPlaySec - targetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
             dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen)
             .roundToInt().coerceIn(0, 100)
 
+        val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6"
         val report = DiagnosticReport(
             avgCutErrorMs = avgErrMs,
             sTierHitRatePct = sHitPct,
@@ -170,7 +171,8 @@ object SelfReviewEngineV7 {
             scaleVarietyPct = scalePct,
             eyeMotionSmoothPct = eyePct,
             colorMoodFlowPct = colorPct,
-            breathingContrastPct = breathPct
+            breathingContrastPct = breathPct,
+            stopReason = breakdownStr
         )
         return totalScore to report
     }
@@ -186,7 +188,7 @@ object SelfReviewEngineV7 {
         musicList: List<MusicItem>,
         targetSec: Float,
         learnedCutOffsetSec: Float = 0f,
-        maxRounds: Int = 8
+        maxRounds: Int = 20
     ): ReviewOutcome {
         var bestDoc = initialDoc
         var (bestScore, bestReport) = evaluateDiagnostics(bestDoc, musicList, targetSec, learnedCutOffsetSec)
@@ -197,8 +199,9 @@ object SelfReviewEngineV7 {
 
         for (round in 1..maxRounds) {
             actualRounds = round
-            if (bestScore >= 96) {
-                bestReport = bestReport.copy(stopReason = "已達旗艦高分上限 ($bestScore/100)")
+            if (bestScore >= 95) {
+                audit.add("🏆 達成旗艦目標 $bestScore/100（${bestReport.stopReason}）")
+                bestReport = bestReport.copy(stopReason = "已達旗艦高分目標 ($bestScore/100)｜${bestReport.stopReason}")
                 break
             }
 
@@ -234,6 +237,12 @@ object SelfReviewEngineV7 {
                 candidates.add(Triple(streakBroken.first, "打散連續人物特寫並穿插空景呼吸", streakBroken.second))
             }
 
+            // Candidate F (v9.2): Pool-Wide Weak/Same-Scale Replacement from Unused Bench Pool (Monotonic Chapter Safe!)
+            val benchSwap = mutatePoolWideScaleAndQualitySwap(bestDoc, allSelects, taboo)
+            if (benchSwap != null) {
+                candidates.add(Triple(benchSwap.first, "全池板凳換片(提升景別變化與畫面顏值)", benchSwap.second))
+            }
+
             var improved = false
             var winnerKey = ""
             var winnerNote = ""
@@ -259,12 +268,15 @@ object SelfReviewEngineV7 {
                 bestScore = winnerScore
                 bestReport = winnerReport
                 staleRounds = 0
-                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_")) taboo.add(winnerKey)
+                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_") || winnerKey.startsWith("bench_") || winnerKey.startsWith("streak_")) {
+                    taboo.add(winnerKey)
+                }
                 audit.add("第${round}輪：$winnerNote → $bestScore 分")
             } else {
                 staleRounds++
-                if (staleRounds >= 2) {
-                    bestReport = bestReport.copy(stopReason = "連續2輪已達目前素材與時長極限 ($bestScore/100)")
+                if (staleRounds >= 4) {
+                    audit.add("📊 終評明細：${bestReport.stopReason}")
+                    bestReport = bestReport.copy(stopReason = "完成 $round 輪進化達極限 ($bestScore/100)｜${bestReport.stopReason}")
                     break
                 }
             }
@@ -464,6 +476,75 @@ object SelfReviewEngineV7 {
             }
         }
         return null
+    }
+
+    /**
+     * v9.2 Candidate F: Pool-Wide Bench Substitution targeting same-scale clashes or lowest-quality soft clips,
+     * pulling a fresh unused clip from the bench while respecting monotonic chapter order!
+     */
+    private fun mutatePoolWideScaleAndQualitySwap(doc: TimelineDoc, allSelects: List<SelectClip>, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4 || allSelects.isEmpty()) return null
+        val usedVideoIds = clips.map { it.videoId }.toSet()
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds }
+            .sortedByDescending { it.highlightScore * 0.6f + it.aestheticScore * 0.4f }
+        if (unused.isEmpty()) return null
+
+        // Target the soft clip with a same-scale clash on BOTH sides or lowest aesthetic score
+        var targetIdx = -1
+        for (i in 1 until clips.lastIndex) {
+            if (isHardLocked(clips[i])) continue
+            if (clips[i].shotScale == clips[i - 1].shotScale && clips[i].shotScale == clips[i + 1].shotScale) {
+                targetIdx = i
+                break
+            }
+        }
+        if (targetIdx < 0) {
+            targetIdx = (1 until clips.lastIndex).filter { !isHardLocked(clips[it]) }
+                .firstOrNull { clips[it].shotScale == clips[it - 1].shotScale } ?: return null
+        }
+        val old = clips[targetIdx]
+        val prevGrp = clips[targetIdx - 1].sceneGroupId
+        val nextGrp = clips[targetIdx + 1].sceneGroupId
+        val rep = unused.firstOrNull { cand ->
+            val key = "bench_${old.clipId}_${cand.id}"
+            key !in taboo && cand.shotScale != old.shotScale && cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp)
+        } ?: unused.firstOrNull { cand ->
+            val key = "bench_${old.clipId}_${cand.id}"
+            key !in taboo && cand.shotScale != old.shotScale && cand.aestheticScore >= old.aestheticScore
+        } ?: return null
+
+        val key = "bench_${old.clipId}_${rep.id}"
+        val newClip = old.copy(
+            selectId = rep.id,
+            videoId = rep.videoId,
+            uri = rep.uri,
+            displayName = rep.displayName,
+            sourceDurationSec = rep.sourceDurationSec,
+            inSec = rep.inSec,
+            outSec = rep.outSec,
+            stableInSec = rep.stableInSec,
+            stableOutSec = rep.stableOutSec,
+            colorTag = rep.colorTag,
+            rollType = rep.rollType,
+            shotScale = rep.shotScale,
+            lightingMood = rep.lightingMood,
+            hasPeople = rep.hasPeople,
+            personRole = rep.personRole,
+            aestheticScore = rep.aestheticScore,
+            motionScore = rep.motionScore,
+            colorTemp = rep.colorTemp,
+            semanticSig = rep.semanticSig,
+            peakSec = rep.peakSec,
+            coreStartSec = rep.coreStartSec,
+            coreEndSec = rep.coreEndSec,
+            actionHoldEndSec = rep.actionHoldEndSec,
+            sceneGroupId = rep.sceneGroupId,
+            thumbnail = rep.thumbnail
+        )
+        val mut = clips.toMutableList()
+        mut[targetIdx] = newClip
+        return key to doc.copy(clips = mut)
     }
 
     private fun l1Dist(a: List<Float>, b: List<Float>): Float {

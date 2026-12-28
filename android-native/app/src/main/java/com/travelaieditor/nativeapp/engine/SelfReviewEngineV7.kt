@@ -159,10 +159,13 @@ object SelfReviewEngineV7 {
         val eyeScore = (eyePct / 100f) * 6f
         val colorScore = (colorPct / 100f) * 6f
         val breathScore = (min(100, (breathPct * 1.35f).roundToInt()) / 100f) * 8f
+        // v10.2 Closed-Eyes Hunter Penalty (Face Landmarker 52-Blendshape synergy!)
+        val closedEyesCount = clips.count { it.faceExpressionLabel.contains("閉眼") }
+        val blinkPen = closedEyesCount * 4.5f
         val durPen = (abs(doc.totalPlaySec - targetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen)
             .roundToInt().coerceIn(0, 100)
 
         val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6"
@@ -379,17 +382,19 @@ object SelfReviewEngineV7 {
         val clips = doc.clips
         if (clips.size < 3 || allSelects.isEmpty()) return null
         val usedVideoIds = clips.map { it.videoId }.toSet()
-        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds }
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") }
             .sortedByDescending { it.highlightScore + it.aestheticScore * 0.4f }
         if (unused.isEmpty()) return null
 
-        // Find worst soft clip (adjacent duplicate first, else lowest aestheticScore)
-        var targetIdx = -1
-        for (i in 1 until clips.size) {
-            if (isHardLocked(clips[i])) continue
-            if (clips[i].videoId == clips[i - 1].videoId || l1Dist(clips[i].semanticSig, clips[i - 1].semanticSig) < 0.18f) {
-                targetIdx = i
-                break
+        // Find worst soft clip (v10.2 Closed-Eyes Hunter FIRST, then adjacent duplicate, else lowest aestheticScore)
+        var targetIdx = clips.indices.firstOrNull { !isHardLocked(clips[it]) && clips[it].faceExpressionLabel.contains("閉眼") } ?: -1
+        if (targetIdx < 0) {
+            for (i in 1 until clips.size) {
+                if (isHardLocked(clips[i])) continue
+                if (clips[i].videoId == clips[i - 1].videoId || l1Dist(clips[i].semanticSig, clips[i - 1].semanticSig) < 0.18f) {
+                    targetIdx = i
+                    break
+                }
             }
         }
         if (targetIdx < 0) {
@@ -429,6 +434,9 @@ object SelfReviewEngineV7 {
             coreStartSec = replacement.coreStartSec,
             coreEndSec = replacement.coreEndSec,
             actionHoldEndSec = replacement.actionHoldEndSec,
+            clipTopSummary = replacement.clipTopSummary,
+            faceExpressionLabel = replacement.faceExpressionLabel,
+            nimaScore10 = replacement.nimaScore10,
             thumbnail = replacement.thumbnail
         )
         val mut = clips.toMutableList()

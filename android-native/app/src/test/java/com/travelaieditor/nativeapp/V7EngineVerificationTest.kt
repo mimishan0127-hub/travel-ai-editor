@@ -668,4 +668,75 @@ class V7EngineVerificationTest {
         assertTrue("Strict chronological chapters must remain monotonic: $grps", grps == grps.sorted())
         assertTrue("v10.0 self-review must achieve high calibrated score (>= 85) on clean timeline (got ${out.score})!", out.score >= 85)
     }
+
+    @Test
+    fun testV102_Expanded120ClipConceptBankValid() {
+        val tsv = java.io.File("src/main/assets/models/clip_concepts.tsv").readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+        assertTrue("v10.2 MobileCLIP2 concept bank must have >= 120 curated global concepts (got ${tsv.size})!", tsv.size >= 120)
+    }
+
+    @Test
+    fun testV102_MobileClipSemanticGradingAndProjectRelativeNima() {
+        val hero = SelectClip(
+            id = "h", videoId = "vh", uri = dummyUri, displayName = "torii",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, colorTag = ColorTag.BLUE, rollType = "B",
+            qualityScore = 0.78f, highlightScore = 0.78f,
+            clipTopSummary = "千本鳥居隧道步道(88%) · 日本朱紅鳥居與神社(81%)",
+            nimaScore10 = 5.3f, summary = "torii"
+        )
+        val walk = hero.copy(
+            id = "w", videoId = "vw",
+            clipTopSummary = "邊走邊拍生活自拍(72%) · 日本商店街與拱廊(40%)",
+            nimaScore10 = 3.9f
+        )
+        val sHero = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.editorialScore(hero, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG, nimaP75 = 5.0f)
+        val sWalk = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.editorialScore(walk, com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG, nimaP75 = 5.0f)
+        assertTrue("MobileCLIP2 Hero + relative NIMA Top25% must decisively outscore walking selfie! ($sHero vs $sWalk)", sHero > sWalk + 0.40f)
+    }
+
+    @Test
+    fun testV102_ClosedEyesHunterReplacesBlinkingClipInSelfReview() {
+        val blinkingClip = TimelineClip(
+            selectId = "b0", videoId = "vb0", uri = dummyUri, displayName = "blink",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, colorTag = ColorTag.YELLOW, rollType = "A",
+            shotScale = ShotScale.CLOSE_UP, sceneGroupId = 1, aestheticScore = 0.75f,
+            faceExpressionLabel = "😑 閉眼避開"
+        )
+        val goodClips = listOf(
+            blinkingClip,
+            TimelineClip(selectId = "g1", videoId = "vg1", uri = dummyUri, displayName = "g1", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE, sceneGroupId = 1, aestheticScore = 0.80f),
+            TimelineClip(selectId = "g2", videoId = "vg2", uri = dummyUri, displayName = "g2", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, colorTag = ColorTag.GREEN, rollType = "B", shotScale = ShotScale.MEDIUM, sceneGroupId = 2, aestheticScore = 0.80f)
+        )
+        val smileBench = SelectClip(
+            id = "sm1", videoId = "vsm1", uri = dummyUri, displayName = "smile_bench",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1,
+            colorTag = ColorTag.YELLOW, rollType = "A", qualityScore = 0.85f, highlightScore = 0.85f,
+            aestheticScore = 0.85f, shotScale = ShotScale.CLOSE_UP, faceExpressionLabel = "😊 真誠微笑", summary = "smile"
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = goodClips, targetDurationSec = 9),
+            allSelects = listOf(smileBench),
+            musicList = emptyList(),
+            targetSec = 9f,
+            maxRounds = 20
+        )
+        assertTrue("Closed-Eyes Hunter must replace blinking clip with smiling bench clip!", out.timeline.clips.none { it.faceExpressionLabel.contains("閉眼") })
+    }
+
+    @Test
+    fun testV102_LocalStoryEngineUsesMobileClipSceneName() {
+        val doc = TimelineDoc(
+            projectName = "我的旅遊影片",
+            clips = listOf(
+                TimelineClip(
+                    selectId = "s1", videoId = "v1", uri = dummyUri, displayName = "c1",
+                    sourceDurationSec = 6f, inSec = 0f, outSec = 3f, colorTag = ColorTag.BLUE, rollType = "B",
+                    clipTopSummary = "京都鴨川河岸與跳石(85%) · 城市河流與拱橋水景(62%)"
+                )
+            )
+        )
+        val copy = com.travelaieditor.nativeapp.engine.LocalStoryEngine.generateLocalReelsCopy(doc)
+        val combined = copy.toString()
+        assertTrue("LocalStoryEngine should weave MobileCLIP2 scene into generated Reels copy! Got: $combined", combined.contains("京都鴨川河岸與跳石"))
+    }
 }

@@ -147,7 +147,7 @@ object ChapterStoryPlanner {
      * Explicitly separates High-Value People shots (smiles, actions, laughter, centered)
      * from Low-Value Walking Selfies (shaky, edge-cropped, unsmiling).
      */
-    fun editorialScore(clip: SelectClip, theme: ContentTheme): Float {
+    fun editorialScore(clip: SelectClip, theme: ContentTheme, nimaP75: Float = 5.0f): Float {
         val recipe = recipeFor(theme)
         // v9.2 Sharper Director Taste Contrast (separates true 85+ Hero shots from 60-pt filler!)
         var s = clip.highlightScore * 0.52f + clip.aestheticScore * 0.34f + clip.qualityScore * 0.14f
@@ -156,6 +156,7 @@ object ChapterStoryPlanner {
         if (clip.mustInclude) s += 2.0f
         if (clip.colorTag == ColorTag.RED) s += 0.22f
         if (clip.endsWithSettle) s += 0.12f
+        if (clip.isBokeh) s += 0.08f // v10.2 Protect dreamy night bokeh orbs!
         if (clip.exclamationSec >= 0f || clip.audioSceneTag == "laughter") {
             s += if (theme == ContentTheme.FRIENDS_HANGOUT || theme == ContentTheme.EVENT_RECORD) 0.26f else 0.14f
         }
@@ -170,6 +171,22 @@ object ChapterStoryPlanner {
         if (clip.fastPanBlur) s -= 0.25f
         if (clip.emptyGround) s -= 0.22f
 
+        // v10.2 MobileCLIP2-S0 Semantic Quality & Narrative Role Grading!
+        val clipTxt = clip.clipTopSummary
+        if (clipTxt.isNotBlank()) {
+            val topConcept = clipTxt.substringBefore("·")
+            val isHeroClipSemantic = listOf(
+                "微笑看鏡頭", "甜蜜合照", "乾杯大笑", "回眸一笑", "千本鳥居", "朱紅鳥居",
+                "拉麵", "夾起", "鴨川", "夕陽", "夜景", "煙火", "富士山", "櫻花", "楓紅",
+                "達摩", "蓋旅遊紀念章", "滿足微笑", "大合照"
+            ).any { topConcept.contains(it) }
+            val isLowClipSemantic = listOf(
+                "邊走邊拍生活自拍", "低頭看手機", "空柏油路", "雜亂路人背影", "晃動模糊", "全黑遮擋"
+            ).any { topConcept.contains(it) }
+            if (isHeroClipSemantic) s += 0.15f
+            if (isLowClipSemantic) s -= 0.18f
+        }
+
         // High-Value vs Low-Value People Grading (v10.0 enhanced with Face Landmarker 52-Blendshape!)
         val isProtagonist = clip.hasPeople && clip.personRole != PersonRole.PASSERBY
         if (isProtagonist) {
@@ -177,14 +194,14 @@ object ChapterStoryPlanner {
             val genuineSmile = clip.faceExpressionLabel.contains("微笑") || clip.faceExpressionLabel.contains("大笑")
             val eyesClosed = clip.faceExpressionLabel.contains("閉眼")
             val highValuePerson = genuineSmile || clip.audioSceneTag == "laughter" || clip.hasActionPose || (centered && clip.motionScore <= 0.45f)
-            val lowValueWalkingSelfie = !highValuePerson && clip.shotScale == ShotScale.CLOSE_UP && clip.motionScore > 0.48f
+            val lowValueWalkingSelfie = !highValuePerson && (clip.clipTopSummary.substringBefore("·").contains("邊走邊拍") || (clip.shotScale == ShotScale.CLOSE_UP && clip.motionScore > 0.48f))
             if (genuineSmile) s += 0.16f
-            if (eyesClosed) s -= 0.20f
+            if (eyesClosed) s -= 0.24f
             if (highValuePerson) s += 0.08f
             if (lowValueWalkingSelfie) s -= 0.24f
         }
-        // v10.0 NIMA Cinema Aesthetic Bonus for true photography gems (>= 6.2/10)
-        if (clip.nimaScore10 >= 6.2f) s += 0.10f
+        // v10.2 Project-Relative NIMA Percentile Bonus (Top 25% most cinematic frames in THIS project!)
+        if (clip.nimaScore10 > 0f && clip.nimaScore10 >= nimaP75) s += 0.14f
         return s
     }
 
@@ -215,13 +232,22 @@ object ChapterStoryPlanner {
                 (c.hasPeople && c.personRole != PersonRole.PASSERBY)
 
         fun isWalkingSelfie(c: SelectClip): Boolean =
-            isPersonShot(c) && c.shotScale == ShotScale.CLOSE_UP &&
-                c.audioSceneTag != "laughter" && !c.hasActionPose && c.motionScore > 0.36f
+            isPersonShot(c) && (
+                c.clipTopSummary.substringBefore("·").contains("邊走邊拍") ||
+                    c.clipTopSummary.substringBefore("·").contains("低頭看手機") ||
+                    (c.shotScale == ShotScale.CLOSE_UP && c.audioSceneTag != "laughter" && !c.hasActionPose && c.motionScore > 0.36f)
+                )
+
+        // v10.2 Project-Relative NIMA 75th-Percentile Threshold (adapts automatically to real phone footage range!)
+        val nimaSorted = usable.mapNotNull { it.nimaScore10.takeIf { v -> v > 0f } }.sorted()
+        val nimaP75 = if (nimaSorted.isNotEmpty()) {
+            nimaSorted[((nimaSorted.size - 1) * 0.75f).roundToInt().coerceIn(0, nimaSorted.lastIndex)]
+        } else 5.0f
 
         // v9.2 True Pool-Wide Material Substitution for "🎲 變奏":
         // Penalizes previously-used videoIds so variation pulls 35%-50%+ genuinely fresh bench clips instead of shuffling the same 21!
         fun seededScore(c: SelectClip): Float {
-            var base = editorialScore(c, theme)
+            var base = editorialScore(c, theme, nimaP75)
             if (variationSeed > 0) {
                 if (!c.mustInclude && c.videoId in previousVideoIds) {
                     base -= 0.32f

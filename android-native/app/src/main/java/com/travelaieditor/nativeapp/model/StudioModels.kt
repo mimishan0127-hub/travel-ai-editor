@@ -367,6 +367,12 @@ data class TimelineClip(
     val actionHoldEndSec: Float = outSec,
     val matchedCueTier: String = "",
     val cutErrorMs: Int = 0,
+    // v10.2 Full 10-Engine Synergy fields carried directly on TimelineClip
+    val clipTopSummary: String = "",
+    val faceExpressionLabel: String = "",
+    val nimaScore10: Float = 0f,
+    val foregroundWipeSec: Float = -1f,
+    val isBokeh: Boolean = false,
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)

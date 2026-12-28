@@ -59,9 +59,16 @@ object LocalStoryEngine {
         val v = variantCounter++
         val clips = doc.clips
 
-        // 1. Read REAL OCR landmark/shop signs detected by ML Kit!
+        // 1. Read REAL OCR landmark/shop signs + v10.2 MobileCLIP2-S0 Zero-Shot Recognized Scenes!
         val signs = clips.map { it.detectedSignText.trim() }.filter { it.length >= 2 }.distinct()
+        val clipScenes = clips
+            .map { it.clipTopSummary.substringBefore("(").trim() }
+            .filter { it.length >= 3 && !it.contains("邊走邊拍") && !it.contains("低頭") && !it.contains("廢片") }
+            .groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .map { it.key }
         val placeName = signs.firstOrNull()
+            ?: clipScenes.firstOrNull()
             ?: doc.projectName.takeIf { it.isNotBlank() && it != "我的旅遊影片" }
             ?: "這趟旅程"
 

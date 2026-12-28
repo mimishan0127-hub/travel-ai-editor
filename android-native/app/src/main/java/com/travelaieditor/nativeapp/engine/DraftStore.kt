@@ -340,6 +340,9 @@ object DraftStore {
                     put("headYawDeg", s.headYawDeg.toDouble())
                     put("exclamationSec", s.exclamationSec.toDouble())
                     put("visualLuminance", s.visualLuminance.toDouble())
+                    put("clipTopSummary", s.clipTopSummary)
+                    put("faceExpressionLabel", s.faceExpressionLabel)
+                    put("nimaScore10", s.nimaScore10.toDouble())
                 })
             }
             root.put("selects", sArr)
@@ -751,7 +754,10 @@ object DraftStore {
                         foregroundWipeSec = o.optDouble("foregroundWipeSec", -1.0).toFloat(),
                         headYawDeg = o.optDouble("headYawDeg", 0.0).toFloat(),
                         exclamationSec = o.optDouble("exclamationSec", -1.0).toFloat(),
-                        visualLuminance = o.optDouble("visualLuminance", 0.5).toFloat()
+                        visualLuminance = o.optDouble("visualLuminance", 0.5).toFloat(),
+                        clipTopSummary = o.optString("clipTopSummary", ""),
+                        faceExpressionLabel = o.optString("faceExpressionLabel", ""),
+                        nimaScore10 = o.optDouble("nimaScore10", 0.0).toFloat()
                     )
                 )
             }

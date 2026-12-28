@@ -24,7 +24,7 @@ object AiRuntimeTelemetry {
     private val statuses = ConcurrentHashMap<String, ModelStatus>()
 
     init {
-        register("mobileclip", "MobileCLIP2-S0 零樣本全球語意", "ONNX Runtime (INT8)", "models/mobileclip_s0_vision.onnx")
+        register("mobileclip", "MobileCLIP2-S0 零樣本全球語意", "ONNX Runtime 1.20 (FP32)", "models/mobileclip_s0_vision.onnx")
         register("face_expr", "Face Landmarker 52維微表情引擎", "MediaPipe Vision (.task)", "models/face_landmarker.task")
         register("nima", "NIMA 電影構圖美學評分網路", "Native TFLite (FP16)", "models/nima_aesthetic_fp16.tflite")
         register("yamnet", "YAMNet 521類環境音神經網路", "Native TensorFlow Lite", "models/yamnet.tflite")

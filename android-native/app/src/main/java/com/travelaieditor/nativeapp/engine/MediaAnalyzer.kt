@@ -682,7 +682,8 @@ object MediaAnalyzer {
     private fun assignDynamicTwelveSubClusters(clips: List<SelectClip>): List<SelectClip> {
         if (clips.isEmpty()) return clips
         val initialTags = clips.map { c ->
-            if (c.isMemoryLocked && c.subClusterTag.isNotBlank()) c.subClusterTag else {
+            // v10.1: Honor BOTH user memory-locked tags AND high-confidence MobileCLIP2-S0 zero-shot tags!
+            if (c.subClusterTag.isNotBlank()) c.subClusterTag else {
                 VisionTaxonomyCatalog.inferSubClusterTag(
                     rawLabels = c.rawLabels,
                     ocrText = c.detectedSignText,

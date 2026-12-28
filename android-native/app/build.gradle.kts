@@ -11,8 +11,8 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 100
-        versionName = "10.0.0"
+        versionCode = 101
+        versionName = "10.1.0"
         ndk {
             // All modern flagship & mid-range Android devices (Snapdragon, Dimensity, Tensor, Exynos)
             abiFilters += listOf("arm64-v8a")
@@ -91,7 +91,7 @@ dependencies {
     // MediaPipe Vision (HandLandmarker + MobileNetV3) + Native TFLite (YAMNet 521) + ONNX Runtime (Silero VAD + Depth V2)
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.17.3")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
     // Automated Unit Testing (v8.0 Regression & Flagship Verification Suite)
     testImplementation("junit:junit:4.13.2")

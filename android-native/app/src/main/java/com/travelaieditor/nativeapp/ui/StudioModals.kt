@@ -1131,6 +1131,9 @@ fun SettingsBoostBottomSheet(
     onExportDna: () -> String,
     onImportDna: (String) -> Unit,
     onResetMemory: () -> Unit,
+    onExportBackupZip: () -> Unit = {},
+    onRestoreBackupZip: () -> Unit = {},
+    onRestoreMemorySnapshot: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1177,6 +1180,65 @@ fun SettingsBoostBottomSheet(
                     onClick = onRunLocalCopywriter,
                     modifier = Modifier.fillMaxWidth(),
                     isTeal = true
+                )
+            }
+
+            StudioCard {
+                Text("🔬 v8.0 離線神經網路實跑儀表板", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
+                val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
+                    com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()
+                }
+                telemetry.forEach { m ->
+                    val badgeCol = when (m.state) {
+                        "ACTIVE" -> TealAccent
+                        "FALLBACK" -> AmberAccent
+                        "ERROR" -> Color(0xFFFF5C72)
+                        else -> MutedText
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(BgElev)
+                            .border(0.5.dp, BorderCol, RoundedCornerShape(9.dp))
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(m.displayName, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text(
+                                "${m.engine} · ${if (m.lastError.isNotBlank()) "⚠️ ${m.lastError}" else m.lastResultHint}",
+                                fontSize = 9.sp,
+                                color = MutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            if (m.inferenceCount > 0) "✅ ${m.inferenceCount}次 · ${m.avgLatencyMs}ms" else m.state,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeCol
+                        )
+                    }
+                }
+            }
+
+            StudioCard {
+                Text("💾 換手機跨裝置備份＆審美快照", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AmberAccent)
+                Text("一鍵將所有草稿與個人審美記憶打包為 .zip，未來換任何高階 Android 手機都能無縫還原！", fontSize = 11.sp, color = MutedText)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudioPill(label = "📦 匯出 .zip 備份", selected = true, onClick = onExportBackupZip, accentColor = TealAccent, modifier = Modifier.weight(1f))
+                    StudioPill(label = "📥 還原 .zip 備份", selected = false, onClick = onRestoreBackupZip, accentColor = BlueAccent, modifier = Modifier.weight(1f))
+                }
+                StudioPill(
+                    label = "🕰️ 還原上一份審美記憶快照（防學歪一鍵回溯）",
+                    selected = false,
+                    onClick = onRestoreMemorySnapshot,
+                    accentColor = AmberAccent,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 

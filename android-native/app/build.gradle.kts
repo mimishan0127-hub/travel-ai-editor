@@ -11,8 +11,12 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 70
-        versionName = "7.0.0"
+        versionCode = 80
+        versionName = "8.0.0"
+        ndk {
+            // All modern flagship & mid-range Android devices (Snapdragon, Dimensity, Tensor, Exynos)
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -40,6 +44,9 @@ android {
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.10"
+    }
+    androidResources {
+        noCompress += listOf("tflite", "task", "onnx")
     }
     packaging {
         resources {
@@ -80,7 +87,12 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
 
-    // Automated Unit Testing (v7.0 Regression & Beat-Cut Verification Suite)
+    // v8.0 On-Device Neural Network Runtimes (100% Offline: MediaPipe Vision/Audio + ONNX Runtime!)
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    implementation("com.google.mediapipe:tasks-audio:0.10.14")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.17.3")
+
+    // Automated Unit Testing (v8.0 Regression & Flagship Verification Suite)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.11.0")
 }

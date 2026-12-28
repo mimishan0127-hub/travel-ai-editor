@@ -1205,6 +1205,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         notify(if (ok) "🕰️ 已還原至上一份審美記憶快照！" else "目前尚無可還原的歷史快照")
     }
 
+    /** v8.0 Immediately reload drafts & aesthetic memory right after restoring a .zip backup! */
+    fun reloadAfterBackupRestore() {
+        val ctx = getApplication<Application>()
+        _state.update {
+            it.copy(
+                drafts = DraftStore.listDrafts(ctx),
+                aestheticSummary = AestheticMemory.getSummary(ctx)
+            )
+        }
+    }
+
     fun addMusicSegment(music: MusicItem, startSec: Float = 0f, endSec: Float = music.durationSec) {
         updateTimeline { doc ->
             val mp = doc.musicPlan

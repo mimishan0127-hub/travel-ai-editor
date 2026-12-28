@@ -203,4 +203,72 @@ class V7EngineVerificationTest {
         assertEquals(0.5f, lockedClip.inSec, 0.001f)
         assertEquals(3.5f, lockedClip.outSec, 0.001f)
     }
+
+    @Test
+    fun testV8_ActionHoldPriorityOverBeatCompression() {
+        // Clip has a 2.6s action hold [1.0..3.6s]; even with a close beat at 1.8s, BeatCutPlanner must NOT chop the action!
+        val cues = listOf(
+            MusicalCutCue(1.80f, CutCueTier.B_BEAT, "beat", 0.7f),
+            MusicalCutCue(3.00f, CutCueTier.A_PHRASE, "downbeat", 0.9f),
+            MusicalCutCue(6.00f, CutCueTier.S_CLIMAX, "drop", 1.0f),
+            MusicalCutCue(9.00f, CutCueTier.A_PHRASE, "phrase", 0.9f)
+        )
+        val music = MusicItem(uri = dummyUri, displayName = "t.mp3", durationSec = 20f, bpm = 120f, cutCues = cues)
+        val clips = (0 until 3).map { i ->
+            TimelineClip(
+                selectId = "s$i", videoId = "v$i", uri = dummyUri, displayName = "c$i",
+                sourceDurationSec = 8f, inSec = 1.0f, outSec = 4.0f,
+                coreStartSec = 1.0f, coreEndSec = 2.8f, actionHoldEndSec = 3.5f
+            )
+        }
+        val doc = TimelineDoc(targetDurationSec = 9, musicPlan = MusicPlan(musicItem = music), clips = clips)
+        val res = BeatCutPlannerV7.planGlobalBeatCuts(doc, listOf(music), 9f)
+        res.timeline.clips.forEach { c ->
+            assertTrue("Clip duration ${c.playDurationSec}s must protect 2.5s action hold!", c.playDurationSec >= 2.40f)
+        }
+    }
+
+    @Test
+    fun testV8_BundledNeuralModelAssetsExistAndValid() {
+        val modelsDir = java.io.File("src/main/assets/models")
+        assertTrue("models directory must exist at ${modelsDir.absolutePath}", modelsDir.exists())
+        val required = listOf(
+            "yamnet.tflite" to 1_000_000L,
+            "hand_landmarker.task" to 2_000_000L,
+            "mobilenet_v3_large.tflite" to 5_000_000L,
+            "silero_vad.onnx" to 500_000L,
+            "depth_anything_v2_small.onnx" to 10_000_000L
+        )
+        required.forEach { (name, minBytes) ->
+            val f = java.io.File(modelsDir, name)
+            assertTrue("Missing bundled model: $name", f.exists())
+            assertTrue("Model $name too small (${f.length()} bytes)", f.length() >= minBytes)
+        }
+    }
+
+    @Test
+    fun testV8_TelemetryAndAutoRemixTimelineClockSync() {
+        com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.recordSuccess("yamnet", 12L, "laughter(88%)")
+        val yam = com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses().first { it.id == "yamnet" }
+        assertEquals("ACTIVE", yam.state)
+        assertTrue(yam.inferenceCount >= 1)
+
+        val longMusic = MusicItem(
+            id = "m1",
+            uri = dummyUri,
+            displayName = "remix.mp3",
+            durationSec = 180f,
+            bpm = 120f,
+            dropSec = 70f,
+            introEndSec = 10f,
+            outroStartSec = 160f,
+            strongDownbeats = (0..88).map { it * 2.0f },
+            cutCues = (1..88).map { MusicalCutCue(it * 2.0f, CutCueTier.A_PHRASE, "downbeat", 0.85f) }
+        )
+        val segs = MusicAnalyzerV7.buildAutoRemixSegments(longMusic, 45f)
+        val doc = TimelineDoc(targetDurationSec = 45, autoRemixMusicEnabled = true, musicPlan = MusicPlan(musicItem = longMusic, segments = segs))
+        val timelineCues = BeatCutPlannerV7.buildTimelineCues(doc, listOf(longMusic), 45f)
+        assertTrue("Auto-Remix timeline cues must be mapped into 0..49s timeline coordinates", timelineCues.isNotEmpty() && timelineCues.all { it.timeSec in 0.45f..49.5f })
+        assertTrue("Auto-Remix splice points must be tagged as S_CLIMAX", timelineCues.any { it.kind == "section_splice" && it.tier == CutCueTier.S_CLIMAX })
+    }
 }

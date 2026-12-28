@@ -351,22 +351,31 @@ object MediaAnalyzer {
                 }
 
                 val depthComp = peakThumb?.let { OnDeviceVisionAI.analyzeDepthAndComposition(it) } ?: OnDeviceVisionAI.DepthAndCompositionMetrics()
+                // v8.0 Real On-Device Neural Suite: MobileNetV3 Embedding + Hand Landmarker + Depth Anything V2 ONNX!
+                val neuralEmb = peakThumb?.let { OnDeviceNeuralSuite.extractNeuralEmbedding(context, it) } ?: emptyList()
+                val handRes = peakThumb?.let { OnDeviceNeuralSuite.detectHandAction(context, it) } ?: OnDeviceNeuralSuite.HandActionResult()
+                val depthOnnx = peakThumb?.let { OnDeviceNeuralSuite.estimateDepthOnnx(context, it) } ?: OnDeviceNeuralSuite.DepthOnnxResult()
+                val effShallowDepth = if (depthOnnx.usedOnnxModel) depthOnnx.shallowDepthScore else depthComp.shallowDepthScore
+                val effHasAction = vision.hasActionPose || handRes.handCount > 0
+
                 val exclInSlice = if (audioScene.exclamationSec in trimmedInSec..safeStableOut) audioScene.exclamationSec else -1f
-                // v7.0 Action-Completion Hold Envelope: extend actionHoldEndSec 0.45s past peak/settle so hands/stamps/reveals finish!
-                val actionHoldEnd = if (endsWithSettle || vision.hasActionPose) {
-                    (max(coreEndSec, peakSec + 0.65f)).coerceAtMost(safeStableOut)
+                // v8.0 Hand + Optical-Flow Action-Completion Hold Envelope: guarantees stamp/food/craft actions finish cleanly!
+                val actionHoldEnd = if (handRes.handCount > 0 || endsWithSettle || vision.hasActionPose) {
+                    (max(coreEndSec, peakSec + if (handRes.handCount > 0) 0.85f else 0.65f)).coerceAtMost(safeStableOut)
                 } else {
                     coreEndSec
                 }
                 val v7Boost = (if (exclInSlice >= 0f) 0.07f else 0f) +
-                    (if (depthComp.shallowDepthScore >= 0.68f) 0.04f else 0f) -
+                    (if (effShallowDepth >= 0.68f) 0.05f else 0f) +
+                    (if (handRes.handCount > 0) 0.04f else 0f) -
                     (if (abs(depthComp.horizonTiltDeg) >= 14f) 0.09f else 0f)
                 val v7HighlightScore = (highlightScore + v7Boost).coerceIn(0.05f, 0.99f)
                 val refinedScale = when {
-                    depthComp.shallowDepthScore >= 0.72f && metrics.shotScale == ShotScale.MEDIUM -> ShotScale.CLOSE_UP
-                    depthComp.shallowDepthScore <= 0.34f && metrics.shotScale == ShotScale.MEDIUM && !finalHasPeople -> ShotScale.WIDE
+                    effShallowDepth >= 0.72f && metrics.shotScale == ShotScale.MEDIUM -> ShotScale.CLOSE_UP
+                    effShallowDepth <= 0.34f && metrics.shotScale == ShotScale.MEDIUM && !finalHasPeople -> ShotScale.WIDE
                     else -> metrics.shotScale
                 }
+                val finalSemanticSig = if (neuralEmb.isNotEmpty()) neuralEmb else vision.semanticSig
 
                 rawSlices.add(
                     SelectClip(
@@ -410,12 +419,12 @@ object MediaAnalyzer {
                         personRole = finalInitRole,
                         faceAreaRatio = vision.faceAreaRatio,
                         faceSig = vision.faceSig,
-                        semanticSig = vision.semanticSig,
+                        semanticSig = finalSemanticSig,
                         subjectType = finalSubjectType,
                         subjectClarity = if (isMemoryLocked && !finalExcluded) max(subjectClarity, 0.85f) else subjectClarity,
                         aestheticScore = vision.aestheticScore,
                         detectedSignText = vision.detectedSignText,
-                        hasActionPose = vision.hasActionPose,
+                        hasActionPose = effHasAction,
                         audioSceneTag = audioScene.audioSceneTag,
                         lufsNormGain = audioScene.lufsNormGain,
                         colorSig = metrics.colorSig,
@@ -427,7 +436,8 @@ object MediaAnalyzer {
                         horizonTiltDeg = depthComp.horizonTiltDeg,
                         isWhipPan = isFastPanBlur && abs(panX) >= 0.45f,
                         isBokeh = depthComp.isBokeh,
-                        shallowDepthScore = depthComp.shallowDepthScore,
+                        shallowDepthScore = effShallowDepth,
+                        foregroundWipeSec = if (depthOnnx.isForegroundWipe) peakSec else -1f,
                         exclamationSec = exclInSlice,
                         visualLuminance = depthComp.visualLuminance
                     )
@@ -478,6 +488,8 @@ object MediaAnalyzer {
      * using Day Boundary + Time Gap (<= 12 min) + GPS Distance (<= 350m) + Color Histogram similarity!
      */
     fun clusterScenes(selects: List<SelectClip>): List<SelectClip> {
+        // v8.0 Phase-Serialized RAM Release: free native neural model sessions right after video batch completes!
+        OnDeviceNeuralSuite.releaseAll()
         if (selects.isEmpty()) return selects
         val sorted = selects.sortedWith(
             compareBy<SelectClip> { if (it.capturedAtMs > 0L) 0 else 1 }

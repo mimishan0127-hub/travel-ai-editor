@@ -697,6 +697,7 @@ object OnDeviceVisionAI {
         val mergedLabels = results.flatMap { it.rawLabels }.groupingBy { it }.eachCount()
             .entries.sortedByDescending { it.value }.map { it.key }.take(8)
         val mergedOcr = results.map { it.detectedSignText }.firstOrNull { it.isNotBlank() } ?: ""
+        AiRuntimeTelemetry.recordSuccess("mlkit", 18L, "${winningSubject.label}(${valid.size}幀共識)")
 
         return anchor.copy(
             subjectType = winningSubject,

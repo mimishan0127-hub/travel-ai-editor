@@ -184,12 +184,13 @@ object BeatCutPlannerV7 {
                 maxDurs[i] = c.playDurationSec
             } else {
                 val coreLen = ((max(c.coreEndSec, c.actionHoldEndSec) - c.coreStartSec).coerceAtLeast(0.7f)) / c.speed.coerceAtLeast(0.5f)
+                // v8.0 Action-Completion Priority > Beat Compression: never squash below full action hold!
                 val floorD = when {
-                    i == n - 1 -> max(2.2f, min(coreLen, 3.8f))
-                    doc.beatCutMode == BeatCutMode.RAPID_BURST -> 0.55f
-                    doc.pacingDensity == PacingDensity.MUSIC_DRIVEN -> 0.80f
-                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> 2.40f
-                    else -> max(0.95f, min(coreLen, 1.85f))
+                    i == n - 1 -> max(2.2f, min(coreLen, 4.2f))
+                    doc.beatCutMode == BeatCutMode.RAPID_BURST -> max(0.55f, min(coreLen, 1.35f))
+                    doc.pacingDensity == PacingDensity.MUSIC_DRIVEN -> max(0.80f, min(coreLen, 1.80f))
+                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> max(2.40f, min(coreLen, 3.80f))
+                    else -> max(0.95f, min(coreLen, 2.85f))
                 }
                 val ceilD = when {
                     i == 0 -> min(3.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))

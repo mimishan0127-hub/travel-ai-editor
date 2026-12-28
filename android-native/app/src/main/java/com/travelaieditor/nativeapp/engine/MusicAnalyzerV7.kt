@@ -79,11 +79,12 @@ object MusicAnalyzerV7 {
     suspend fun analyzeMusic(context: Context, uri: Uri, forceRecompute: Boolean = false): MusicItem = withContext(Dispatchers.IO) {
         val displayName = queryDisplayName(context, uri)
         val retriever = MediaMetadataRetriever()
-        var durSec = 120f
-        try {
+        val durSec: Float = try {
             retriever.setDataSource(context, uri)
             val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 120_000L
-            durSec = (durMs / 1000f).coerceAtLeast(10f)
+            (durMs / 1000f).coerceAtLeast(10f)
+        } catch (_: Exception) {
+            120f
         } finally {
             runCatching { retriever.release() }
         }
@@ -96,8 +97,14 @@ object MusicAnalyzerV7 {
             }
         }
 
+        val t0 = System.currentTimeMillis()
         val frames = decodePcmTo20msFrames(context, uri, durSec)
         val core = analyzeFrames(frames, durSec)
+        AiRuntimeTelemetry.recordSuccess(
+            "music_v7",
+            System.currentTimeMillis() - t0,
+            "${core.bpm.toInt()}BPM · ${core.cutCues.size}切點 · ${core.pauseStutterPoints.size}頓點"
+        )
 
         val item = MusicItem(
             uri = uri,

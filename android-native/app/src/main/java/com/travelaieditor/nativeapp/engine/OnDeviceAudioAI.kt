@@ -67,6 +67,10 @@ object OnDeviceAudioAI {
 
             val chunkEnergies = mutableListOf<Float>()
             val chunkMidEnergies = mutableListOf<Float>()
+            // v8.0 16kHz downsampled buffer for real YAMNet (521-class) & Silero VAD neural inference!
+            val pcm16k = FloatArray(16000 * 4)
+            var pcm16kIdx = 0
+            val downsampleStep = (sampleRate / 16000).coerceAtLeast(1)
             var chunkSumSq = 0.0
             var chunkMidSq = 0.0
             var chunkCnt = 0
@@ -118,6 +122,9 @@ object OnDeviceAudioAI {
 
                             chunkSumSq += s * s
                             chunkMidSq += mid * mid
+                            if (totalSamples % downsampleStep == 0 && pcm16kIdx < pcm16k.size) {
+                                pcm16k[pcm16kIdx++] = s
+                            }
                             chunkCnt++
                             if (chunkCnt >= chunkSize) {
                                 chunkEnergies.add(sqrt((chunkSumSq / chunkCnt).toFloat()))
@@ -162,17 +169,22 @@ object OnDeviceAudioAI {
             val stdChunk = sqrt(chunkEnergies.map { (it - meanChunk) * (it - meanChunk) }.average().toFloat())
             val modIndex = stdChunk / meanChunk
 
-            if (rms >= 0.085f && lowRatio >= 0.72f && zcr < 0.06f) {
+            // v8.0 Fuse Real On-Device YAMNet (521 classes) + Silero VAD ONNX neural predictions!
+            val pcmSlice = if (pcm16kIdx >= 3200) pcm16k.copyOf(pcm16kIdx) else FloatArray(0)
+            val yamnet = if (pcmSlice.size >= 3200) OnDeviceNeuralSuite.classifyAudioYamnet(context, pcmSlice, 16000) else OnDeviceNeuralSuite.YamnetResult()
+            val vadProb = if (pcmSlice.size >= 1024) OnDeviceNeuralSuite.estimateSpeechProbVad(context, pcmSlice.copyOfRange(pcmSlice.size / 3, pcmSlice.size / 3 + 512)) else null
+
+            if (yamnet.hasWind || (rms >= 0.085f && lowRatio >= 0.72f && zcr < 0.06f)) {
                 return AudioSceneResult(false, "wind_noise", "💨風切降噪", 0.08f, deadLeading, -1f)
             }
-            if (rms >= 0.055f && midRatio >= 0.34f && modIndex >= 0.68f && highRatio >= 0.14f) {
-                return AudioSceneResult(true, "laughter", "😄歡笑聲", lufsGain, deadLeading, exclamationSec)
+            if (yamnet.hasLaughter || (rms >= 0.055f && midRatio >= 0.34f && modIndex >= 0.68f && highRatio >= 0.14f)) {
+                return AudioSceneResult(true, "laughter", "😄歡笑聲(YAMNet)", lufsGain, deadLeading, exclamationSec)
             }
-            if (rms >= 0.032f && midRatio >= 0.36f && modIndex in 0.38f..0.78f) {
-                return AudioSceneResult(true, "speech", "🗣️人聲", lufsGain, deadLeading, exclamationSec)
+            if (yamnet.hasSpeech || (vadProb != null && vadProb >= 0.55f) || (rms >= 0.032f && midRatio >= 0.36f && modIndex in 0.38f..0.78f)) {
+                return AudioSceneResult(true, "speech", "🗣️人聲(VAD)", lufsGain, deadLeading, exclamationSec)
             }
-            if (rms >= 0.025f && modIndex <= 0.34f && highRatio >= 0.16f) {
-                return AudioSceneResult(false, "nature", "🌊自然環境音", lufsGain, deadLeading, -1f)
+            if (yamnet.hasNature || (rms >= 0.025f && modIndex <= 0.34f && highRatio >= 0.16f)) {
+                return AudioSceneResult(false, "nature", "🌊自然環境音(YAMNet)", lufsGain, deadLeading, -1f)
             }
             AudioSceneResult(false, "clean", "", lufsGain, deadLeading, exclamationSec)
         } catch (_: Exception) {

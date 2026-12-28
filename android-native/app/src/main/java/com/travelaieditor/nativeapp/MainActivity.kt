@@ -217,6 +217,82 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         if (picked.isNotEmpty()) vm.importMusic(picked)
     }
 
+    // v8.0 Native MediaStore Gallery & Auditionable Music Library state + Runtime Permissions + ZIP Backup
+    val appCtx = LocalContext.current
+    var showVideoGallery by remember { mutableStateOf(false) }
+    var videoGallerySingle by remember { mutableStateOf(false) }
+    var showMusicLibrary by remember { mutableStateOf(false) }
+    var pendingPickerAction by remember { mutableStateOf("") } // "video" | "video_direct" | "music"
+
+    val mediaPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        when (pendingPickerAction) {
+            "video" -> { videoGallerySingle = false; showVideoGallery = true }
+            "video_direct" -> { videoGallerySingle = true; showVideoGallery = true }
+            "music" -> { showMusicLibrary = true }
+        }
+        pendingPickerAction = ""
+    }
+
+    fun openNativeVideoGallery(singleDirect: Boolean) {
+        val hasFull = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            appCtx.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            appCtx.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        val hasPartial = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            appCtx.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (hasFull || hasPartial) {
+            videoGallerySingle = singleDirect
+            showVideoGallery = true
+        } else {
+            val perms = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                arrayOf(android.Manifest.permission.READ_MEDIA_VIDEO, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                arrayOf(android.Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            pendingPickerAction = if (singleDirect) "video_direct" else "video"
+            mediaPermLauncher.launch(perms)
+        }
+    }
+
+    fun openNativeMusicLibrary() {
+        val perms = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(android.Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        val granted = perms.all { appCtx.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (granted) {
+            showMusicLibrary = true
+        } else {
+            pendingPickerAction = "music"
+            mediaPermLauncher.launch(perms)
+        }
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            val res = com.travelaieditor.nativeapp.engine.BackupManager.exportToUri(appCtx, uri)
+            vm.notify(res.fold(onSuccess = { "📦 已匯出備份檔（共 $it 筆草稿與審美記憶）！" }, onFailure = { "⚠️ 匯出失敗：${it.message}" }))
+        }
+    }
+
+    val restoreZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val res = com.travelaieditor.nativeapp.engine.BackupManager.restoreFromUri(appCtx, uri)
+            if (res.isSuccess) vm.reloadAfterBackupRestore()
+            vm.notify(res.fold(onSuccess = { "📥 已還原 $it 筆草稿與審美記憶並立即重新載入！" }, onFailure = { "⚠️ 還原失敗：${it.message}" }))
+        }
+    }
+
     Scaffold(
         containerColor = BgDeep,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -244,7 +320,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v7.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v8.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -330,30 +406,10 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     state = state,
                     subTab = mediaSubTab,
                     onChangeSubTab = { mediaSubTab = it },
-                    onPickVideos = {
-                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "video/*"
-                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                        }
-                        nativeVideoPicker.launch(Intent.createChooser(intent, "從手機原生相簿／檔案庫選取影片"))
-                    },
-                    onPickDirectFullVideo = {
-                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "video/*"
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                        }
-                        directFullVideoPicker.launch(Intent.createChooser(intent, "選取免分析完整影片（直接加字卡／濾鏡）"))
-                    },
+                    onPickVideos = { openNativeVideoGallery(singleDirect = false) },
+                    onPickDirectFullVideo = { openNativeVideoGallery(singleDirect = true) },
                     onImportRecentTrip = vm::importRecentTripFromGallery,
-                    onPickMusic = {
-                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "audio/*"
-                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                        }
-                        nativeMusicPicker.launch(Intent.createChooser(intent, "從手機音樂庫／檔案管理選取配樂"))
-                    },
+                    onPickMusic = { openNativeMusicLibrary() },
                     onRemoveVideo = vm::removeVideo,
                     onRemoveMusic = vm::removeMusic,
                     onReanalyzeVideos = vm::reanalyzeAllVideos,
@@ -379,14 +435,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                 1 -> DirectorTimelineScreen(
                     state = state,
                     vm = vm,
-                    onPickMusic = {
-                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "audio/*"
-                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                        }
-                        nativeMusicPicker.launch(Intent.createChooser(intent, "從手機音樂庫／檔案管理選取配樂"))
-                    },
+                    onPickMusic = { openNativeMusicLibrary() },
                     onOpenFullPreview = { fullPreviewOpen = true },
                     onGoGrading = { activeTab = 2 }
                 )
@@ -416,7 +465,53 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
             },
             onImportDna = { json -> vm.importDnaBackup(json) },
             onResetMemory = { vm.resetAestheticMemory() },
+            onExportBackupZip = { exportZipLauncher.launch("TravelAIStudio_Backup.zip") },
+            onRestoreBackupZip = { restoreZipLauncher.launch(arrayOf("application/zip", "*/*")) },
+            onRestoreMemorySnapshot = { vm.restoreLastMemorySnapshot() },
             onDismiss = { settingsOpen = false }
+        )
+    }
+
+    if (showVideoGallery) {
+        com.travelaieditor.nativeapp.ui.NativeVideoGalleryDialog(
+            title = if (videoGallerySingle) "🎬 選取免分析完整影片（本機圖片庫）" else "📱 手機本機圖片庫（依相簿資料夾）",
+            singleSelect = videoGallerySingle,
+            onConfirm = { uris ->
+                if (videoGallerySingle) {
+                    uris.firstOrNull()?.let {
+                        vm.insertCustomMediaNoAnalysis(it, "outro")
+                        activeTab = 1
+                    }
+                } else {
+                    vm.importVideos(uris)
+                }
+            },
+            onFallbackSystemPicker = {
+                val intent = Intent(Intent.ACTION_PICK, android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI).apply {
+                    type = "video/*"
+                    if (!videoGallerySingle) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                if (videoGallerySingle) {
+                    directFullVideoPicker.launch(Intent.createChooser(intent, "選擇手機系統相簿"))
+                } else {
+                    nativeVideoPicker.launch(Intent.createChooser(intent, "選擇手機系統相簿"))
+                }
+            },
+            onDismiss = { showVideoGallery = false }
+        )
+    }
+
+    if (showMusicLibrary) {
+        com.travelaieditor.nativeapp.ui.NativeMusicLibraryDialog(
+            onConfirm = { uri -> vm.importMusic(listOf(uri)) },
+            onFallbackSystemPicker = {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "audio/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+                nativeMusicPicker.launch(Intent.createChooser(intent, "選擇本機音檔"))
+            },
+            onDismiss = { showMusicLibrary = false }
         )
     }
 

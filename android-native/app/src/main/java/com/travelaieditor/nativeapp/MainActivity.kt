@@ -1356,7 +1356,7 @@ private fun DirectorTimelineScreen(
 
         AlertDialog(
             onDismissRequest = { customCardOpen = false },
-            containerColor = CardTop,
+            containerColor = CardBottom,
             title = { Text("🎨 插入純色／漸層幕或自訂免分析片", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary) },
             text = {
                 Column(

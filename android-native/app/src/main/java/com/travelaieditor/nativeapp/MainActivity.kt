@@ -341,7 +341,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v16.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v16.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -817,7 +817,12 @@ private fun ImportSubScreen(
                                     .background(Color(0xBB090B10))
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
-                                Text("${(v.qualityScore * 100).toInt()}分", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.Bold)
+                                val vidQualityTag = when {
+                                    v.qualityScore >= 0.72f -> "✨ 畫質佳"
+                                    v.qualityScore >= 0.52f -> "👌 良好"
+                                    else -> "⚠️ 偏弱"
+                                }
+                                Text(vidQualityTag, fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.Bold)
                             }
                         }
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -862,7 +867,13 @@ private fun SelectsSubScreen(
             .sortedByDescending { it.value }
             .take(12)
     }
-    val filtered = remember(state.selects, colorFilter, aiQuickFilter, dynamicClusterFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
+    val projectTierThresholds = remember(state.selects) {
+        com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.computeProjectTierThresholds(state.selects.filter { !it.excluded })
+    }
+    val gradeMap = remember(state.selects, projectTierThresholds) {
+        state.selects.associate { it.id to com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.gradeClip(it, projectTierThresholds) }
+    }
+    val filtered = remember(state.selects, gradeMap, colorFilter, aiQuickFilter, dynamicClusterFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
         state.selects
             .filter { colorFilter == null || it.colorTag == colorFilter }
             .filter { dynamicClusterFilter == "all" || it.subClusterTag == dynamicClusterFilter }
@@ -882,9 +893,20 @@ private fun SelectsSubScreen(
                 }
             }
             .filter { dayFilter == 0 || it.dayIndex == dayFilter }
-            .filter { !highScoreOnly || it.highlightScore >= 0.70f }
+            .filter { s ->
+                if (!highScoreOnly) true else {
+                    val g = gradeMap[s.id]
+                    g == com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.S_CROWN ||
+                        g == com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.A_CORE
+                }
+            }
             .filter { !hideExcluded || !it.excluded }
-            .let { list -> if (sortByScore) list.sortedByDescending { it.highlightScore } else list }
+            .let { list ->
+                if (sortByScore) list.sortedWith(
+                    compareBy<SelectClip> { gradeMap[it.id]?.tierRank ?: 3 }
+                        .thenByDescending { it.highlightScore }
+                ) else list
+            }
     }
     val peekSelect = state.selects.firstOrNull { it.id == peekSelectId }
     var filtersExpanded by remember { mutableStateOf(false) }
@@ -978,9 +1000,9 @@ private fun SelectsSubScreen(
                 }
             }
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StudioPill(label = "⭐ 高分 (≥70)", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
+                StudioPill(label = "👑 只看 S/A 級", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
                 StudioPill(label = if (hideExcluded) "✓ 隱藏廢片" else "隱藏廢片", selected = hideExcluded, onClick = { hideExcluded = !hideExcluded }, accentColor = DangerRed)
-                StudioPill(label = if (sortByScore) "排序：高分" else "排序：時間", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
+                StudioPill(label = if (sortByScore) "排序：分級優先" else "排序：時間", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
                 if (availableDays.size > 1) {
                     StudioPill(label = "全部天數", selected = dayFilter == 0, onClick = { dayFilter = 0 })
                     availableDays.forEach { d ->
@@ -1013,18 +1035,26 @@ private fun SelectsSubScreen(
                             if (s.thumbnail != null) {
                                 Image(bitmap = s.thumbnail.asImageBitmap(), contentDescription = s.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             }
-                            // Top-Left Frosted Score Badge
-                            val scoreInt = (s.highlightScore * 100f).toInt().coerceIn(1, 99)
+                            // Top-Left v16.2 Project-Relative 6-Grade Pyramid Badge (S極好 / A很好 / B好 / C尚可 / T過場 / X不可用)
+                            val grade = gradeMap[s.id] ?: com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.B_SUPPORT
+                            val (gradeBadgeTxt, gradeBadgeCol) = when (grade) {
+                                com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.S_CROWN -> "👑 S極好" to AmberAccent
+                                com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.A_CORE -> "🔥 A很好" to TealAccent
+                                com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.B_SUPPORT -> "✨ B好" to BlueAccent
+                                com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.C_RESERVE -> "👌 C尚可" to Color(0xFFD1D5DB)
+                                com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.T_TRANSIT -> "🚶 T過場" to MutedText
+                                com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.X_REJECT -> "⛔ X不可用" to DangerRed
+                            }
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(6.dp)
                                     .clip(RoundedCornerShape(99.dp))
                                     .background(Color(0xCC090C12))
-                                    .border(0.8.dp, if (scoreInt >= 70) AmberAccent else Color(0x33FFFFFF), RoundedCornerShape(99.dp))
+                                    .border(0.8.dp, gradeBadgeCol.copy(alpha = 0.75f), RoundedCornerShape(99.dp))
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
-                                Text("★ $scoreInt", fontSize = 9.5.sp, color = if (scoreInt >= 70) AmberAccent else Color.White, fontWeight = FontWeight.Bold)
+                                Text(gradeBadgeTxt, fontSize = 9.5.sp, color = gradeBadgeCol, fontWeight = FontWeight.Bold)
                             }
                             // Top-Right AI Identity / Subject Badge
                             val aiBadgeText = when {
@@ -1080,6 +1110,7 @@ private fun SelectsSubScreen(
     if (peekSelect != null) {
         SelectPeekBottomSheet(
             select = peekSelect,
+            editorialGrade = gradeMap[peekSelect.id] ?: com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.B_SUPPORT,
             onToggleMust = { onToggleMust(peekSelect.id) },
             onToggleExclude = { onToggleExclude(peekSelect.id) },
             onAppendToTimeline = { onAppendToTimeline(peekSelect) },

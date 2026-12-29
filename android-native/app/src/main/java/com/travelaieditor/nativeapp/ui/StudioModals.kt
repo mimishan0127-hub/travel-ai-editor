@@ -650,6 +650,14 @@ fun ClipTrimBottomSheet(
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
+                                    val altGrade = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.gradeClip(alt)
+                                    val altGradeCol = when (altGrade) {
+                                        com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.S_CROWN -> AmberAccent
+                                        com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.A_CORE -> TealAccent
+                                        com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.B_SUPPORT -> BlueAccent
+                                        com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.X_REJECT -> DangerRed
+                                        else -> MutedText
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
@@ -658,14 +666,14 @@ fun ClipTrimBottomSheet(
                                             .background(Color(0xCC090C12))
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
-                                        Text("★${(alt.highlightScore * 100).toInt()}", fontSize = 9.sp, color = AmberAccent, fontWeight = FontWeight.Bold)
+                                        Text(altGrade.labelZh, fontSize = 9.sp, color = altGradeCol, fontWeight = FontWeight.Bold)
                                     }
                                 }
                                 Column(Modifier.padding(6.dp)) {
                                     val diffHint = when {
                                         alt.shotScale != clip.shotScale -> "景別：${alt.shotScale.label}"
                                         alt.motionScore < clip.motionScore - 0.12f -> "運鏡更沉穩"
-                                        alt.highlightScore > 0.78f -> "高分神畫面"
+                                        alt.highlightScore > 0.78f -> "👑 S級神畫面"
                                         else -> "${alt.subjectType.icon}${alt.subjectType.label}"
                                     }
                                     Text("${"%.1f".format(alt.inSec)}s–${"%.1f".format(alt.outSec)}s", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
@@ -746,6 +754,7 @@ fun ClipTrimBottomSheet(
 @Composable
 fun SelectPeekBottomSheet(
     select: SelectClip,
+    editorialGrade: com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.B_SUPPORT,
     onToggleMust: () -> Unit,
     onToggleExclude: () -> Unit,
     onAppendToTimeline: () -> Unit,
@@ -800,7 +809,15 @@ fun SelectPeekBottomSheet(
                 Box(Modifier.size(10.dp).clip(CircleShape).background(Color(select.colorTag.hex)))
                 Text(select.colorTag.label, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 StudioBadge(text = "${select.rollType}-Roll", color = TealAccent)
-                StudioBadge(text = "${(select.highlightScore * 100).toInt()}分", color = AmberAccent)
+                val (gradeTxt, gradeCol) = when (editorialGrade) {
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.S_CROWN -> "👑 S極好" to AmberAccent
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.A_CORE -> "🔥 A很好" to TealAccent
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.B_SUPPORT -> "✨ B好" to BlueAccent
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.C_RESERVE -> "👌 C尚可" to Color(0xFFD1D5DB)
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.T_TRANSIT -> "🚶 T過場" to MutedText
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.X_REJECT -> "⛔ X不可用" to DangerRed
+                }
+                StudioBadge(text = gradeTxt, color = gradeCol)
             }
             Text(
                 "${select.displayName}  ·  ${"%.1f".format(select.inSec)}s → ${"%.1f".format(select.outSec)}s",
@@ -839,7 +856,7 @@ fun SelectPeekBottomSheet(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("🔬 v14.0 10 軸全息 DNA 透視卡（6 階段審片・13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text("🔬 v16.2 導演 6 級分級 × 10 軸全息 DNA 透視卡（13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                 val secSubStr = select.secondarySubject?.let { " ＋ 次：${it.icon}${it.label}" } ?: ""
                 val regStr = if (select.regionCode != "AUTO") " ｜ 🌏${select.regionCode}(${select.regionSource.ifBlank { "共識" }})" else ""
                 Text(
@@ -901,7 +918,7 @@ fun SelectPeekBottomSheet(
                     color = MutedText
                 )
                 Text(
-                    "🎯 黃金核：${"%.1f".format(select.coreStartSec)}s → ${"%.1f".format(select.coreEndSec)}s ｜ 美感 ${(select.aestheticScore * 100).toInt()} · 高光 ${(select.highlightScore * 100).toInt()} · 清晰 ${(select.subjectClarity * 100).toInt()}",
+                    "🎯 黃金核：${"%.1f".format(select.coreStartSec)}s → ${"%.1f".format(select.coreEndSec)}s ｜ 分級：${editorialGrade.labelZh}（專案相對百分位金字塔）",
                     fontSize = 10.sp,
                     color = AmberAccent
                 )

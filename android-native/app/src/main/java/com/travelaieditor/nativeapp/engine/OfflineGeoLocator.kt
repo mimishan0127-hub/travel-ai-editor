@@ -16,7 +16,30 @@ object OfflineGeoLocator {
     private data class Spot(val name: String, val lat: Double, val lng: Double, val radiusKm: Double)
 
     private val SPOTS = listOf(
-        // Japan — Tokyo / Fuji / Kanto
+        // Japan — Kyoto Precision Landmarks (check small radius first via min-distance!)
+        Spot("伏見稻荷大社", 34.9671, 135.7727, 1.2),
+        Spot("清水寺", 34.9949, 135.7850, 1.2),
+        Spot("祇園花見小路", 35.0037, 135.7751, 0.9),
+        Spot("鴨川", 35.0085, 135.7707, 1.1),
+        Spot("錦市場", 35.0050, 135.7649, 0.7),
+        Spot("嵐山竹林", 35.0169, 135.6713, 2.2),
+        Spot("金閣寺", 35.0394, 135.7292, 1.2),
+        Spot("二條城", 35.0142, 135.7482, 1.0),
+        Spot("京都車站", 34.9858, 135.7588, 1.0),
+        // Japan — Osaka Precision Landmarks
+        Spot("勝尾寺", 34.8659, 135.4909, 1.8),
+        Spot("道頓堀心齋橋", 34.6687, 135.5013, 1.2),
+        Spot("大阪城", 34.6873, 135.5262, 1.4),
+        Spot("大阪環球影城", 34.6654, 135.4323, 1.5),
+        Spot("梅田藍天大廈", 34.7053, 135.4896, 1.2),
+        Spot("黑門市場", 34.6655, 135.5064, 0.7),
+        // Japan — Tokyo / Fuji / Kanto Precision Landmarks
+        Spot("明治神宮", 35.6764, 139.6993, 1.1),
+        Spot("晴空塔", 35.7101, 139.8107, 1.2),
+        Spot("東京鐵塔", 35.6586, 139.7454, 1.1),
+        Spot("銀座", 35.6717, 139.7649, 1.2),
+        Spot("秋葉原", 35.6984, 139.7731, 1.2),
+        Spot("台場", 35.6272, 139.7760, 2.2),
         Spot("河口湖", 35.5171, 138.7518, 12.0),
         Spot("富士山", 35.3606, 138.7274, 20.0),
         Spot("箱根", 35.2324, 139.1069, 14.0),
@@ -54,10 +77,14 @@ object OfflineGeoLocator {
         Spot("花蓮太魯閣", 24.1586, 121.6214, 26.0),
         Spot("台東", 22.7583, 121.1444, 30.0),
         Spot("澎湖", 23.5711, 119.5793, 25.0),
-        // Korea
-        Spot("首爾明洞", 37.5636, 126.9827, 3.5),
-        Spot("首爾弘大", 37.5563, 126.9237, 3.5),
-        Spot("首爾聖水洞", 37.5445, 127.0559, 3.5),
+        // Korea — Precision Landmarks
+        Spot("景福宮", 37.5796, 126.9770, 1.2),
+        Spot("北村韓屋村", 37.5826, 126.9830, 0.9),
+        Spot("南山首爾塔", 37.5512, 126.9882, 1.2),
+        Spot("首爾明洞", 37.5636, 126.9827, 2.0),
+        Spot("首爾弘大", 37.5563, 126.9237, 2.0),
+        Spot("首爾聖水洞", 37.5445, 127.0559, 2.0),
+        Spot("甘川文化村", 35.0975, 129.0106, 1.4),
         Spot("首爾", 37.5665, 126.9780, 28.0),
         Spot("釜山海雲台", 35.1587, 129.1604, 6.0),
         Spot("釜山", 35.1796, 129.0756, 24.0),
@@ -68,7 +95,10 @@ object OfflineGeoLocator {
         Spot("香港尖沙咀", 22.2988, 114.1722, 3.0),
         Spot("香港", 22.3193, 114.1694, 25.0),
         Spot("澳門", 22.1987, 113.5439, 14.0),
-        // Thailand
+        // Thailand — Precision Landmarks
+        Spot("曼谷鄭王廟", 13.7437, 100.4888, 1.2),
+        Spot("曼谷大皇宮", 13.7500, 100.4913, 1.2),
+        Spot("洽圖洽市集", 13.7999, 100.5509, 1.4),
         Spot("曼谷", 13.7563, 100.5018, 30.0),
         Spot("清邁", 18.7883, 98.9853, 24.0),
         Spot("普吉島", 7.8804, 98.3923, 28.0),
@@ -97,16 +127,58 @@ object OfflineGeoLocator {
 
     fun lookup(lat: Double?, lng: Double?): String? {
         if (lat == null || lng == null) return null
+        // Prefer most specific landmark (smallest radius first, then closest distance)
         var bestName: String? = null
-        var bestDist = Double.MAX_VALUE
+        var bestScore = Double.MAX_VALUE
         for (s in SPOTS) {
             val d = haversineKm(lat, lng, s.lat, s.lng)
-            if (d <= s.radiusKm && d < bestDist) {
-                bestDist = d
-                bestName = s.name
+            if (d <= s.radiusKm) {
+                val specificityScore = s.radiusKm * 0.65 + d
+                if (specificityScore < bestScore) {
+                    bestScore = specificityScore
+                    bestName = s.name
+                }
             }
         }
         return bestName
+    }
+
+    /**
+     * v12.0 Geo-Prior Hint: returns expected primary subject category for known landmark spots
+     * to cross-validate MobileCLIP2 / ML Kit and eliminate shrine->tower or river->castle mislabels!
+     */
+    fun geoPriorHint(spotName: String): String {
+        if (spotName.isBlank()) return ""
+        return when {
+            spotName.contains("寺") || spotName.contains("神社") || spotName.contains("稻荷") || spotName.contains("神宮") || spotName.contains("宮") || spotName.contains("廟") || spotName.contains("韓屋") -> "SHRINE_TEMPLE"
+            spotName.contains("鴨川") || spotName.contains("湖") || spotName.contains("海") || spotName.contains("淡水") || spotName.contains("墾丁") || spotName.contains("沖繩") || spotName.contains("普吉") || spotName.contains("下龍灣") -> "WATER_RIVER"
+            spotName.contains("市場") || spotName.contains("道頓堀") || spotName.contains("夜市") || spotName.contains("市集") -> "FOOD_MARKET"
+            spotName.contains("山") || spotName.contains("竹林") || spotName.contains("太魯閣") || spotName.contains("峽谷") -> "NATURE_MOUNTAIN"
+            else -> ""
+        }
+    }
+
+    /** Optional online Android Geocoder fallback when offline landmark table has no close match. */
+    @Suppress("DEPRECATION")
+    fun resolveSpotName(context: android.content.Context?, lat: Double?, lng: Double?): String {
+        val offline = lookup(lat, lng)
+        if (offline != null) return offline
+        if (context == null || lat == null || lng == null) return ""
+        return try {
+            if (!android.location.Geocoder.isPresent()) return ""
+            val geocoder = android.location.Geocoder(context, java.util.Locale.TRADITIONAL_CHINESE)
+            val addrs = geocoder.getFromLocation(lat, lng, 1)
+            val a = addrs?.firstOrNull() ?: return ""
+            val locality = a.subLocality ?: a.locality ?: a.adminArea ?: ""
+            val feature = a.featureName?.takeIf { it.length in 2..12 && !it.all { ch -> ch.isDigit() || ch == '-' } } ?: ""
+            when {
+                feature.isNotBlank() && locality.isNotBlank() && feature != locality -> "$locality·$feature"
+                locality.isNotBlank() -> locality
+                else -> feature
+            }
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

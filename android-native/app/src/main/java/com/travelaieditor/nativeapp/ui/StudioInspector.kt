@@ -1340,7 +1340,18 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
         }
     }
 
-    if (selectedOv != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StudioPill(
+                    label = "📍 一鍵生成景點章節字卡",
+                    selected = false,
+                    onClick = { vm.generateGeoChapterOverlays() },
+                    accentColor = AmberAccent
+                )
+            }
+            if (selectedOv != null) {
         OutlinedTextField(
             value = selectedOv.text,
             onValueChange = { txt ->

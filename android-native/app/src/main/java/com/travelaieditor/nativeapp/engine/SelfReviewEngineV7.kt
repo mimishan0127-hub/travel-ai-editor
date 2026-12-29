@@ -200,6 +200,9 @@ object SelfReviewEngineV7 {
     ): ReviewOutcome {
         var bestDoc = initialDoc
         var (bestScore, bestReport) = evaluateDiagnostics(bestDoc, musicList, targetSec, learnedCutOffsetSec)
+        // v12.0 Dual-Beam Frontier (Beam Width = 2): keeps a structurally diverse secondary branch so
+        // 2-step mutations can escape 88-91 plateaus and push to 95+!
+        var diverseDoc: TimelineDoc? = null
         val audit = mutableListOf<String>()
         val taboo = mutableSetOf<String>()
         var staleRounds = 0
@@ -213,61 +216,74 @@ object SelfReviewEngineV7 {
                 break
             }
 
+            // v12.0 Bottleneck-Targeted Diagnosis: pinpoint weakest pillar this round
+            val bottleneck = when {
+                bestReport.adjSemanticDupCount > 0 -> "DUP"
+                bestReport.breathingContrastPct < 55 -> "BREATH"
+                bestReport.scaleVarietyPct < 65 -> "SCALE"
+                bestReport.actionIntactPct < 90 -> "ACTION"
+                else -> "BEAT"
+            }
+
             val candidates = mutableListOf<Triple<String, String, TimelineDoc>>()
+            val bases = listOfNotNull(bestDoc, diverseDoc)
 
-            // Candidate A: Global DP Beat-Cut Alignment
-            val dpRes = BeatCutPlannerV7.planGlobalBeatCuts(bestDoc, musicList, targetSec, learnedCutOffsetSec)
-            if (dpRes.alignedCuts > 0) {
-                candidates.add(Triple("dp_r$round", "全域DP對拍(誤差${dpRes.avgCutErrorMs}ms·S級${dpRes.sTierHits}點)", dpRes.timeline))
-            }
+            for ((bIdx, baseDoc) in bases.withIndex()) {
+                val bPrefix = if (bIdx == 0) "" else "b2_"
+                // Candidate A: Global DP Beat-Cut Alignment
+                val dpRes = BeatCutPlannerV7.planGlobalBeatCuts(baseDoc, musicList, targetSec, learnedCutOffsetSec)
+                if (dpRes.alignedCuts > 0) {
+                    candidates.add(Triple("${bPrefix}dp_r$round", "全域DP對拍(誤差${dpRes.avgCutErrorMs}ms·S級${dpRes.sTierHits}點)", dpRes.timeline))
+                }
 
-            // Candidate B: Action-Completion Recovery Mutation (expand clipped core/actionHoldEndSec on soft clips)
-            val actionFixed = mutateRecoverActionCompletion(bestDoc)
-            if (actionFixed != null) {
-                candidates.add(Triple("act_r$round", "修復動作完成點與黃金核心保護", actionFixed))
-            }
+                // Candidate B: Action-Completion Recovery Mutation
+                val actionFixed = mutateRecoverActionCompletion(baseDoc)
+                if (actionFixed != null) {
+                    candidates.add(Triple("${bPrefix}act_r$round", "修復動作完成點與黃金核心保護", actionFixed))
+                }
 
-            // Candidate C: Same-Chapter Scale + Color-Mood + Eye-Trace Swap Mutation
-            val reordered = mutateColorScaleReorder(bestDoc, taboo)
-            if (reordered != null) {
-                candidates.add(Triple(reordered.first, "優化同章節景別與色彩氛圍流", reordered.second))
-            }
+                // Candidate C: Same-Chapter Scale + Color-Mood + Eye-Trace Swap Mutation
+                val reordered = mutateColorScaleReorder(baseDoc, taboo)
+                if (reordered != null) {
+                    candidates.add(Triple("$bPrefix${reordered.first}", "優化同章節景別與色彩氛圍流", reordered.second))
+                }
 
-            // Candidate D: Replace Adjacent Duplicate or Weakest Soft Clip with Better Unused Select
-            val swapped = mutateSwapWeakOrDuplicate(bestDoc, allSelects, taboo)
-            if (swapped != null) {
-                candidates.add(Triple(swapped.first, "汰換重複／低分軟鏡以提升畫面豐富度", swapped.second))
-            }
+                // Candidate D: Replace Adjacent Duplicate or Weakest Soft Clip with Better Unused Select
+                val swapped = mutateSwapWeakOrDuplicate(baseDoc, allSelects, taboo)
+                if (swapped != null) {
+                    candidates.add(Triple("$bPrefix${swapped.first}", "汰換重複／低分軟鏡以提升畫面豐富度", swapped.second))
+                }
 
-            // Candidate E (v9.1): Break >=3 Consecutive Person Close-Up / Selfie Streaks with Unused Establishing/Scenery Shot
-            val streakBroken = mutateBreakSelfieStreak(bestDoc, allSelects, taboo)
-            if (streakBroken != null) {
-                candidates.add(Triple(streakBroken.first, "打散連續人物特寫並穿插空景呼吸", streakBroken.second))
-            }
+                // Candidate E: Break >=3 Consecutive Person Close-Up / Selfie Streaks
+                val streakBroken = mutateBreakSelfieStreak(baseDoc, allSelects, taboo)
+                if (streakBroken != null) {
+                    candidates.add(Triple("$bPrefix${streakBroken.first}", "打散連續人物特寫並穿插空景呼吸", streakBroken.second))
+                }
 
-            // Candidate F (v9.2): Pool-Wide Weak/Same-Scale Replacement from Unused Bench Pool (Monotonic Chapter Safe!)
-            val benchSwap = mutatePoolWideScaleAndQualitySwap(bestDoc, allSelects, taboo)
-            if (benchSwap != null) {
-                candidates.add(Triple(benchSwap.first, "全池板凳換片(提升景別變化與畫面顏值)", benchSwap.second))
-            }
+                // Candidate F: Pool-Wide Weak/Same-Scale Replacement from Unused Bench Pool
+                val benchSwap = mutatePoolWideScaleAndQualitySwap(baseDoc, allSelects, taboo)
+                if (benchSwap != null) {
+                    candidates.add(Triple("$bPrefix${benchSwap.first}", "全池板凳換片(提升景別變化與畫面顏值)", benchSwap.second))
+                }
 
-            // Candidate G (v10.0): Golden-Core Re-Slice Mutation (switch a clip to a better non-overlapping slice of the SAME video!)
-            val resliced = mutateResliceGoldenCore(bestDoc, allSelects, taboo)
-            if (resliced != null) {
-                candidates.add(Triple(resliced.first, "同長片黃金核重切片(換取更高美感區間)", resliced.second))
-            }
+                // Candidate G: Golden-Core Re-Slice Mutation
+                val resliced = mutateResliceGoldenCore(baseDoc, allSelects, taboo)
+                if (resliced != null) {
+                    candidates.add(Triple("$bPrefix${resliced.first}", "同長片黃金核重切片(換取更高美感區間)", resliced.second))
+                }
 
-            // Candidate H (v11.0): Breathing Trim Outside Golden Core (Rolling Edit +-0.35s without touching core/actionHold!)
-            val trimmed = mutateTrimBreathingOutsideCore(bestDoc, taboo)
-            if (trimmed != null) {
-                candidates.add(Triple(trimmed.first, "黃金核外頭尾呼吸微調(創造長短節奏對比)", trimmed.second))
-            }
+                // Candidate H: Breathing Trim Outside Golden Core (prioritized when bottleneck == BREATH!)
+                val trimmed = mutateTrimBreathingOutsideCore(baseDoc, taboo)
+                if (trimmed != null) {
+                    candidates.add(Triple("$bPrefix${trimmed.first}", "短板[$bottleneck]核外頭尾呼吸微調", trimmed.second))
+                }
 
-            // Candidate I (v11.0): Dual-Bench Plateau Escape (when stuck >=2 rounds below 95, swap 2 weakest soft clips together!)
-            if (staleRounds >= 1 && bestScore < 95) {
-                val dualEsc = mutateDualBenchEscape(bestDoc, allSelects, taboo)
-                if (dualEsc != null) {
-                    candidates.add(Triple(dualEsc.first, "停滯突破雙鏡聯合換血(全池備選升級)", dualEsc.second))
+                // Candidate I: Dual-Bench Plateau Escape
+                if ((staleRounds >= 1 || bottleneck == "SCALE" || bottleneck == "DUP") && bestScore < 95) {
+                    val dualEsc = mutateDualBenchEscape(baseDoc, allSelects, taboo)
+                    if (dualEsc != null) {
+                        candidates.add(Triple("$bPrefix${dualEsc.first}", "短板[$bottleneck]雙鏡聯合換血突破", dualEsc.second))
+                    }
                 }
             }
 
@@ -291,8 +307,9 @@ object SelfReviewEngineV7 {
                     taboo.add(key)
                     continue
                 }
-                // v11.0 Compound Mutation: re-align beats via DP for swaps/reorders, but DO NOT overwrite Candidate H (trim_) breathing trims!
-                val candDoc = if (!key.startsWith("dp_") && !key.startsWith("trim_") && (bestDoc.musicPlan.musicItem != null || bestDoc.musicPlan.segments.isNotEmpty())) {
+                // v12.0 Compound Mutation: re-align beats via DP for swaps/reorders, but DO NOT overwrite Candidate H (trim_) breathing trims!
+                val rawKey = key.removePrefix("b2_")
+                val candDoc = if (!rawKey.startsWith("dp_") && !rawKey.startsWith("trim_") && (bestDoc.musicPlan.musicItem != null || bestDoc.musicPlan.segments.isNotEmpty())) {
                     val reDp = BeatCutPlannerV7.planGlobalBeatCuts(rawCandDoc, musicList, targetSec, learnedCutOffsetSec)
                     if (reDp.alignedCuts > 0) reDp.timeline else rawCandDoc
                 } else rawCandDoc
@@ -305,15 +322,15 @@ object SelfReviewEngineV7 {
                     winnerKey = key
                     winnerNote = note
                     improved = true
-                } else if (cScore == bestScore && lateralDoc == null && !key.startsWith("dp_") && !key.startsWith("act_")) {
-                    // v11.0 Zero-Regression Lateral Step candidate for breaking local-optima plateaus below 95!
+                } else if (cScore >= bestScore - 1 && lateralDoc == null && !rawKey.startsWith("dp_") && !rawKey.startsWith("act_")) {
+                    // v12.0 Dual-Beam Diverse Branch candidate (allows <=1pt exploration on Beam #2 without risking Beam #1!)
                     lateralKey = key
                     lateralNote = note
                     lateralDoc = candDoc
                     lateralReport = cReport
-                } else if (!key.startsWith("dp_") && !key.startsWith("act_")) {
-                    // v11.0 Mark strictly-worse structural mutations taboo so next rounds explore FRESH bench clips instead of repeating!
+                } else if (!rawKey.startsWith("dp_") && !rawKey.startsWith("act_")) {
                     taboo.add(key)
+                    taboo.add(rawKey)
                 }
             }
 
@@ -322,17 +339,20 @@ object SelfReviewEngineV7 {
                 bestScore = winnerScore
                 bestReport = winnerReport
                 staleRounds = 0
-                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_") || winnerKey.startsWith("bench_") || winnerKey.startsWith("streak_") || winnerKey.startsWith("reslice_") || winnerKey.startsWith("trim_") || winnerKey.startsWith("dual_")) {
+                val wkRaw = winnerKey.removePrefix("b2_")
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_")) {
                     taboo.add(winnerKey)
+                    taboo.add(wkRaw)
                 }
+                if (lateralDoc != null) diverseDoc = lateralDoc
                 audit.add("第${round}輪：$winnerNote → $bestScore 分")
-            } else if (lateralDoc != null && staleRounds < 4 && bestScore < 95) {
-                // v11.0 Plateau Explorer: accept a zero-regression bench/scale/trim shift so the next round can chain a 2-step breakthrough!
-                bestDoc = lateralDoc
-                bestReport = lateralReport ?: bestReport
+            } else if (lateralDoc != null && staleRounds < 5 && bestScore < 95) {
+                // v12.0 Dual-Beam Explorer: keep bestDoc untouched, advance diverseDoc for next round's 2-step breakthrough!
+                diverseDoc = lateralDoc
                 taboo.add(lateralKey)
+                taboo.add(lateralKey.removePrefix("b2_"))
                 staleRounds++
-                audit.add("第${round}輪：探索微調（$lateralNote，維持 $bestScore 分）")
+                audit.add("第${round}輪：雙軌探索（$lateralNote，主線維持 $bestScore 分）")
             } else {
                 staleRounds++
                 if (staleRounds >= 6) {

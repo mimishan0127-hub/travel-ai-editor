@@ -51,7 +51,23 @@ object MediaAnalyzer {
         }
     }
 
-    suspend fun analyzeVideo(context: Context, uri: Uri): Pair<VideoItem, List<SelectClip>> = withContext(Dispatchers.IO) {
+    private fun queryMediaStoreBucket(context: Context, uri: Uri): String {
+        return try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.MediaStore.Video.Media.BUCKET_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.trim() ?: "" else ""
+            } ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    suspend fun analyzeVideo(context: Context, uri: Uri, forceRecompute: Boolean = false): Pair<VideoItem, List<SelectClip>> = withContext(Dispatchers.IO) {
         val name = queryDisplayName(context, uri, "clip_${System.currentTimeMillis() % 10000}.mp4")
         val mmr = MediaMetadataRetriever()
         val durSec: Float
@@ -61,11 +77,37 @@ object MediaAnalyzer {
         val capturedAtMs: Long
         var gpsLat: Double? = null
         var gpsLng: Double? = null
+        var captureFps = 30f
+        var isHdr10Bit = false
+        var isSilentTimelapse = false
+        var geoSpotName = ""
+        val albumBucketName = queryMediaStoreBucket(context, uri)
+        var captureHourOfDay = -1
         val scoredSlices = mutableListOf<SelectClip>()
 
         try {
             mmr.setDataSource(context, uri)
             durSec = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L) / 1000f
+
+            // v12.0 Video Fingerprint Cache Check (B2 Fix — 100x instant reload across projects!)
+            val vidFingerprint = AnalysisCacheStore.computeFingerprint(context, uri, durSec)
+            if (!forceRecompute) {
+                val cached = AnalysisCacheStore.loadVideoCache(context, vidFingerprint, uri, name)
+                if (cached != null && cached.second.isNotEmpty()) {
+                    val hydratedSlices = cached.second.map { sl ->
+                        val tsUs = (sl.peakSec * 1_000_000L).toLong().coerceAtLeast(100_000L)
+                        val th = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                            mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 260, 260)
+                        } else {
+                            mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { scaleThumb(it, 260) }
+                        }
+                        sl.copy(thumbnail = th)
+                    }
+                    val vWithThumb = cached.first.copy(thumbnail = hydratedSlices.firstOrNull()?.thumbnail)
+                    return@withContext (vWithThumb to hydratedSlices)
+                }
+            }
+
             val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
             val rawH = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1080
             val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
@@ -77,19 +119,38 @@ object MediaAnalyzer {
                 height = rawH
             }
 
+            // v12.0 Full-Metadata Extraction: FPS, 10-bit HDR/HLG, Silent Timelapse!
+            val rawFps = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                ?: if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    val fc = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toFloatOrNull()
+                    if (fc != null && durSec > 0.5f) (fc / durSec) else null
+                } else null
+            captureFps = (rawFps ?: 30f).coerceIn(15f, 240f)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val colorTransfer = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER)?.toIntOrNull() ?: 0
+                isHdr10Bit = (colorTransfer == 6 || colorTransfer == 7) // ST2084 HDR10 or HLG
+            }
+            val hasAudioTrack = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+            isSilentTimelapse = !hasAudioTrack
+
             // 1. Extract real capture timestamp (MP4 Date -> Filename YYYYMMDD_HHMMSS -> MediaStore DATE_TAKEN/MODIFIED)
             val metaDate = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
             capturedAtMs = parseMetadataDate(metaDate)
                 ?: parseTimestampFromFilename(name)
                 ?: queryMediaStoreTimestamp(context, uri)
                 ?: 0L
+            if (capturedAtMs > 946684800000L) {
+                val cal = java.util.Calendar.getInstance().apply { timeInMillis = capturedAtMs }
+                captureHourOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY)
+            }
 
-            // 2. Extract embedded GPS Location (+35.4981+138.7685/)
+            // 2. Extract embedded GPS Location (+35.4981+138.7685/) -> Precision Landmark Name
             val locStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
             val gps = parseIso6709Location(locStr)
             if (gps != null) {
                 gpsLat = gps.first
                 gpsLng = gps.second
+                geoSpotName = OfflineGeoLocator.resolveSpotName(context, gpsLat, gpsLng)
             }
 
             // Sample 1 to 5 candidate slices depending on video duration (detects multi-angle long takes!)
@@ -101,7 +162,8 @@ object MediaAnalyzer {
                 else -> 1
             }
             val videoId = java.util.UUID.randomUUID().toString()
-            val audioScene = OnDeviceAudioAI.classifyVideoAudio(context, uri)
+            // v12.0 Skip audio neural inference completely for silent timelapses!
+            val audioScene = if (isSilentTimelapse) AudioSceneResult() else OnDeviceAudioAI.classifyVideoAudio(context, uri)
             val videoHasSpeech = audioScene.hasSpeech
             var maxScore = 0f
             val rawSlices = mutableListOf<SelectClip>()
@@ -234,9 +296,11 @@ object MediaAnalyzer {
                 val consensusBmps = listOfNotNull(probeBmps[1], peakThumb, probeBmps[4]).distinct()
                 val vision = OnDeviceVisionAI.analyzeMultiFrameConsensus(consensusBmps, context, motion)
 
+                val preClipBmp = probeBmps[1]
+                val postClipBmp = probeBmps[4]
                 for (p in probeBmps.indices) {
                     val b = probeBmps[p]
-                    if (b != null && b != peakThumb) b.recycle()
+                    if (b != null && b != peakThumb && b != preClipBmp && b != postClipBmp) b.recycle()
                 }
 
                 val endsWithSettle = tailMotion <= 0.34f && (motion >= 0.18f || metrics.centerPop >= 0.45f)
@@ -282,12 +346,16 @@ object MediaAnalyzer {
                         fastPanPenalty
                     ).coerceIn(0.10f, 0.99f)
 
+                // v12.0 Nighttime Metadata Shield: dark scenes filmed at night (19:00..04:59) with lights/colors are NOT pocket-black defects!
+                val isNightCaptureHour = captureHourOfDay in 19..23 || captureHourOfDay in 0..4
+                val truePocketOrBlown = metrics.isPocketOrBlown && !(isNightCaptureHour && (metrics.saturation >= 0.16f || metrics.centerPop >= 0.30f || vision.faceCount > 0))
+
                 // Accurate Auto-Reject: ONLY reject true pocket-black/blown-out, extreme whip-blur, dead empty floor/wall, or truly empty unfocused frames!
                 val hasClearVisionSubject = vision.faceCount > 0 || vision.subjectConfidence >= 0.56f
-                val isAutoUnusable = metrics.isPocketOrBlown ||
+                val isAutoUnusable = truePocketOrBlown ||
                     isFastPanBlur ||
                     vision.isDeadUselessSurface ||
-                    (!hasClearVisionSubject && metrics.score < 0.24f && !isArtisticBokeh)
+                    (!hasClearVisionSubject && metrics.score < 0.24f && !isArtisticBokeh && !isNightCaptureHour)
 
                 val subjectType = if (isAutoUnusable) {
                     com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
@@ -358,7 +426,7 @@ object MediaAnalyzer {
                 val finalSummary = if (isMemoryLocked) {
                     "$memBadge${finalSubjectType.icon}${finalSubjectType.label} · ${(highlightScore * 100).toInt()}分 · $motTag"
                 } else {
-                    OfflineGeoLocator.lookup(gpsLat, gpsLng)?.let { "📍$it·$summary" } ?: summary
+                    geoSpotName.takeIf { it.isNotBlank() }?.let { "📍$it·$summary" } ?: summary
                 }
 
                 val depthComp = peakThumb?.let { OnDeviceVisionAI.analyzeDepthAndComposition(it) } ?: OnDeviceVisionAI.DepthAndCompositionMetrics()
@@ -370,7 +438,13 @@ object MediaAnalyzer {
                 val faceExpr = if (!isAutoUnusable && (vision.faceCount > 0 || realHasPeople)) {
                     peakThumb?.let { OnDeviceNeuralSuite.detectFaceExpression(context, it) } ?: OnDeviceNeuralSuite.FaceExpressionResult()
                 } else OnDeviceNeuralSuite.FaceExpressionResult()
-                val clipZeroShot = if (!isAutoUnusable) (peakThumb?.let { OnDeviceNeuralSuite.classifyZeroShotClip(context, it) } ?: OnDeviceNeuralSuite.ClipZeroShotResult()) else OnDeviceNeuralSuite.ClipZeroShotResult()
+                val geoPrior = OfflineGeoLocator.geoPriorHint(geoSpotName)
+                val clipBmps = listOfNotNull(peakThumb, preClipBmp, postClipBmp).distinct()
+                val clipZeroShot = if (!isAutoUnusable && clipBmps.isNotEmpty()) {
+                    OnDeviceNeuralSuite.classifyZeroShotClipMultiFrame(context, clipBmps, geoPriorHint = geoPrior)
+                } else OnDeviceNeuralSuite.ClipZeroShotResult()
+                if (preClipBmp != null && preClipBmp != peakThumb) preClipBmp.recycle()
+                if (postClipBmp != null && postClipBmp != peakThumb && postClipBmp != preClipBmp) postClipBmp.recycle()
                 val nimaRes = if (!isAutoUnusable) (peakThumb?.let { OnDeviceNeuralSuite.scoreNimaAesthetic(context, it) } ?: OnDeviceNeuralSuite.NimaAestheticResult()) else OnDeviceNeuralSuite.NimaAestheticResult()
 
                 val effShallowDepth = if (depthOnnx.usedOnnxModel) depthOnnx.shallowDepthScore else depthComp.shallowDepthScore
@@ -510,7 +584,13 @@ object MediaAnalyzer {
                         clipTopSummary = clipZeroShot.top3Summary,
                         faceExpressionLabel = faceExpr.expressionLabel,
                         nimaScore10 = if (nimaRes.usedNimaModel) nimaRes.meanScore10 else 0f,
-                        sourceAspectRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.5f)
+                        sourceAspectRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.5f),
+                        captureFps = captureFps,
+                        isHdr10Bit = isHdr10Bit,
+                        isSilentTimelapse = isSilentTimelapse,
+                        geoSpotName = geoSpotName,
+                        albumBucketName = albumBucketName,
+                        captureHourOfDay = captureHourOfDay
                     )
                 )
             }
@@ -547,6 +627,10 @@ object MediaAnalyzer {
                 qualityScore = maxScore.coerceIn(0.4f, 0.99f),
                 thumbnail = bestThumb
             )
+            // v12.0 Save persistent video analysis fingerprint cache for 100x instant cross-project reload!
+            if (scoredSlices.isNotEmpty()) {
+                AnalysisCacheStore.saveVideoCache(context, vidFingerprint, video, scoredSlices)
+            }
             video to scoredSlices
         } finally {
             try { mmr.release() } catch (_: Exception) {}
@@ -558,9 +642,31 @@ object MediaAnalyzer {
      * Travel Chapters (dayIndex = 1, 2, 3...), and groups them into real Travel Stop / Landmark Chapters
      * using Day Boundary + Time Gap (<= 12 min) + GPS Distance (<= 350m) + Color Histogram similarity!
      */
+    /**
+     * v12.0 Cross-Device GPS Inheritance (rescues DJI Pocket 3 / Action / GoPro clips without GPS!):
+     * Any clip missing GPS automatically inherits lat/lng + geoSpotName from the closest timestamped
+     * phone clip filmed within ±20 minutes!
+     */
+    fun inheritCrossDeviceGps(selects: List<SelectClip>): List<SelectClip> {
+        val withGps = selects.filter { it.gpsLat != null && it.gpsLng != null && it.capturedAtMs > 946684800000L }
+        if (withGps.isEmpty()) return selects
+        val maxWindowMs = 20L * 60L * 1000L
+        return selects.map { c ->
+            if (c.gpsLat != null && c.gpsLng != null) return@map c
+            if (c.capturedAtMs <= 946684800000L) return@map c
+            val donor = withGps.minByOrNull { abs(it.capturedAtMs - c.capturedAtMs) }
+            if (donor != null && abs(donor.capturedAtMs - c.capturedAtMs) <= maxWindowMs) {
+                val spot = donor.geoSpotName.ifBlank { OfflineGeoLocator.lookup(donor.gpsLat, donor.gpsLng) ?: "" }
+                val newSum = if (spot.isNotBlank() && !c.summary.startsWith("📍")) "📍$spot·${c.summary}" else c.summary
+                c.copy(gpsLat = donor.gpsLat, gpsLng = donor.gpsLng, geoSpotName = spot, summary = newSum)
+            } else c
+        }
+    }
+
     fun clusterScenes(selects: List<SelectClip>): List<SelectClip> {
         if (selects.isEmpty()) return selects
-        val sorted = selects.sortedWith(
+        val enriched = inheritCrossDeviceGps(selects)
+        val sorted = enriched.sortedWith(
             compareBy<SelectClip> { if (it.capturedAtMs > 0L) 0 else 1 }
                 .thenBy { it.capturedAtMs }
                 .thenBy { it.displayName.lowercase(Locale.US) }

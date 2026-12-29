@@ -309,7 +309,29 @@ object VideoExporter {
                         override fun getBitmap(presentationTimeUs: Long): android.graphics.Bitmap {
                             val workBmp = obtainSharedAnimBmp()
                             val globalSec = clipStartSec + (presentationTimeUs / 1_000_000f)
-                            val bucket = (globalSec * 24f).toInt() + idx * 100_000 // Smooth 24fps text animation quantization
+                            // v12.0 Frame-Hash Static-Hold Skip (B6 Fix):
+                            // Only quantize at 24fps during active entrance/exit animation windows (~0.6s);
+                            // during static hold, cache a single static key so 4K Canvas isn't redrawn 24x/sec!
+                            val inAnimWindow = relevantOverlays.any { ov ->
+                                if (ov.transitionStyle == "none") false
+                                else {
+                                    val s = ov.startSec
+                                    val e = if (ov.durationSec > 0.05f) s + ov.durationSec else totalFilmSec
+                                    (globalSec in (s - 0.05f)..(s + 0.65f)) || (globalSec in (e - 0.65f)..(e + 0.05f))
+                                }
+                            }
+                            val bucket = if (inAnimWindow) {
+                                (globalSec * 24f).toInt() + idx * 100_000
+                            } else {
+                                // Static hold bucket changes only when active overlay visibility set changes
+                                var visMask = idx * 100_000 + 99_999
+                                relevantOverlays.forEachIndexed { oi, ov ->
+                                    val s = ov.startSec
+                                    val e = if (ov.durationSec > 0.05f) s + ov.durationSec else totalFilmSec
+                                    if (globalSec in s..e) visMask = visMask or (1 shl (oi % 16))
+                                }
+                                -visMask
+                            }
                             if (bucket != lastBucket) {
                                 lastBucket = bucket
                                 TextOverlayRenderer.renderAnimatedOverlaysInto(
@@ -474,6 +496,7 @@ object VideoExporter {
         }
 
         val composition = Composition.Builder(sequences)
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .setTransmuxAudio(false)
             .setTransmuxVideo(false)
             .build()

@@ -346,7 +346,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         async(Dispatchers.Default) {
                             sem.acquire()
                             try {
-                                val res = MediaAnalyzer.analyzeVideo(ctx, v.uri)
+                                val res = MediaAnalyzer.analyzeVideo(ctx, v.uri, forceRecompute = true)
                                 val doneNow = completed.incrementAndGet()
                                 _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核高速背景重跑 v11.2 ($doneNow / ${currentVideos.size})・可鎖屏") }
                                 com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, currentVideos.size)
@@ -378,6 +378,52 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             autoSaveDraft()
             notify("✨ ${workerCount}核重跑深度分析完成！共更新 ${clustered.size} 段四色精選與 10 引擎 AI 辨識")
         }
+    }
+
+    /** v12.0 1-Tap Auto-Generate Landmark Chapter Text Cards from Timeline GPS Spots! */
+    fun generateGeoChapterOverlays() {
+        val doc = _state.value.timeline
+        if (doc.clips.isEmpty()) {
+            notify("尚無時間軸鏡頭可生成景點字卡")
+            return
+        }
+        val generated = mutableListOf<com.travelaieditor.nativeapp.model.TextOverlayLayer>()
+        var tCur = 0f
+        var lastSpot = ""
+        doc.clips.forEach { cl ->
+            val spot = cl.geoSpotName.trim()
+            if (spot.isNotBlank() && spot != lastSpot) {
+                lastSpot = spot
+                generated.add(
+                    com.travelaieditor.nativeapp.model.TextOverlayLayer(
+                        role = "tag",
+                        text = "📍 $spot",
+                        fontId = doc.mainFontId,
+                        fontSizePct = 86f,
+                        colorHex = 0xFFFFFFFF,
+                        bgStyle = "pill_dark",
+                        posXPct = 50f,
+                        posYPct = 14f,
+                        bold = true,
+                        fontWeight = 700,
+                        letterSpacingEm = 0.08f,
+                        startSec = tCur,
+                        durationSec = 2.5f.coerceAtMost(cl.playDurationSec.coerceAtLeast(1.2f)),
+                        transitionStyle = "slide_up"
+                    )
+                )
+            }
+            tCur += cl.playDurationSec
+        }
+        if (generated.isEmpty()) {
+            notify("目前鏡頭尚未包含 GPS 景點資訊，可先重跑分析或手動新增字卡")
+            return
+        }
+        updateTimeline { cur ->
+            val kept = cur.overlays.filterNot { it.role == "tag" && it.text.startsWith("📍 ") }
+            cur.copy(overlays = kept + generated)
+        }
+        notify("📍 已自動生成 ${generated.size} 組景點章節字卡！")
     }
 
     fun toggleSelectMustInclude(selectId: String) {

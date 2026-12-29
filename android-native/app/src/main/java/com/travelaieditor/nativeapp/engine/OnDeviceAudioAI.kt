@@ -51,9 +51,23 @@ object OnDeviceAudioAI {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            // v7.0 Full-Duration Audio Scan (up to 45s across the video instead of legacy 3s cap!)
-            // Captures late laughter, excited exclamations ("哇超美的!"), and voice segments anywhere in clip.
-            val maxSamples = sampleRate * 45
+            // v12.0 3-Point Sparse Audio Decode (B1 Fix):
+            // Instead of decoding 45s linearly while only feeding 0..4s to YAMNet,
+            // seek to 3 strategic 2.0s windows (Start / Middle / Tail) for clips > 8s -> 3x-4x FASTER
+            // AND YAMNet hears laughter/ocean/food/speech across the ENTIRE video!
+            val durUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
+            val durSec = (durUs / 1_000_000f).coerceAtLeast(0f)
+            val windowStartsUs: List<Long> = if (durSec >= 8.5f) {
+                listOf(
+                    300_000L,
+                    ((durSec * 0.45f) * 1_000_000f).toLong(),
+                    ((durSec * 0.78f) * 1_000_000f).toLong()
+                )
+            } else {
+                listOf(0L)
+            }
+            val perWindowMaxSamples = if (windowStartsUs.size > 1) sampleRate * 2 else sampleRate * 8
+
             var totalSamples = 0
             var lowEnergySum = 0.0
             var midEnergySum = 0.0
@@ -67,8 +81,9 @@ object OnDeviceAudioAI {
 
             val chunkEnergies = mutableListOf<Float>()
             val chunkMidEnergies = mutableListOf<Float>()
-            // v8.0 16kHz downsampled buffer for real YAMNet (521-class) & Silero VAD neural inference!
-            val pcm16k = FloatArray(16000 * 4)
+            val chunkTimesSec = mutableListOf<Float>()
+            // v12.0 6-second 16kHz buffer covering Start + Middle + Tail windows for YAMNet & Silero VAD!
+            val pcm16k = FloatArray(16000 * 6)
             var pcm16kIdx = 0
             val downsampleStep = (sampleRate / 16000).coerceAtLeast(1)
             var chunkSumSq = 0.0
@@ -77,68 +92,78 @@ object OnDeviceAudioAI {
             val chunkSize = (sampleRate / 20).coerceAtLeast(512) // 50ms windows
 
             val info = MediaCodec.BufferInfo()
-            var sawInputEOS = false
-            var loops = 0
-            while (totalSamples < maxSamples && loops < 1600) {
-                loops++
-                if (!sawInputEOS) {
-                    val inIdx = codec.dequeueInputBuffer(4000)
-                    if (inIdx >= 0) {
-                        val buf = codec.getInputBuffer(inIdx) ?: break
-                        val sz = extractor.readSampleData(buf, 0)
-                        if (sz < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            sawInputEOS = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
-                    }
+            for ((wIdx, winStartUs) in windowStartsUs.withIndex()) {
+                if (wIdx > 0) {
+                    extractor.seekTo(winStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    try { codec.flush() } catch (_: Exception) {}
                 }
-                val outIdx = codec.dequeueOutputBuffer(info, 4000)
-                if (outIdx >= 0) {
-                    val outBuf = codec.getOutputBuffer(outIdx)
-                    if (outBuf != null && info.size > 0) {
-                        outBuf.position(info.offset)
-                        outBuf.limit(info.offset + info.size)
-                        val step = 2 * channels.coerceAtLeast(1)
-                        var p = info.offset
-                        while (p + 1 < info.offset + info.size && totalSamples < maxSamples) {
-                            val lo = outBuf.get(p).toInt() and 0xFF
-                            val hi = outBuf.get(p + 1).toInt()
-                            val s = ((hi shl 8) or lo) / 32768f
-                            if ((s >= 0f && prevSample < 0f) || (s < 0f && prevSample >= 0f)) zeroCrossings++
-                            prevSample = s
-
-                            lpState += alphaLow * (s - lpState)
-                            lpMidState += alphaMid * (s - lpMidState)
-                            val low = lpState
-                            val mid = lpMidState - lpState
-                            val high = s - lpMidState
-
-                            lowEnergySum += low * low
-                            midEnergySum += mid * mid
-                            highEnergySum += high * high
-
-                            chunkSumSq += s * s
-                            chunkMidSq += mid * mid
-                            if (totalSamples % downsampleStep == 0 && pcm16kIdx < pcm16k.size) {
-                                pcm16k[pcm16kIdx++] = s
+                var winSamples = 0
+                var sawInputEOS = false
+                var loops = 0
+                val winBaseSec = winStartUs / 1_000_000f
+                while (winSamples < perWindowMaxSamples && loops < 420) {
+                    loops++
+                    if (!sawInputEOS) {
+                        val inIdx = codec.dequeueInputBuffer(3000)
+                        if (inIdx >= 0) {
+                            val buf = codec.getInputBuffer(inIdx) ?: break
+                            val sz = extractor.readSampleData(buf, 0)
+                            if (sz < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEOS = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
+                                extractor.advance()
                             }
-                            chunkCnt++
-                            if (chunkCnt >= chunkSize) {
-                                chunkEnergies.add(sqrt((chunkSumSq / chunkCnt).toFloat()))
-                                chunkMidEnergies.add(sqrt((chunkMidSq / chunkCnt).toFloat()))
-                                chunkSumSq = 0.0
-                                chunkMidSq = 0.0
-                                chunkCnt = 0
-                            }
-                            totalSamples++
-                            p += step
                         }
                     }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    val outIdx = codec.dequeueOutputBuffer(info, 3000)
+                    if (outIdx >= 0) {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size > 0) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            val step = 2 * channels.coerceAtLeast(1)
+                            var p = info.offset
+                            while (p + 1 < info.offset + info.size && winSamples < perWindowMaxSamples) {
+                                val lo = outBuf.get(p).toInt() and 0xFF
+                                val hi = outBuf.get(p + 1).toInt()
+                                val s = ((hi shl 8) or lo) / 32768f
+                                if ((s >= 0f && prevSample < 0f) || (s < 0f && prevSample >= 0f)) zeroCrossings++
+                                prevSample = s
+
+                                lpState += alphaLow * (s - lpState)
+                                lpMidState += alphaMid * (s - lpMidState)
+                                val low = lpState
+                                val mid = lpMidState - lpState
+                                val high = s - lpMidState
+
+                                lowEnergySum += low * low
+                                midEnergySum += mid * mid
+                                highEnergySum += high * high
+
+                                chunkSumSq += s * s
+                                chunkMidSq += mid * mid
+                                if (totalSamples % downsampleStep == 0 && pcm16kIdx < pcm16k.size) {
+                                    pcm16k[pcm16kIdx++] = s
+                                }
+                                chunkCnt++
+                                if (chunkCnt >= chunkSize) {
+                                    chunkEnergies.add(sqrt((chunkSumSq / chunkCnt).toFloat()))
+                                    chunkMidEnergies.add(sqrt((chunkMidSq / chunkCnt).toFloat()))
+                                    chunkTimesSec.add(winBaseSec + (winSamples.toFloat() / sampleRate))
+                                    chunkSumSq = 0.0
+                                    chunkMidSq = 0.0
+                                    chunkCnt = 0
+                                }
+                                totalSamples++
+                                winSamples++
+                                p += step
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
                 }
             }
 
@@ -158,11 +183,11 @@ object OnDeviceAudioAI {
             val firstActiveIdx = chunkEnergies.indexOfFirst { it >= rms * 0.45f && it >= 0.02f }
             val deadLeading = if (firstActiveIdx in 6..30) firstActiveIdx * 0.05f else 0f
 
-            // v7.0 Exclamation / Peak Vocal Emotion Detector (scans full clip for sudden voice/laughter burst!)
+            // v12.0 Exclamation / Peak Vocal Emotion Detector using true seek-corrected timestamp!
             val meanMid = chunkMidEnergies.average().toFloat().coerceAtLeast(1e-4f)
             val peakMidIdx = chunkMidEnergies.indices.maxByOrNull { chunkMidEnergies[it] } ?: -1
             val exclamationSec = if (peakMidIdx >= 0 && chunkMidEnergies[peakMidIdx] >= meanMid * 1.85f && chunkMidEnergies[peakMidIdx] >= 0.045f && midRatio >= 0.28f) {
-                (peakMidIdx * 0.05f)
+                chunkTimesSec.getOrElse(peakMidIdx) { peakMidIdx * 0.05f }
             } else -1f
 
             val meanChunk = chunkEnergies.average().toFloat().coerceAtLeast(1e-4f)

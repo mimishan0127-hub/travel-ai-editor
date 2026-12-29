@@ -869,4 +869,114 @@ class V7EngineVerificationTest {
         assertEquals(0.18f, ov.letterSpacingEm, 0.001f)
         assertEquals("gold_gradient", ov.bgStyle)
     }
+
+    @Test
+    fun testV12_DjiCrossDeviceGpsInheritanceAndPrecisionSpotLookup() {
+        val t0 = 1737526200000L // 2025-01-22 14:10:00
+        val phoneClip = SelectClip(
+            id = "ph1", videoId = "vph1", uri = dummyUri, displayName = "VID_20250122_141000.mp4",
+            sourceDurationSec = 8f, inSec = 0f, outSec = 3f, capturedAtMs = t0,
+            gpsLat = 34.9672, gpsLng = 135.7728, geoSpotName = "伏見稻荷大社",
+            colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.8f, summary = "📍伏見稻荷大社·鳥居"
+        )
+        val djiClip = SelectClip(
+            id = "dji1", videoId = "vdji1", uri = dummyUri, displayName = "dji_mimo_20250122_141800.mp4",
+            sourceDurationSec = 8f, inSec = 0f, outSec = 3f, capturedAtMs = t0 + 8 * 60 * 1000L,
+            gpsLat = null, gpsLng = null, geoSpotName = "",
+            colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.8f, summary = "鳥居"
+        )
+        val inherited = com.travelaieditor.nativeapp.engine.MediaAnalyzer.inheritCrossDeviceGps(listOf(phoneClip, djiClip))
+        val djiOut = inherited.first { it.id == "dji1" }
+        assertEquals("DJI clip within +-20 min must inherit phone GPS spot!", "伏見稻荷大社", djiOut.geoSpotName)
+        assertTrue("DJI clip must inherit latitude", djiOut.gpsLat != null && abs(djiOut.gpsLat!! - 34.9672) < 0.001)
+    }
+
+    @Test
+    fun testV12_OfflineGeoLocatorPrecisionLandmarksAndGeoPrior() {
+        val fushimi = com.travelaieditor.nativeapp.engine.OfflineGeoLocator.lookup(34.9671, 135.7727)
+        val kamogawa = com.travelaieditor.nativeapp.engine.OfflineGeoLocator.lookup(35.0085, 135.7707)
+        assertEquals("伏見稻荷大社", fushimi)
+        assertEquals("鴨川", kamogawa)
+        assertEquals("SHRINE_TEMPLE", com.travelaieditor.nativeapp.engine.OfflineGeoLocator.geoPriorHint(fushimi ?: ""))
+        assertEquals("WATER_RIVER", com.travelaieditor.nativeapp.engine.OfflineGeoLocator.geoPriorHint(kamogawa ?: ""))
+    }
+
+    @Test
+    fun testV12_Gps350mChapterClusteringSplitsLandmarks() {
+        val t0 = 1737526200000L
+        val c1 = SelectClip(
+            id = "g1", videoId = "vg1", uri = dummyUri, displayName = "a.mp4",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, capturedAtMs = t0,
+            gpsLat = 34.9671, gpsLng = 135.7727, geoSpotName = "伏見稻荷大社",
+            colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.8f, summary = "a"
+        )
+        val c2 = SelectClip(
+            id = "g2", videoId = "vg2", uri = dummyUri, displayName = "b.mp4",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, capturedAtMs = t0 + 5 * 60 * 1000L, // only 5 min later, but >4km away!
+            gpsLat = 35.0085, gpsLng = 135.7707, geoSpotName = "鴨川",
+            colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.8f, summary = "b"
+        )
+        val clustered = com.travelaieditor.nativeapp.engine.MediaAnalyzer.clusterScenes(listOf(c1, c2))
+        assertTrue("Clips >350m apart must split into separate chapters even 5 min apart!", clustered[0].sceneGroupId != clustered[1].sceneGroupId)
+    }
+
+    @Test
+    fun testV12_SelfReviewDualBeamAdvancesAndProtectsCore() {
+        val clips = (1..5).map { i ->
+            TimelineClip(
+                selectId = "db$i", videoId = "vdb$i", uri = dummyUri, displayName = "clip_$i",
+                sourceDurationSec = 9f, inSec = 1.0f, outSec = 3.8f,
+                coreStartSec = 1.6f, coreEndSec = 3.1f, actionHoldEndSec = 3.2f,
+                colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE,
+                sceneGroupId = 1, aestheticScore = 0.70f, captureFps = if (i == 3) 60f else 30f
+            )
+        }
+        val bench = listOf(
+            SelectClip(
+                id = "b1", videoId = "vb1", uri = dummyUri, displayName = "bench1",
+                sourceDurationSec = 9f, inSec = 1f, outSec = 4f, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.YELLOW, rollType = "A", shotScale = ShotScale.CLOSE_UP,
+                qualityScore = 0.90f, highlightScore = 0.90f, aestheticScore = 0.90f, summary = "b1"
+            ),
+            SelectClip(
+                id = "b2", videoId = "vb2", uri = dummyUri, displayName = "bench2",
+                sourceDurationSec = 9f, inSec = 1f, outSec = 4f, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.GREEN, rollType = "B", shotScale = ShotScale.MEDIUM,
+                qualityScore = 0.88f, highlightScore = 0.88f, aestheticScore = 0.88f, summary = "b2"
+            )
+        )
+        val initScore = SelfReviewEngineV7.evaluateDiagnostics(TimelineDoc(clips = clips, targetDurationSec = 14), emptyList(), 14f).first
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 14),
+            allSelects = bench,
+            musicList = emptyList(),
+            targetSec = 14f,
+            maxRounds = 20
+        )
+        assertTrue("Dual-Beam Self-Review must strictly improve score ($initScore -> ${out.score})", out.score > initScore)
+        out.timeline.clips.forEach { c ->
+            assertTrue("Golden core must never be cut!", c.inSec <= c.coreStartSec + 0.05f && c.outSec >= c.actionHoldEndSec - 0.05f)
+        }
+    }
+
+    @Test
+    fun testV12_MetadataFieldsCarryFpsHdrAndGeoSpot() {
+        val sel = SelectClip(
+            id = "m1", videoId = "vm1", uri = dummyUri, displayName = "dji_mimo_60fps.mp4",
+            sourceDurationSec = 8f, inSec = 0f, outSec = 3f,
+            colorTag = ColorTag.RED, rollType = "A", qualityScore = 0.9f, summary = "60fps",
+            captureFps = 60f, isHdr10Bit = true, isSilentTimelapse = false,
+            geoSpotName = "清水寺", albumBucketName = "京都自由行", captureHourOfDay = 17
+        )
+        assertEquals(60f, sel.captureFps, 0.01f)
+        assertTrue(sel.isHdr10Bit)
+        assertEquals("清水寺", sel.geoSpotName)
+        assertEquals("京都自由行", sel.albumBucketName)
+        assertEquals(17, sel.captureHourOfDay)
+    }
+
+    @Test
+    fun testV12_AnalysisCacheStoreSchemaVersionIs12() {
+        assertEquals(12, com.travelaieditor.nativeapp.engine.AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    }
 }

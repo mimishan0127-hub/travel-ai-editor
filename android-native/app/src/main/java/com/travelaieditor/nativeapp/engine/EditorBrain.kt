@@ -462,7 +462,9 @@ object EditorBrain {
         val peakTrans = (favTrans + listOf("blend_whip_left", "blend_zoom_in", "blend_light_leak", "cross_dissolve")).distinct()
         val calmTrans = listOf("cross_dissolve", "blend_dream_blur", "blend_luma")
 
-        // v9.1 Speed-Ramp Restraint: cap automatic hero_slowmo to at most 2-3 true S-tier action/climax clips per 60s!
+        // v12.0 FPS-Aware Speed-Ramp Restraint:
+        // Strongly prefer 60/120fps high-frame-rate clips for buttery-smooth hero_slowmo (avoid stutter on 30fps)!
+        val hasHighFpsSupply = plan.orderedClips.any { it.captureFps >= 48f }
         val maxAutoRamps = max(2, (targetSec / 22f).roundToInt()).coerceAtMost(4)
         var autoRampUsed = 0
 
@@ -497,8 +499,9 @@ object EditorBrain {
             }
             val autoRamp = when {
                 !current.speedRampEnabled || autoRampUsed >= maxAutoRamps -> "none"
+                hasHighFpsSupply && sel.captureFps < 48f -> "none" // v12.0 Keep 30fps smooth when 60/120fps clips exist!
                 idx > 0 && idx < plan.orderedClips.lastIndex &&
-                    (sel.hasActionPose || sel.audioSceneTag == "laughter") &&
+                    (sel.hasActionPose || sel.audioSceneTag == "laughter" || sel.captureFps >= 55f) &&
                     (no - ni) >= 2.2f -> {
                     autoRampUsed++
                     "hero_slowmo"
@@ -569,6 +572,9 @@ object EditorBrain {
                 nimaScore10 = sel.nimaScore10,
                 foregroundWipeSec = sel.foregroundWipeSec,
                 isBokeh = sel.isBokeh,
+                captureFps = sel.captureFps,
+                isHdr10Bit = sel.isHdr10Bit,
+                geoSpotName = sel.geoSpotName,
                 thumbnail = sel.thumbnail
             )
         }.toMutableList()
@@ -617,8 +623,8 @@ object EditorBrain {
             }
         }
 
-        // ===== STAGE 4-6: v11.0 10大模組全艦隊 20 輪衝刺 95 分閉環自評 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v11.0 全艦隊 20輪深度進化自評", "目標 95 分｜同步優化 DP 卡點、閉眼獵殺、核外呼吸微調與雙鏡突破..."))
+        // ===== STAGE 4-6: v12.0 雙軌短板木桶 20 輪衝刺 95+ 分閉環自評 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v12.0 雙軌短板 20輪進化自評", "目標 95+ 分｜雙軌平行搜索、短板靶向優化、60fps慢動作與核外呼吸微調..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -633,7 +639,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v11.0 導演審片完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v12.0 導演審片完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -641,7 +647,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v11.0 全艦隊閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v12.0 雙軌短板閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

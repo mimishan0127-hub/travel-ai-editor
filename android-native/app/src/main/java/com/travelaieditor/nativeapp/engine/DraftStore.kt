@@ -512,9 +512,29 @@ object DraftStore {
             }
             root.put("timeline", tl)
 
-            File(draftsDir(context), "$draftId.json").writeText(root.toString(), Charsets.UTF_8)
+            // v12.0 Atomic Temp-File Swap (B7 Fix): never corrupts draft JSON if OS kills app mid-write!
+            val targetFile = File(draftsDir(context), "$draftId.json")
+            val tmpFile = File(draftsDir(context), "$draftId.json.tmp")
+            tmpFile.writeText(root.toString(), Charsets.UTF_8)
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                targetFile.writeText(root.toString(), Charsets.UTF_8)
+                tmpFile.delete()
+            }
         } catch (_: Exception) {
         }
+    }
+
+    fun getThumbCacheBytes(context: Context): Long {
+        return try {
+            thumbsDir(context).listFiles()?.sumOf { it.length() } ?: 0L
+        } catch (_: Exception) { 0L }
+    }
+
+    fun clearThumbCache(context: Context) {
+        try {
+            thumbsDir(context).listFiles()?.forEach { it.delete() }
+        } catch (_: Exception) {}
     }
 
     suspend fun loadDraft(context: Context, draftId: String): LoadedDraft? = withContext(Dispatchers.IO) {

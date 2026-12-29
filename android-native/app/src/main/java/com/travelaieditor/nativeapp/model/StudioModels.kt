@@ -302,7 +302,14 @@ data class SelectClip(
     val faceExpressionLabel: String = "",
     val nimaScore10: Float = 0f,
     // v11.0 Orientation-Aware Smart Selection (effective display width / height after rotation)
-    val sourceAspectRatio: Float = 1.777f
+    val sourceAspectRatio: Float = 1.777f,
+    // v12.0 Full-Metadata Brain fields (FPS, HDR10/HLG, Silent Timelapse, Spot GPS, Album, Local Hour)
+    val captureFps: Float = 30f,
+    val isHdr10Bit: Boolean = false,
+    val isSilentTimelapse: Boolean = false,
+    val geoSpotName: String = "",
+    val albumBucketName: String = "",
+    val captureHourOfDay: Int = -1
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
 }
@@ -375,6 +382,10 @@ data class TimelineClip(
     val nimaScore10: Float = 0f,
     val foregroundWipeSec: Float = -1f,
     val isBokeh: Boolean = false,
+    // v12.0 Full-Metadata fields carried onto TimelineClip (60fps slowmo, HDR tone-map, GPS chapter cards)
+    val captureFps: Float = 30f,
+    val isHdr10Bit: Boolean = false,
+    val geoSpotName: String = "",
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)

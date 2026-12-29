@@ -620,9 +620,11 @@ object OnDeviceNeuralSuite {
                 2 -> floatArrayOf(0.70f, 0.30f)
                 else -> floatArrayOf(0.60f, 0.20f, 0.20f)
             }
+            var peakEmb: FloatArray? = null
             var fused: FloatArray? = null
             valid.forEachIndexed { idx, b ->
                 val e = extractClipEmbedding(sess, env, b) ?: return@forEachIndexed
+                if (idx == 0) peakEmb = e
                 val w = weights[idx]
                 if (fused == null) {
                     fused = FloatArray(e.size) { i -> e[i] * w }
@@ -638,11 +640,18 @@ object OnDeviceNeuralSuite {
             val invNorm = 1f / sqrt(normSq.coerceAtLeast(1e-6f))
             for (i in emb.indices) emb[i] *= invNorm
 
-            // Cosine dot product against all 120 global concepts + v12.0 Geo-Prior Cross-Validation!
+            // v12.1 Non-Diluting Multi-Frame Consensus: take max(peakDot, fusedDot) so a crystal-clear
+            // Golden Peak frame (e.g. Kamo River stepping stones) is NEVER diluted by walking pre/post frames!
+            val pEmb = peakEmb ?: emb
             val scored = bank.map { entry ->
-                var dot = 0f
+                var dotFused = 0f
+                var dotPeak = 0f
                 val d = min(emb.size, entry.vec.size)
-                for (k in 0 until d) dot += emb[k] * entry.vec[k]
+                for (k in 0 until d) {
+                    dotFused += emb[k] * entry.vec[k]
+                    dotPeak += pEmb[k] * entry.vec[k]
+                }
+                var dot = max(dotPeak, dotFused)
                 if (geoPriorHint.isNotBlank()) {
                     val desc = entry.descZh + entry.subTag
                     val matchPrior = when (geoPriorHint) {

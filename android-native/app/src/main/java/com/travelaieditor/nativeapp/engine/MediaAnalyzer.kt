@@ -321,9 +321,14 @@ object MediaAnalyzer {
                     probeTimes[4]
                 } else outSec
 
-                // Relaxed Handheld/Walking Tolerance: ONLY reject genuine extreme whip-blur (never normal walking vlogs or food shots!)
-                val isFastPanBlur = (motion >= 0.86f && !endsWithSettle && effectiveVisualScore < 0.34f && vision.faceCount == 0) ||
-                    (motion >= 0.92f && abs(panX) >= 0.65f && !endsWithSettle)
+                // v12.1 Gimbal-Safe Fast-Pan Filter:
+                // Smooth 59/60fps DJI gimbal pans across sharp shrines/buildings (high aesthetic / clear ML subject)
+                // are cinematic reveals — NEVER reject them as blurry whip-pans!
+                val isSharpHighAesthetic = effectiveVisualScore >= 0.44f || vision.aestheticScore >= 0.65f || vision.subjectConfidence >= 0.60f
+                val isFastPanBlur = !isSharpHighAesthetic && (
+                    (motion >= 0.88f && !endsWithSettle && effectiveVisualScore < 0.34f && vision.faceCount == 0) ||
+                        (motion >= 0.94f && abs(panX) >= 0.72f && !endsWithSettle && effectiveVisualScore < 0.40f)
+                    )
                 val isArtisticBokeh = !metrics.isPocketOrBlown && (roiSharpness >= 0.48f || (metrics.score in 0.22f..0.38f && metrics.saturation >= 0.30f && motion <= 0.42f))
 
                 // Neural-Vision-Backed Highlight Score: rewards real faces, smiles, clear ML objects, settle payoff!
@@ -430,48 +435,69 @@ object MediaAnalyzer {
                 }
 
                 val depthComp = peakThumb?.let { OnDeviceVisionAI.analyzeDepthAndComposition(it) } ?: OnDeviceVisionAI.DepthAndCompositionMetrics()
-                // v11.2 Smart-Gated Full On-Device Neural Fleet (skips heavy neural passes on pocket-black/unusable frames,
-                // skips Face 52-Blendshape when zero faces detected -> +25% faster with ZERO accuracy loss!):
-                val neuralEmb = if (!isAutoUnusable) (peakThumb?.let { OnDeviceNeuralSuite.extractNeuralEmbedding(context, it) } ?: emptyList()) else emptyList()
-                val handRes = if (!isAutoUnusable) (peakThumb?.let { OnDeviceNeuralSuite.detectHandAction(context, it) } ?: OnDeviceNeuralSuite.HandActionResult()) else OnDeviceNeuralSuite.HandActionResult()
-                val depthOnnx = if (!isAutoUnusable) (peakThumb?.let { OnDeviceNeuralSuite.estimateDepthOnnx(context, it) } ?: OnDeviceNeuralSuite.DepthOnnxResult()) else OnDeviceNeuralSuite.DepthOnnxResult()
-                val faceExpr = if (!isAutoUnusable && (vision.faceCount > 0 || realHasPeople)) {
+                // v12.1 Only skip heavy neural fleet on TRUE pitch-black/blown-out pocket frames!
+                // Never skip MobileCLIP2/NIMA/Depth on normal scenes just because motion was high!
+                val skipHeavyNeural = truePocketOrBlown
+                val neuralEmb = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.extractNeuralEmbedding(context, it) } ?: emptyList()) else emptyList()
+                val handRes = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.detectHandAction(context, it) } ?: OnDeviceNeuralSuite.HandActionResult()) else OnDeviceNeuralSuite.HandActionResult()
+                val depthOnnx = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.estimateDepthOnnx(context, it) } ?: OnDeviceNeuralSuite.DepthOnnxResult()) else OnDeviceNeuralSuite.DepthOnnxResult()
+                val faceExpr = if (!skipHeavyNeural && (vision.faceCount > 0 || realHasPeople)) {
                     peakThumb?.let { OnDeviceNeuralSuite.detectFaceExpression(context, it) } ?: OnDeviceNeuralSuite.FaceExpressionResult()
                 } else OnDeviceNeuralSuite.FaceExpressionResult()
                 val geoPrior = OfflineGeoLocator.geoPriorHint(geoSpotName)
                 val clipBmps = listOfNotNull(peakThumb, preClipBmp, postClipBmp).distinct()
-                val clipZeroShot = if (!isAutoUnusable && clipBmps.isNotEmpty()) {
+                val clipZeroShot = if (!skipHeavyNeural && clipBmps.isNotEmpty()) {
                     OnDeviceNeuralSuite.classifyZeroShotClipMultiFrame(context, clipBmps, geoPriorHint = geoPrior)
                 } else OnDeviceNeuralSuite.ClipZeroShotResult()
                 if (preClipBmp != null && preClipBmp != peakThumb) preClipBmp.recycle()
                 if (postClipBmp != null && postClipBmp != peakThumb && postClipBmp != preClipBmp) postClipBmp.recycle()
-                val nimaRes = if (!isAutoUnusable) (peakThumb?.let { OnDeviceNeuralSuite.scoreNimaAesthetic(context, it) } ?: OnDeviceNeuralSuite.NimaAestheticResult()) else OnDeviceNeuralSuite.NimaAestheticResult()
+                val nimaRes = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.scoreNimaAesthetic(context, it) } ?: OnDeviceNeuralSuite.NimaAestheticResult()) else OnDeviceNeuralSuite.NimaAestheticResult()
 
                 val effShallowDepth = if (depthOnnx.usedOnnxModel) depthOnnx.shallowDepthScore else depthComp.shallowDepthScore
                 val effHasAction = vision.hasActionPose || handRes.handCount > 0 || faceExpr.isGenuineSmile
                 val effAesthetic = if (nimaRes.usedNimaModel) (nimaRes.normalizedScore * 0.65f + vision.aestheticScore * 0.35f) else vision.aestheticScore
 
-                // v10.0 MobileCLIP2-S0 Zero-Shot Rescue: if ML Kit fell into OTHER_DETAIL/AMBIENT_BROLL (or false defect),
-                // let high-confidence MobileCLIP2-S0 (>= 0.55) promote to the exact true global scene & sub-tag!
-                val clipSubjectEnum = runCatching {
-                    if (clipZeroShot.usedClipModel && clipZeroShot.topSubjectName.isNotBlank()) {
-                        com.travelaieditor.nativeapp.model.SubjectType.valueOf(clipZeroShot.topSubjectName)
-                    } else null
-                }.getOrNull()
-                val v10SubjectType = if (!isMemoryLocked && clipZeroShot.usedClipModel && clipZeroShot.topConfidence >= 0.55f && clipSubjectEnum != null &&
-                    (finalSubjectType in setOf(
-                        com.travelaieditor.nativeapp.model.SubjectType.OTHER_DETAIL,
-                        com.travelaieditor.nativeapp.model.SubjectType.AMBIENT_BROLL
-                    ) || (clipZeroShot.topConfidence >= 0.72f && clipSubjectEnum != com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT))
+                // v12.1 MobileCLIP2-S0 Zero-Shot Rescue + Urban Street Arch Veto:
+                // 1. If CLIP top-1 says "主題樂園城堡" on a city street sign arch (ML Kit has Skyscraper/Road/Building AND top-3 has 商店街/街區),
+                //    route cleanly to CITY_STREET instead of EVENT_ACTIVITY!
+                // 2. When ML Kit fell into OTHER_DETAIL/AMBIENT_BROLL, rescue with >= 0.30f confidence (saves Kamo River 32%!).
+                val rawLabelsLower = vision.rawLabels.map { it.lowercase(Locale.US) }.toSet()
+                val isUrbanArchVeto = clipZeroShot.topDescZh.contains("主題樂園") &&
+                    (rawLabelsLower.contains("skyscraper") || rawLabelsLower.contains("road") || rawLabelsLower.contains("building")) &&
+                    (clipZeroShot.top3Summary.contains("商店街") || clipZeroShot.top3Summary.contains("街區"))
+                val clipSubjectEnum = if (isUrbanArchVeto) {
+                    com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK
+                } else {
+                    runCatching {
+                        if (clipZeroShot.usedClipModel && clipZeroShot.topSubjectName.isNotBlank()) {
+                            com.travelaieditor.nativeapp.model.SubjectType.valueOf(clipZeroShot.topSubjectName)
+                        } else null
+                    }.getOrNull()
+                }
+                val isFallbackBucket = finalSubjectType in setOf(
+                    com.travelaieditor.nativeapp.model.SubjectType.OTHER_DETAIL,
+                    com.travelaieditor.nativeapp.model.SubjectType.AMBIENT_BROLL
+                )
+                val v10SubjectType = if (!isMemoryLocked && clipZeroShot.usedClipModel && clipSubjectEnum != null &&
+                    clipSubjectEnum != com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT &&
+                    ((isFallbackBucket && clipZeroShot.topConfidence >= 0.30f) || clipZeroShot.topConfidence >= 0.68f)
                 ) {
                     clipSubjectEnum
                 } else finalSubjectType
 
                 val v10SubClusterInit = when {
                     savedOv?.subClusterTag?.isNotBlank() == true -> savedOv.subClusterTag
-                    !isMemoryLocked && clipZeroShot.usedClipModel && clipZeroShot.topConfidence >= 0.58f && clipZeroShot.topSubTag.isNotBlank() -> clipZeroShot.topSubTag
+                    !isMemoryLocked && isUrbanArchVeto -> "🏮 城市街景"
+                    !isMemoryLocked && clipZeroShot.usedClipModel && clipZeroShot.topConfidence >= 0.32f && clipZeroShot.topSubTag.isNotBlank() -> clipZeroShot.topSubTag
                     else -> ""
                 }
+
+                // v12.1 Sync card summary text AFTER MobileCLIP2 rescue so card never says "其他特寫(Vehicle)" when badge says "🏯地標"!
+                val syncedSummary = if (!isMemoryLocked && v10SubjectType != finalSubjectType && !finalExcluded) {
+                    val clipShortHint = if (isUrbanArchVeto) "(日本商店街)" else clipZeroShot.topDescZh.take(8).takeIf { it.isNotBlank() }?.let { "($it)" } ?: ""
+                    val rebuilt = "${v10SubjectType.icon}${v10SubjectType.label}$clipShortHint · ${(highlightScore * 100).toInt()}分 · $motTag$audioTagStr"
+                    geoSpotName.takeIf { it.isNotBlank() }?.let { "📍$it·$rebuilt" } ?: rebuilt
+                } else finalSummary
 
                 val exclInSlice = if (audioScene.exclamationSec in trimmedInSec..safeStableOut) audioScene.exclamationSec else -1f
                 // v8.0 Hand + Optical-Flow Action-Completion Hold Envelope: guarantees stamp/food/craft actions finish cleanly!
@@ -569,7 +595,7 @@ object MediaAnalyzer {
                         audioSceneTag = audioScene.audioSceneTag,
                         lufsNormGain = audioScene.lufsNormGain,
                         colorSig = metrics.colorSig,
-                        summary = finalSummary,
+                        summary = syncedSummary,
                         thumbnail = peakThumb,
                         excluded = finalExcluded,
                         actionStartSec = (max(trimmedInSec, peakSec - 0.85f) * 10f).toInt() / 10f,

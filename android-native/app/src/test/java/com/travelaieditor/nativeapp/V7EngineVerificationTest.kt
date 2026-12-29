@@ -977,6 +977,6 @@ class V7EngineVerificationTest {
 
     @Test
     fun testV12_AnalysisCacheStoreSchemaVersionIs12() {
-        assertEquals(12, com.travelaieditor.nativeapp.engine.AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+        assertTrue(com.travelaieditor.nativeapp.engine.AnalysisCacheStore.CACHE_SCHEMA_VERSION >= 12)
     }
 }

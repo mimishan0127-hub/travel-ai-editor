@@ -618,15 +618,46 @@ object ChapterStoryPlanner {
                 }
                 if (!movedAny) break
             }
-            // v14.3 Final Adjacent Same-Video Jump-Cut Guard: if any two adjacent clips STILL share the exact same
-            // videoId after intra-chapter interleaving, drop the weaker duplicate (unless 0% people mode with scarce scenery)!
+            // v14.4 Final Adjacent Same-Video Jump-Cut Guard WITH Same-Parity Bench Refill!
+            // Instead of shrinking clip count from 54 -> 44 (which caused -6.4pt durPen & drifted 25% people to 54%),
+            // whenever an adjacent same-video duplicate is removed, immediately refill from unused bench of the SAME people/scenery type!
             if (peopleBias > 0.05f) {
+                val usedIdsNow = finalOrdered.map { it.id }.toMutableSet()
+                val usedVidsNow = finalOrdered.map { it.videoId }.toMutableSet()
+                val benchPool = usable
+                    .filter { it.id !in usedIdsNow && it.videoId !in usedVidsNow }
+                    .sortedByDescending { seededScore(it) }
+                    .toMutableList()
                 var k = 1
                 while (k < finalOrdered.size && finalOrdered.size > 3) {
                     val prev = finalOrdered[k - 1]
                     val cur = finalOrdered[k]
                     if (prev.videoId == cur.videoId && !cur.mustInclude && !(prev.isStepProgression && cur.isStepProgression)) {
-                        finalOrdered.removeAt(k)
+                        val wantP = isPersonShot(cur)
+                        val prevDay = prev.dayIndex
+                        val prevGrp = prev.sceneGroupId
+                        val nextDay = finalOrdered.getOrNull(k + 1)?.dayIndex ?: Int.MAX_VALUE
+                        val nextGrp = finalOrdered.getOrNull(k + 1)?.sceneGroupId ?: Int.MAX_VALUE
+                        val repIdx = benchPool.indexOfFirst { cand ->
+                            isPersonShot(cand) == wantP &&
+                                cand.dayIndex in min(prevDay, nextDay)..max(prevDay, nextDay) &&
+                                cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp) &&
+                                !isNearDup(prev, cand)
+                        }.takeIf { it >= 0 } ?: benchPool.indexOfFirst { cand ->
+                            isPersonShot(cand) == wantP &&
+                                cand.dayIndex == prevDay &&
+                                abs(cand.sceneGroupId - prevGrp) <= 1 &&
+                                !isNearDup(prev, cand)
+                        }
+                        if (repIdx >= 0) {
+                            val rep = benchPool.removeAt(repIdx)
+                            usedIdsNow.add(rep.id)
+                            usedVidsNow.add(rep.videoId)
+                            finalOrdered[k] = rep
+                            k++
+                        } else {
+                            finalOrdered.removeAt(k)
+                        }
                     } else {
                         k++
                     }

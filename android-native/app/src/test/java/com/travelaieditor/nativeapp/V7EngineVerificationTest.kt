@@ -1621,4 +1621,26 @@ class V7EngineVerificationTest {
         val riverSlicesUsed = plan.orderedClips.count { it.videoId == "v_night_river" }
         assertEquals("Solo-chapter night river video must NEVER be sliced into 4 back-to-back jump cuts!", 1, riverSlicesUsed)
     }
+
+    @Test
+    fun testV144_BatchDedupSweepAndTieBreakerEscapeZeroDupPlateau() {
+        // Simulate a timeline stuck on dupScore==0 (4 adjacent duplicate pairs including the final clip pair!)
+        val clips = listOf(
+            TimelineClip(selectId = "s1", videoId = "vA", uri = dummyUri, displayName = "a1", sourceDurationSec = 10f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, siblingGroupId = 10, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f),
+            TimelineClip(selectId = "s2", videoId = "vA", uri = dummyUri, displayName = "a2", sourceDurationSec = 10f, inSec = 4f, outSec = 7f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.MEDIUM, siblingGroupId = 10, coreStartSec = 4.5f, coreEndSec = 6.0f, actionHoldEndSec = 6.0f),
+            TimelineClip(selectId = "s3", videoId = "vB", uri = dummyUri, displayName = "b1", sourceDurationSec = 10f, inSec = 0f, outSec = 3.6f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.CLOSE_UP, siblingGroupId = 20, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f),
+            TimelineClip(selectId = "s4", videoId = "vB", uri = dummyUri, displayName = "b2", sourceDurationSec = 10f, inSec = 4f, outSec = 7.6f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, siblingGroupId = 20, coreStartSec = 4.5f, coreEndSec = 6.0f, actionHoldEndSec = 6.0f),
+            TimelineClip(selectId = "s5", videoId = "vC", uri = dummyUri, displayName = "c1", sourceDurationSec = 10f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.MEDIUM, siblingGroupId = 30, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f),
+            TimelineClip(selectId = "s6", videoId = "vC", uri = dummyUri, displayName = "c2", sourceDurationSec = 10f, inSec = 4f, outSec = 7f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.CLOSE_UP, siblingGroupId = 30, coreStartSec = 4.5f, coreEndSec = 6.0f, actionHoldEndSec = 6.0f)
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 20),
+            allSelects = emptyList(),
+            musicList = emptyList(),
+            targetSec = 20f,
+            maxRounds = 10
+        )
+        assertEquals("v14.4 Batch Dedup Sweep must break ALL 3 adjacent dup pairs (including last pair!) in 1 run!", 0, out.report.adjSemanticDupCount)
+        assertTrue("Score must jump well above 85 once dupScore==0 plateau is broken (got ${out.score})!", out.score >= 85)
+    }
 }

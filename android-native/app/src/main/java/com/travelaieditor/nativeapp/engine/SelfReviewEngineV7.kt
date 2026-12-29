@@ -161,7 +161,8 @@ object SelfReviewEngineV7 {
         val energyScore = (energyCorrPct / 100f) * 8f
         val actionScore = (actionPct / 100f) * 14f
         val vocalScore = max(0f, 6f - vocalMidCuts * 2.2f)
-        val dupScore = max(0f, 10f - adjDup * 4.0f)
+        val dupPenPerPair = if (n >= 30) 2.5f else 4.0f
+        val dupScore = max(0f, 10f - adjDup * dupPenPerPair)
         val scaleScore = (min(100, (scalePct * 1.25f).roundToInt()) / 100f) * 8f
         val eyeScore = (eyePct / 100f) * 6f
         val colorScore = (colorPct / 100f) * 6f
@@ -312,6 +313,14 @@ object SelfReviewEngineV7 {
                 if (interleaved != null) {
                     candidates.add(Triple("$bPrefix${interleaved.first}", "同章節去重與景別交錯排程", interleaved.second))
                 }
+
+                // Candidate M (v14.4): Multi-Pair Batch Dedup Sweep (escapes flat dupScore==0 plateau in 1 atomic pass!)
+                if (bestReport.adjSemanticDupCount > 0) {
+                    val swept = mutateBatchDedupSweep(baseDoc, allSelects, taboo)
+                    if (swept != null) {
+                        candidates.add(Triple("$bPrefix${swept.first}", "全時間軸批量去重與連拍打散", swept.second))
+                    }
+                }
             }
 
             var improved = false
@@ -341,7 +350,12 @@ object SelfReviewEngineV7 {
                 } else rawCandDoc
 
                 val (cScore, cReport) = evaluateDiagnostics(candDoc, musicList, targetSec, learnedCutOffsetSec)
-                if (cScore > winnerScore) {
+                // v14.4 Continuous Gradient Tie-Breaker: escapes flat dupScore==0 plateaus when adjDup drops 5->4->3->2->1->0!
+                val cTie = -cReport.adjSemanticDupCount * 100 + cReport.scaleVarietyPct * 2 + cReport.breathingContrastPct
+                val wTie = -winnerReport.adjSemanticDupCount * 100 + winnerReport.scaleVarietyPct * 2 + winnerReport.breathingContrastPct
+                val strictlyBetter = (cScore > winnerScore) ||
+                    (cScore == winnerScore && cReport.adjSemanticDupCount < winnerReport.adjSemanticDupCount && cTie > wTie)
+                if (strictlyBetter) {
                     winnerScore = cScore
                     winnerReport = cReport
                     winnerDoc = candDoc
@@ -365,7 +379,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -532,6 +546,81 @@ object SelfReviewEngineV7 {
             }
         }
         return null
+    }
+
+    /**
+     * v14.4 Candidate M: Multi-Pair Batch Dedup Sweep!
+     * Resolves ALL solvable adjacent duplicate pairs in ONE atomic pass (breaking flat dupScore==0 plateaus on 4-min edits!)
+     * using Tier-1 same-chapter swaps, Tier-2 unused bench replacement (same people/scenery parity!),
+     * and Tier-3 adjacent same-day chapter rescue (when non-strict or same-day consecutive stops).
+     */
+    private fun mutateBatchDedupSweep(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4) return null
+        val mut = clips.toMutableList()
+        val usedVideoIds = mut.map { it.videoId }.toMutableSet()
+        val unused = allSelects
+            .filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr }
+            .sortedByDescending { it.highlightScore * 0.55f + it.aestheticScore * 0.45f }
+            .toMutableList()
+
+        var fixes = 0
+        for (i in 1 until mut.size) {
+            val prev = mut[i - 1]
+            val cur = mut[i]
+            if (isHardLocked(cur) || !isAdjacentDup(prev, cur)) continue
+
+            // Tier 1: Swap strictly within the SAME (dayIndex, sceneGroupId) chapter
+            val swapIdx = (0 until mut.size).firstOrNull { j ->
+                if (j == i || j == i - 1) return@firstOrNull false
+                val cand = mut[j]
+                if (isHardLocked(cand)) return@firstOrNull false
+                if (cand.dayIndex != cur.dayIndex || cand.sceneGroupId != cur.sceneGroupId) return@firstOrNull false
+                val okAtI = !isAdjacentDup(prev, cand) && (i + 1 >= mut.size || !isAdjacentDup(cand, mut[i + 1]))
+                val okAtJ = (j == 0 || !isAdjacentDup(mut[j - 1], cur)) && (j + 1 >= mut.size || !isAdjacentDup(cur, mut[j + 1]))
+                okAtI && okAtJ
+            }
+            if (swapIdx != null) {
+                mut[i] = mut[swapIdx]
+                mut[swapIdx] = cur
+                fixes++
+                continue
+            }
+
+            // Tier 2: Replace with unused bench clip matching same chapter range & people/scenery parity
+            val wantP = cur.isTruePersonShot()
+            val next = mut.getOrNull(i + 1)
+            val loDay = min(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
+            val hiDay = max(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
+            val loGrp = min(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+            val hiGrp = max(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+            val repIdx = unused.indexOfFirst { cand ->
+                cand.isTruePersonShot() == wantP &&
+                    cand.dayIndex in loDay..hiDay &&
+                    cand.sceneGroupId in loGrp..hiGrp &&
+                    !isAdjacentDup(prev, replaceClipWithSelect(cur, cand)) &&
+                    (next == null || !isAdjacentDup(replaceClipWithSelect(cur, cand), next))
+            }.takeIf { it >= 0 } ?: unused.indexOfFirst { cand ->
+                cand.dayIndex in loDay..hiDay &&
+                    cand.sceneGroupId in loGrp..hiGrp &&
+                    !isAdjacentDup(prev, replaceClipWithSelect(cur, cand)) &&
+                    (next == null || !isAdjacentDup(replaceClipWithSelect(cur, cand), next))
+            }
+            if (repIdx >= 0) {
+                val rep = unused.removeAt(repIdx)
+                usedVideoIds.add(rep.videoId)
+                mut[i] = replaceClipWithSelect(cur, rep)
+                fixes++
+            }
+        }
+        if (fixes == 0) return null
+        val key = "batchdup_${fixes}_${mut.hashCode()}"
+        if (key in taboo) return null
+        return key to doc.copy(clips = mut)
     }
 
     /** v14.0 Unified 10-Axis Swap Helper: replaces a TimelineClip with a bench SelectClip while copying 100% of 10-Axis DNA fields! */
@@ -848,7 +937,7 @@ object SelfReviewEngineV7 {
 
         var faultIdx = -1
         var faultReason = ""
-        for (i in 1 until clips.lastIndex) {
+        for (i in 1 until clips.size) {
             val prev = clips[i - 1]
             val cur = clips[i]
             if (isHardLocked(cur)) continue
@@ -864,7 +953,7 @@ object SelfReviewEngineV7 {
             if ((cur.actLabel.contains("高潮") || cur.matchedCueTier.startsWith("S_CLIMAX")) && cur.aestheticScore < 0.66f) {
                 faultIdx = i; faultReason = "副歌弱畫面升級#${i + 1}"; break
             }
-            if (prev.shotScale == cur.shotScale && cur.shotScale == clips[i + 1].shotScale) {
+            if (i < clips.lastIndex && prev.shotScale == cur.shotScale && cur.shotScale == clips[i + 1].shotScale) {
                 faultIdx = i; faultReason = "三連同景別破冰#${i + 1}"; break
             }
         }
@@ -872,16 +961,16 @@ object SelfReviewEngineV7 {
 
         val old = clips[faultIdx]
         val prev = clips[faultIdx - 1]
-        val next = clips[faultIdx + 1]
-        val loGrp = min(prev.sceneGroupId, next.sceneGroupId)
-        val hiGrp = max(prev.sceneGroupId, next.sceneGroupId)
-        val loDay = min(prev.dayIndex, next.dayIndex)
-        val hiDay = max(prev.dayIndex, next.dayIndex)
+        val next = clips.getOrNull(faultIdx + 1)
+        val loGrp = min(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+        val hiGrp = max(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+        val loDay = min(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
+        val hiDay = max(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
 
         fun candDistinctFromNeighbors(cand: SelectClip): Boolean {
-            if (cand.siblingGroupId > 0 && (cand.siblingGroupId == prev.siblingGroupId || cand.siblingGroupId == next.siblingGroupId)) return false
+            if (cand.siblingGroupId > 0 && (cand.siblingGroupId == prev.siblingGroupId || (next != null && cand.siblingGroupId == next.siblingGroupId))) return false
             if (cand.semanticSig.isNotEmpty() && prev.semanticSig.isNotEmpty() && l1Dist(cand.semanticSig, prev.semanticSig) < 0.19f) return false
-            if (cand.semanticSig.isNotEmpty() && next.semanticSig.isNotEmpty() && l1Dist(cand.semanticSig, next.semanticSig) < 0.19f) return false
+            if (next != null && cand.semanticSig.isNotEmpty() && next.semanticSig.isNotEmpty() && l1Dist(cand.semanticSig, next.semanticSig) < 0.19f) return false
             return true
         }
 
@@ -914,7 +1003,7 @@ object SelfReviewEngineV7 {
             val cand = clips[j]
             val sameCh = cand.dayIndex == old.dayIndex && cand.sceneGroupId == old.sceneGroupId
             val key = "scalpel_swap_${old.clipId}_${cand.clipId}"
-            sameCh && key !in taboo && !isAdjacentDup(prev, cand) && !isAdjacentDup(cand, next)
+            sameCh && key !in taboo && !isAdjacentDup(prev, cand) && (next == null || !isAdjacentDup(cand, next))
         }
         if (swapCandidateIdx != null) {
             val cand = clips[swapCandidateIdx]

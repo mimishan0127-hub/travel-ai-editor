@@ -334,11 +334,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
                     (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
-                ) 2 else 3
-            } catch (_: Exception) { 2 }
+                ) 2 else 4
+            } catch (_: Exception) { 3 }
             val sem = Semaphore(workerCount)
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景重跑 v11.1 分析中 (0 / ${currentVideos.size})・可安心鎖屏") }
+            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核高速背景重跑 v11.2 (0 / ${currentVideos.size})・可鎖屏") }
             com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, currentVideos.size)
             val results = try {
                 coroutineScope {
@@ -348,7 +348,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             try {
                                 val res = MediaAnalyzer.analyzeVideo(ctx, v.uri)
                                 val doneNow = completed.incrementAndGet()
-                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景重跑 v11.1 分析中 ($doneNow / ${currentVideos.size})・可安心鎖屏") }
+                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核高速背景重跑 v11.2 ($doneNow / ${currentVideos.size})・可鎖屏") }
                                 com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, currentVideos.size)
                                 res
                             } catch (_: Exception) {

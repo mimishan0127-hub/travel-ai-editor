@@ -104,8 +104,40 @@ object BeatCutPlannerV7 {
     }
 
     /**
+     * v16.0 Diegetic No-Music Rhythm Generator:
+     * When NO BGM is attached (pure documentary / food ASMR / ambient vlog), synthesizes natural A/S virtual cut cues
+     * from native audio events (laughter, cheers, speech cadence) & clip action-completion endpoints!
+     */
+    fun buildDiegeticCues(clips: List<TimelineClip>, targetSec: Float): List<MusicalCutCue> {
+        if (clips.isEmpty()) return emptyList()
+        val out = mutableListOf<MusicalCutCue>()
+        var cursor = 0f
+        val avgStep = (targetSec / clips.size.coerceAtLeast(1)).coerceIn(1.6f, 5.2f)
+        clips.forEachIndexed { idx, c ->
+            val isTransit = ChapterStoryPlanner.isTransitBroll(c)
+            val naturalSpan = when {
+                isTransit -> 1.75f
+                c.nativeAudioPriority || c.audioSceneTag == "laughter" || c.hasSpeech ->
+                    max(2.2f, (max(c.coreEndSec, c.actionHoldEndSec) - c.coreStartSec).coerceIn(1.8f, 4.6f))
+                idx == clips.lastIndex -> max(2.8f, avgStep * 1.15f)
+                idx % 2 == 1 -> (avgStep * 0.84f).coerceIn(1.5f, 4.2f)
+                else -> (avgStep * 1.16f).coerceIn(2.0f, 5.2f)
+            }
+            cursor += naturalSpan
+            val tier = if (c.nativeAudioPriority || c.audioSceneTag == "laughter" || c.emotionalEnergy >= 0.70f) {
+                CutCueTier.S_CLIMAX
+            } else {
+                CutCueTier.A_PHRASE
+            }
+            val kind = if (tier == CutCueTier.S_CLIMAX) "diegetic_peak" else "diegetic_phrase"
+            out.add(MusicalCutCue(round2(cursor), tier, kind, if (tier == CutCueTier.S_CLIMAX) 0.92f else 0.82f))
+        }
+        return out
+    }
+
+    /**
      * Global Dynamic Programming Cut-Point Optimizer:
-     * Given an ordered sequence of clips and the song's graded S/A/B/C cut cues,
+     * Given an ordered sequence of clips and the song's graded S/A/B/C cut cues (or v16.0 Diegetic cues when no BGM),
      * finds the globally optimal cut timestamp for EVERY clip boundary simultaneously!
      */
     fun planGlobalBeatCuts(
@@ -117,7 +149,7 @@ object BeatCutPlannerV7 {
         val clips = doc.clips
         if (clips.isEmpty()) return PlannedResult(doc, 0, 0, 0, 0)
 
-        val cues = buildTimelineCues(doc, musicList, targetSec)
+        val cues = buildTimelineCues(doc, musicList, targetSec).ifEmpty { buildDiegeticCues(clips, targetSec) }
         if (cues.isEmpty()) return PlannedResult(doc, 0, 0, 0, 0)
 
         val n = clips.size
@@ -345,12 +377,19 @@ object BeatCutPlannerV7 {
                             val prevPrev = parent[i - 1][p]
                             val prevDur = if (prevPrev >= 0) candCues[p].timeSec - candCues[prevPrev].timeSec else idealSpan
                             val breathBonus = if (abs(d - prevDur) >= 0.52f) 0.95f else -0.55f
-                            // v14.2 Axis 3 + 5 + 7 Audio-Visual Energy Lock: S_IMPACT / Hero moments lock onto S-tier, big_hit, vocal_surge & stutter_return!
-                            val isHighImpactClip = clip.audioCutFitness == "S_IMPACT" || clip.emotionalEnergy >= 0.68f ||
-                                clip.trajectoryType == "REVEAL_ARC" || clip.motionScore >= 0.45f
+                            // v16.0 Climax Crown-Lock: reward S/A Crown Hero shots on S-tier drops/big_hit/vocal_surge,
+                            // and discourage wasting S-tier climaxes on empty Transit B-roll!
+                            val isHighImpactClip = !ChapterStoryPlanner.isTransitBroll(clip) && (
+                                clip.aestheticScore >= 0.72f || clip.audioCutFitness == "S_IMPACT" ||
+                                    clip.emotionalEnergy >= 0.68f || clip.trajectoryType == "REVEAL_ARC" || clip.motionScore >= 0.45f
+                                )
                             val cueKind = candCues[j].kind
                             val isBigAudioEvent = candCues[j].tier == CutCueTier.S_CLIMAX || cueKind == "big_hit" || cueKind == "vocal_surge" || cueKind == "stutter_return"
-                            val energyLock = if (isBigAudioEvent && isHighImpactClip) 1.25f else 0f
+                            val energyLock = when {
+                                isBigAudioEvent && ChapterStoryPlanner.isTransitBroll(clip) -> -1.20f
+                                isBigAudioEvent && isHighImpactClip -> 1.35f
+                                else -> 0f
+                            }
                             val candScore = prevScore + endReward - durErr - vocalPen - targetEndPen + breathBonus + energyLock + barGravity
                             if (candScore > bestVal) {
                                 bestVal = candScore
@@ -428,6 +467,19 @@ object BeatCutPlannerV7 {
             if (newIn > protectedStart && desiredRawSpan >= (protectedEnd - protectedStart)) {
                 newIn = protectedStart.coerceAtLeast(0f)
                 newOut = (newIn + desiredRawSpan).coerceAtMost(c.sourceDurationSec)
+            }
+            // v16.0 Interior Action-Peak-to-Beat Alignment: softly aligns visual peakSec to an interior beat
+            // within ±0.22s while 100% preserving [protectedStart..protectedEnd]!
+            val peakInTimeline = runningTime + ((c.peakSec - newIn) / c.speed.coerceAtLeast(0.5f))
+            val nearInteriorBeat = cues.firstOrNull { it.timeSec in (runningTime + 0.35f)..(runningTime + desiredPlayDur - 0.35f) && abs(it.timeSec - peakInTimeline) <= 0.22f }
+            if (nearInteriorBeat != null) {
+                val shiftRaw = (peakInTimeline - nearInteriorBeat.timeSec) * c.speed.coerceAtLeast(0.5f)
+                val candIn = (newIn + shiftRaw).coerceIn(0f, max(0f, c.sourceDurationSec - desiredRawSpan))
+                val candOut = (candIn + desiredRawSpan).coerceAtMost(c.sourceDurationSec)
+                if (candIn <= protectedStart + 0.05f && candOut >= protectedEnd - 0.05f) {
+                    newIn = candIn
+                    newOut = candOut
+                }
             }
 
             val actualPlayDur = ((newOut - newIn).coerceAtLeast(0.5f)) / c.speed.coerceAtLeast(0.5f)

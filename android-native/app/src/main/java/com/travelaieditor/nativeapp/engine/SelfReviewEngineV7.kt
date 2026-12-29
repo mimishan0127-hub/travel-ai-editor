@@ -30,6 +30,49 @@ import kotlin.math.sqrt
  */
 object SelfReviewEngineV7 {
 
+    /** v16.0 Gatekeeper Director Concrete Prescriptions (雙腦協作具名處方簽) */
+    enum class DirectorRx(val labelZh: String) {
+        RX_TRANSIT_BLOAT("過場超時瘦身"),
+        RX_BG_WHIPLASH("跨背景插空景"),
+        RX_CLIMAX_UPGRADE("副歌升級皇冠鏡"),
+        RX_DEDUP_BATCH("批量去重打散"),
+        RX_ELASTIC_BREATH("核外呼吸伸縮"),
+        RX_OUTRO_POLISH("結尾餘韻精修")
+    }
+
+    /** v16.0 Diagnoses concrete prescriptions for the Editor Brain to execute this round! */
+    fun diagnosePrescriptions(doc: TimelineDoc, report: DiagnosticReport): List<DirectorRx> {
+        val rx = mutableListOf<DirectorRx>()
+        val clips = doc.clips
+        val isMvOrHighPeople = doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER || doc.peopleFocusBias >= 0.70f
+        if (clips.dropLast(1).any { ChapterStoryPlanner.isTransitBroll(it) && it.playDurationSec > 2.35f }) {
+            rx.add(DirectorRx.RX_TRANSIT_BLOAT)
+        }
+        if (report.adjSemanticDupCount > 0) {
+            rx.add(DirectorRx.RX_DEDUP_BATCH)
+        }
+        if (!isMvOrHighPeople) {
+            val hasWhiplash = (1 until clips.size).any { i ->
+                val a = clips[i - 1]; val b = clips[i]
+                ChapterStoryPlanner.isPersonBackgroundWhiplash(
+                    a.isTruePersonShot(), b.isTruePersonShot(), a.sceneGroupId, b.sceneGroupId,
+                    a.lightingMood, b.lightingMood, a.semanticSig, b.semanticSig
+                )
+            }
+            if (hasWhiplash) rx.add(DirectorRx.RX_BG_WHIPLASH)
+        }
+        val hasWeakClimax = clips.any {
+            !isHardLocked(it) && (it.actLabel.contains("高潮") || it.matchedCueTier.startsWith("S_CLIMAX")) && it.aestheticScore < 0.68f
+        }
+        if (hasWeakClimax) rx.add(DirectorRx.RX_CLIMAX_UPGRADE)
+        if (report.breathingContrastPct < 60) rx.add(DirectorRx.RX_ELASTIC_BREATH)
+        val last = clips.lastOrNull()
+        if (last != null && !isMvOrHighPeople && (last.personBehaviorTag == "MASK_WALK" || last.isAwkwardExpr)) {
+            rx.add(DirectorRx.RX_OUTRO_POLISH)
+        }
+        return rx
+    }
+
     data class ReviewOutcome(
         val timeline: TimelineDoc,
         val score: Int,
@@ -170,24 +213,30 @@ object SelfReviewEngineV7 {
         // v14.0 Closed-Eyes & Awkward-Expression Hunter Penalty (Axis 6 Face 52-Blendshape synergy!)
         val closedEyesCount = clips.count { it.faceExpressionLabel.contains("閉眼") || it.isAwkwardExpr }
         val blinkPen = closedEyesCount * 4.5f
-        // v15.0 Transit Bloat Penalty (catches 5.7s crosswalk/corridor bloat!) & Person Background Whiplash Penalty!
+        // v16.0 4-Scenario Dynamic Strict Rubric Matrix:
+        // - MONTAGE_TEASER or High-People MV (>= 70%): exempt from Background Whiplash (allows Match-Cut!), prioritizes S-tier & Energy!
+        // - FOOD_EXPLORE / EVENT_RECORD: prioritizes Action-Completion & Native Audio!
+        // - Chronological TRAVEL_VLOG / ATTRACTION_GUIDE: enforces strict Spatial Continuity + Transit Cap + Dedup!
+        val isMvOrHighPeople = doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER || doc.peopleFocusBias >= 0.70f
         val transitBloatCount = clips.dropLast(1).count { ChapterStoryPlanner.isTransitBroll(it) && it.playDurationSec > 2.45f }
         val transitPen = transitBloatCount * 3.5f
         var bgWhiplashCount = 0
-        for (i in 1 until clips.size) {
-            val prev = clips[i - 1]
-            val cur = clips[i]
-            if (ChapterStoryPlanner.isPersonBackgroundWhiplash(
-                    prev.isTruePersonShot(), cur.isTruePersonShot(),
-                    prev.sceneGroupId, cur.sceneGroupId,
-                    prev.lightingMood, cur.lightingMood,
-                    prev.semanticSig, cur.semanticSig
-                )
-            ) {
-                bgWhiplashCount++
+        if (!isMvOrHighPeople) {
+            for (i in 1 until clips.size) {
+                val prev = clips[i - 1]
+                val cur = clips[i]
+                if (ChapterStoryPlanner.isPersonBackgroundWhiplash(
+                        prev.isTruePersonShot(), cur.isTruePersonShot(),
+                        prev.sceneGroupId, cur.sceneGroupId,
+                        prev.lightingMood, cur.lightingMood,
+                        prev.semanticSig, cur.semanticSig
+                    )
+                ) {
+                    bgWhiplashCount++
+                }
             }
         }
-        val whiplashPen = min(8.0f, bgWhiplashCount * 2.5f)
+        val whiplashPen = if (isMvOrHighPeople) 0f else min(8.0f, bgWhiplashCount * 2.5f)
         // v15.0 Fair Supply-Aware & Short-Song Duration Target Guard:
         val availMusicSec = when {
             doc.musicPlan.segments.isNotEmpty() -> doc.musicPlan.segments.sumOf { it.playDurationSec.toDouble() }.toFloat()
@@ -199,8 +248,11 @@ object SelfReviewEngineV7 {
         val effTargetSec = min(baseEffTarget, maxPhysicalSec.coerceAtLeast(10f))
         val durPen = (abs(doc.totalPlaySec - effTargetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
 
+        val climaxWeakCount = clips.count { (it.actLabel.contains("高潮") || it.matchedCueTier.startsWith("S_CLIMAX")) && it.aestheticScore < 0.65f }
+        val climaxPen = min(4.0f, climaxWeakCount * 2.0f)
+
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen)
             .roundToInt().coerceIn(0, 100)
 
         val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6"
@@ -251,9 +303,13 @@ object SelfReviewEngineV7 {
                 break
             }
 
-            // v12.0 Bottleneck-Targeted Diagnosis: pinpoint weakest pillar this round
+            // v16.0 Gatekeeper Director Prescription Diagnosis: pinpoint exact surgical fixes for this round!
+            val prescriptions = diagnosePrescriptions(bestDoc, bestReport)
             val bottleneck = when {
-                bestReport.adjSemanticDupCount > 0 -> "DUP"
+                DirectorRx.RX_TRANSIT_BLOAT in prescriptions -> "TRANSIT"
+                DirectorRx.RX_DEDUP_BATCH in prescriptions -> "DUP"
+                DirectorRx.RX_BG_WHIPLASH in prescriptions -> "WHIPLASH"
+                DirectorRx.RX_CLIMAX_UPGRADE in prescriptions -> "CLIMAX"
                 bestReport.breathingContrastPct < 55 -> "BREATH"
                 bestReport.scaleVarietyPct < 65 -> "SCALE"
                 bestReport.actionIntactPct < 90 -> "ACTION"
@@ -341,16 +397,26 @@ object SelfReviewEngineV7 {
                     }
                 }
 
-                // Candidate N (v15.0): Transit Bloat Trimmer & Hero Elastic Flex (caps crosswalk/transit <= 2.0s & gives saved time to Hero vistas!)
+                // Candidate N (v15.0): Transit Bloat Trimmer & Hero Elastic Flex (RX_TRANSIT_BLOAT)
                 val transitTrimmed = mutateTrimTransitAndFlexHero(baseDoc, taboo)
                 if (transitTrimmed != null) {
-                    candidates.add(Triple("$bPrefix${transitTrimmed.first}", "過場瘦身並延展正片黃金大景", transitTrimmed.second))
+                    candidates.add(Triple("$bPrefix${transitTrimmed.first}", "處方[過場瘦身]壓縮空過場並延展正片大景", transitTrimmed.second))
                 }
 
-                // Candidate O (v15.1): Person Background Whiplash Breaker (fixes Person(Bg A)->Person(Bg B) jumps like #2->#3 & #5->#6!)
-                val whiplashFixed = mutateBreakPersonBackgroundWhiplash(baseDoc, allSelects, taboo)
-                if (whiplashFixed != null) {
-                    candidates.add(Triple("$bPrefix${whiplashFixed.first}", "修復人物跨背景跳接(穿插定場空景)", whiplashFixed.second))
+                // Candidate O (v15.1): Person Background Whiplash Breaker (RX_BG_WHIPLASH)
+                if (DirectorRx.RX_BG_WHIPLASH in prescriptions) {
+                    val whiplashFixed = mutateBreakPersonBackgroundWhiplash(baseDoc, allSelects, taboo)
+                    if (whiplashFixed != null) {
+                        candidates.add(Triple("$bPrefix${whiplashFixed.first}", "處方[跨背景修復]穿插同站定場空景", whiplashFixed.second))
+                    }
+                }
+
+                // Candidate P (v16.0): Climax Crown Upgrade (RX_CLIMAX_UPGRADE — places S/A Crown Hero on Act-3 S-tier climax!)
+                if (DirectorRx.RX_CLIMAX_UPGRADE in prescriptions) {
+                    val climaxUp = mutateClimaxCrownUpgrade(baseDoc, allSelects, taboo)
+                    if (climaxUp != null) {
+                        candidates.add(Triple("$bPrefix${climaxUp.first}", "處方[副歌升級]高潮點換上皇冠主鏡", climaxUp.second))
+                    }
                 }
             }
 
@@ -410,7 +476,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -779,6 +845,53 @@ object SelfReviewEngineV7 {
         return null
     }
 
+    /**
+     * v16.0 Candidate P (RX_CLIMAX_UPGRADE):
+     * Pinpoints a weak clip (< 0.68 aesthetic) sitting on an Act-3 Chorus or S_CLIMAX beat,
+     * and upgrades it with the strongest S/A Crown Hero from the same chapter or chronological-safe unused bench
+     * while strictly respecting people/scenery parity!
+     */
+    private fun mutateClimaxCrownUpgrade(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 3) return null
+        val targetIdx = clips.indices.firstOrNull { idx ->
+            val c = clips[idx]
+            !isHardLocked(c) &&
+                (c.actLabel.contains("高潮") || c.matchedCueTier.startsWith("S_CLIMAX")) &&
+                c.aestheticScore < 0.68f
+        } ?: return null
+        val old = clips[targetIdx]
+        val usedVids = clips.map { it.videoId }.toSet()
+        val prev = clips.getOrNull(targetIdx - 1)
+        val next = clips.getOrNull(targetIdx + 1)
+        val loDay = min(prev?.dayIndex ?: old.dayIndex, next?.dayIndex ?: old.dayIndex)
+        val hiDay = max(prev?.dayIndex ?: old.dayIndex, next?.dayIndex ?: old.dayIndex)
+        val loGrp = min(prev?.sceneGroupId ?: old.sceneGroupId, next?.sceneGroupId ?: old.sceneGroupId)
+        val hiGrp = max(prev?.sceneGroupId ?: old.sceneGroupId, next?.sceneGroupId ?: old.sceneGroupId)
+
+        val benchHero = allSelects
+            .filter {
+                !it.excluded && it.videoId !in usedVids && !it.isAwkwardExpr &&
+                    !it.faceExpressionLabel.contains("閉眼") && !ChapterStoryPlanner.isTransitBroll(it) &&
+                    it.aestheticScore >= max(0.70f, old.aestheticScore + 0.06f) &&
+                    it.dayIndex in loDay..hiDay && it.sceneGroupId in loGrp..hiGrp &&
+                    "climax_${old.clipId}_${it.id}" !in taboo
+            }
+            .sortedWith(compareByDescending<SelectClip> { it.isTruePersonShot() == old.isTruePersonShot() }.thenByDescending { it.aestheticScore })
+            .firstOrNull()
+        if (benchHero != null) {
+            val key = "climax_${old.clipId}_${benchHero.id}"
+            val mut = clips.toMutableList()
+            mut[targetIdx] = replaceClipWithSelect(old, benchHero)
+            return key to doc.copy(clips = mut)
+        }
+        return null
+    }
+
     /** v14.0 Unified 10-Axis Swap Helper: replaces a TimelineClip with a bench SelectClip while copying 100% of 10-Axis DNA fields! */
     private fun replaceClipWithSelect(old: TimelineClip, rep: SelectClip): TimelineClip = old.copy(
         selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
@@ -830,14 +943,19 @@ object SelfReviewEngineV7 {
                 .minByOrNull { clips[it].aestheticScore } ?: return null
         }
         val old = clips[targetIdx]
+        val wantParity = old.isTruePersonShot()
         val strictChrono = doc.highlightOrderBias < 0.70f && doc.hookStyle != com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER
+        // v16.0 Strict Quota Parity Lock: prefer replacing people->people and scenery->scenery so user's slider NEVER drifts!
         val replacement = unused.firstOrNull { cand ->
+            val key = "swap_${old.clipId}_${cand.id}"
+            key !in taboo && cand.isTruePersonShot() == wantParity && cand.dayIndex == old.dayIndex && cand.sceneGroupId == old.sceneGroupId && cand.aestheticScore >= old.aestheticScore + 0.03f
+        } ?: unused.firstOrNull { cand ->
             val key = "swap_${old.clipId}_${cand.id}"
             key !in taboo && cand.dayIndex == old.dayIndex && cand.sceneGroupId == old.sceneGroupId && cand.aestheticScore >= old.aestheticScore + 0.03f
         } ?: if (!strictChrono) {
             unused.firstOrNull { cand ->
                 val key = "swap_${old.clipId}_${cand.id}"
-                key !in taboo && cand.aestheticScore >= old.aestheticScore + 0.08f
+                key !in taboo && cand.isTruePersonShot() == wantParity && cand.aestheticScore >= old.aestheticScore + 0.08f
             }
         } else null
         if (replacement == null) return null

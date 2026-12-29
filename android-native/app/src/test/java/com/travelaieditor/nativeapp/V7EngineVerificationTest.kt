@@ -1760,4 +1760,101 @@ class V7EngineVerificationTest {
         }
         assertFalse("v15.1 Candidate O must repair Person(Indoor G1)->Person(Outdoor G2) whiplash by promoting G2 establishing shot!", stillHasWhiplash)
     }
+
+    @Test
+    fun testV16_DynamicPercentilePyramidAdaptsToRainyLowScoreTrip() {
+        // Simulate an overcast/rainy trip where ALL clips have modest scores (0.40..0.62) — old hardcoded 0.68 threshold would leave S/A empty!
+        val rainyPool = (1..10).map { i ->
+            SelectClip(
+                id = "rain_$i", videoId = "vr_$i", uri = dummyUri, displayName = "rain_$i.mp4",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 3f, colorTag = ColorTag.BLUE, rollType = "B",
+                qualityScore = 0.55f, highlightScore = 0.40f + i * 0.022f, aestheticScore = 0.52f,
+                nimaScore10 = 3.8f + i * 0.12f, summary = "rain_$i"
+            )
+        }
+        val th = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.computeProjectTierThresholds(rainyPool)
+        val grades = rainyPool.map { com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.gradeClip(it, th) }
+        assertTrue("v16.0 Dynamic Percentile Pyramid must still crown Top-15% S_CROWN shots even on rainy overcast trips!", grades.any { it == com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.S_CROWN })
+        assertTrue("v16.0 Dynamic Percentile Pyramid must classify Core A_CORE shots!", grades.any { it == com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.A_CORE })
+    }
+
+    @Test
+    fun testV16_DynamicSliceBudgetHandlesFiveGoProLongVideosForTwoMinEdit() {
+        // Only 5 long 40s GoPro skiing videos, each with 4 distinct highlight slices = 20 total slices, target 16 clips!
+        val t0 = 1769904000000L
+        val pool = mutableListOf<SelectClip>()
+        for (v in 1..5) {
+            for (s in 0..3) {
+                pool.add(
+                    SelectClip(
+                        id = "gp_${v}_$s", videoId = "gopro_$v", uri = dummyUri, displayName = "gopro_$v.mp4",
+                        sourceDurationSec = 40f, inSec = s * 9f, outSec = s * 9f + 4f, peakSec = s * 9f + 2f,
+                        capturedAtMs = t0 + v * 60_000L + s * 9_000L, dayIndex = 1, sceneGroupId = 1,
+                        colorTag = ColorTag.BLUE, rollType = "B", shotScale = if (s % 2 == 0) ShotScale.WIDE else ShotScale.MEDIUM,
+                        qualityScore = 0.80f, highlightScore = 0.78f, aestheticScore = 0.78f,
+                        subjectType = SubjectType.NATURE_SCENERY, summary = "gp_${v}_$s"
+                    )
+                )
+            }
+        }
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = pool,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.15f,
+            targetClipCount = 16,
+            highlightOrderBias = 0.25f
+        )
+        assertTrue("v16.0 Dynamic Slice Budget must yield >= 14 slices from 5 long 40s GoPro videos (got ${plan.orderedClips.size})!", plan.orderedClips.size >= 14)
+    }
+
+    @Test
+    fun testV16_ScenarioAdaptiveRubricExemptsHighPeopleMvFromWhiplash() {
+        val clips = listOf(
+            TimelineClip(selectId = "p1", videoId = "v1", uri = dummyUri, displayName = "p1", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.CLOSE_UP, hasPeople = true, faceAreaRatio = 0.15f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, lightingMood = com.travelaieditor.nativeapp.model.LightingMood.INDOOR_WARM, coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f),
+            TimelineClip(selectId = "p2", videoId = "v2", uri = dummyUri, displayName = "p2", sourceDurationSec = 8f, inSec = 0f, outSec = 3.6f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.MEDIUM, hasPeople = true, faceAreaRatio = 0.15f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, lightingMood = com.travelaieditor.nativeapp.model.LightingMood.DAYLIGHT, coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f),
+            TimelineClip(selectId = "p3", videoId = "v3", uri = dummyUri, displayName = "p3", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 3, shotScale = ShotScale.CLOSE_UP, hasPeople = true, faceAreaRatio = 0.15f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, lightingMood = com.travelaieditor.nativeapp.model.LightingMood.NIGHT, coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f)
+        )
+        val vlogDoc = TimelineDoc(clips = clips, targetDurationSec = 10, peopleFocusBias = 0.40f, hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL)
+        val mvDoc = TimelineDoc(clips = clips, targetDurationSec = 10, peopleFocusBias = 0.80f, hookStyle = com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER)
+        val (vlogScore, _) = SelfReviewEngineV7.evaluateDiagnostics(vlogDoc, emptyList(), 10f)
+        val (mvScore, _) = SelfReviewEngineV7.evaluateDiagnostics(mvDoc, emptyList(), 10f)
+        assertTrue("v16.0 High-People MV/Montage must NOT be penalized for Match-Cut cross-background people cuts (mv=$mvScore > vlog=$vlogScore)!", mvScore > vlogScore)
+    }
+
+    @Test
+    fun testV16_DiegeticNoMusicRhythmPlansCutsFromNativeAudioAndActions() {
+        val clips = listOf(
+            TimelineClip(selectId = "d1", videoId = "vd1", uri = dummyUri, displayName = "laugh.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 3f, audioSceneTag = "laughter", nativeAudioPriority = true, coreStartSec = 0.5f, coreEndSec = 2.6f, actionHoldEndSec = 2.6f),
+            TimelineClip(selectId = "d2", videoId = "vd2", uri = dummyUri, displayName = "road.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 4f, clipTopSummary = "空斑馬線過場(70%)", storyRole = "CHAPTER_BRIDGE", coreStartSec = 0.5f, coreEndSec = 1.4f, actionHoldEndSec = 1.4f),
+            TimelineClip(selectId = "d3", videoId = "vd3", uri = dummyUri, displayName = "vista.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 4f, aestheticScore = 0.85f, coreStartSec = 0.5f, coreEndSec = 2.8f, actionHoldEndSec = 2.8f)
+        )
+        val doc = TimelineDoc(clips = clips, targetDurationSec = 9) // ZERO BGM!
+        val planned = BeatCutPlannerV7.planGlobalBeatCuts(doc, emptyList(), 9f)
+        assertTrue("v16.0 Diegetic No-Music Rhythm must align cuts even with ZERO BGM (aligned=${planned.alignedCuts})!", planned.alignedCuts >= 2)
+        assertTrue("Transit B-roll in no-music mode must still be capped <= 2.3s!", planned.timeline.clips[1].playDurationSec <= 2.3f)
+    }
+
+    @Test
+    fun testV16_DirectorPrescriptionsDiagnoseAndExecuteClimaxUpgrade() {
+        val clips = listOf(
+            TimelineClip(selectId = "c0", videoId = "vc0", uri = dummyUri, displayName = "open.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, aestheticScore = 0.82f, actLabel = "第1幕 開場建立", coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f),
+            TimelineClip(selectId = "c1", videoId = "vc1", uri = dummyUri, displayName = "weak_chorus.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3.6f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.MEDIUM, aestheticScore = 0.52f, actLabel = "第3幕 副歌高潮", matchedCueTier = "S_CLIMAX:drop", coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f),
+            TimelineClip(selectId = "c2", videoId = "vc2", uri = dummyUri, displayName = "outro.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3.2f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, aestheticScore = 0.84f, actLabel = "第4幕 餘韻收尾", coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f)
+        )
+        val bench = listOf(
+            SelectClip(
+                id = "crown_hero", videoId = "vcrown", uri = dummyUri, displayName = "crown_torii.mp4",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 3.6f, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.RED, rollType = "B", shotScale = ShotScale.MEDIUM,
+                qualityScore = 0.90f, highlightScore = 0.92f, aestheticScore = 0.92f, summary = "crown"
+            )
+        )
+        val doc = TimelineDoc(clips = clips, targetDurationSec = 10)
+        val (_, rep) = SelfReviewEngineV7.evaluateDiagnostics(doc, emptyList(), 10f)
+        val rx = SelfReviewEngineV7.diagnosePrescriptions(doc, rep)
+        assertTrue("Director Gatekeeper must prescribe RX_CLIMAX_UPGRADE for 0.52 aesthetic clip on S_CLIMAX!", SelfReviewEngineV7.DirectorRx.RX_CLIMAX_UPGRADE in rx)
+        val out = SelfReviewEngineV7.runClosedLoopReview(doc, bench, emptyList(), 10f, maxRounds = 8)
+        assertTrue("Co-Loop must execute RX_CLIMAX_UPGRADE and swap in crown_hero!", out.timeline.clips.any { it.videoId == "vcrown" })
+    }
 }

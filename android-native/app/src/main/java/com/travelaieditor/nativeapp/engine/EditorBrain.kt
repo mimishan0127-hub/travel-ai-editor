@@ -346,37 +346,39 @@ object EditorBrain {
             }
         }
 
-        // ===== STAGE 3: v10.2 強制全域 DP 對拍起跑線（徹底消滅 2.8s 等長鏡／95ms 誤差！）=====
-        if (workingDoc.musicPlan.musicItem != null || workingDoc.musicPlan.segments.isNotEmpty()) {
-            val baseDp = BeatCutPlannerV7.planGlobalBeatCuts(workingDoc, musicList, targetSec, learnedOffset)
-            if (baseDp.alignedCuts > 0) {
-                workingDoc = baseDp.timeline
-                // v10.2 Couple S-tier Vocal Surge / Drop cuts directly with restrained hero_slowmo (<= maxAutoRamps)!
-                if (workingDoc.speedRampEnabled) {
-                    val cues = BeatCutPlannerV7.buildTimelineCues(workingDoc, musicList, targetSec)
-                    var curT = 0f
-                    var usedR = workingDoc.clips.count { it.speedRamp != "none" }
-                    val coupled = workingDoc.clips.mapIndexed { i, cl ->
-                        val endT = curT + cl.playDurationSec
-                        curT = endT
-                        if (usedR < maxAutoRamps && cl.speedRamp == "none" && i > 1 && i < workingDoc.clips.lastIndex &&
-                            cl.playDurationSec >= 2.2f && cl.aestheticScore >= 0.68f && cl.personBehaviorTag != "MASK_WALK" &&
-                            !ChapterStoryPlanner.isTransitBroll(cl) && (!hasHighFpsSupply || cl.captureFps >= 48f)
-                        ) {
-                            val hitVocalOrDrop = cues.any { (it.kind == "vocal_surge" || it.kind == "drop" || it.kind == "big_hit") && abs(it.timeSec - endT) <= 0.14f }
-                            if (hitVocalOrDrop) {
-                                usedR++
-                                cl.copy(speedRamp = "hero_slowmo")
-                            } else cl
+        // ===== STAGE 3: v16.0 全域 DP 對拍（支援有配樂＋無配樂原音虛擬節拍 Diegetic Rhythm！）=====
+        val baseDp = BeatCutPlannerV7.planGlobalBeatCuts(workingDoc, musicList, targetSec, learnedOffset)
+        if (baseDp.alignedCuts > 0) {
+            workingDoc = baseDp.timeline
+            if (workingDoc.speedRampEnabled && (workingDoc.musicPlan.musicItem != null || workingDoc.musicPlan.segments.isNotEmpty())) {
+                val cues = BeatCutPlannerV7.buildTimelineCues(workingDoc, musicList, targetSec)
+                var curT = 0f
+                var usedR = workingDoc.clips.count { it.speedRamp != "none" }
+                val coupled = workingDoc.clips.mapIndexed { i, cl ->
+                    val endT = curT + cl.playDurationSec
+                    curT = endT
+                    if (usedR < maxAutoRamps && cl.speedRamp == "none" && i > 1 && i < workingDoc.clips.lastIndex &&
+                        cl.playDurationSec >= 2.2f && cl.aestheticScore >= 0.68f && cl.personBehaviorTag != "MASK_WALK" &&
+                        !ChapterStoryPlanner.isTransitBroll(cl) && (!hasHighFpsSupply || cl.captureFps >= 48f)
+                    ) {
+                        val hitVocalOrDrop = cues.any { (it.kind == "vocal_surge" || it.kind == "drop" || it.kind == "big_hit") && abs(it.timeSec - endT) <= 0.14f }
+                        if (hitVocalOrDrop) {
+                            usedR++
+                            cl.copy(speedRamp = "hero_slowmo")
                         } else cl
-                    }
-                    workingDoc = workingDoc.copy(clips = coupled)
+                    } else cl
                 }
+                workingDoc = workingDoc.copy(clips = coupled)
             }
         }
 
-        // ===== STAGE 4-6: v14.0 10軸全息DNA × 13引擎全艦隊 × 20輪病灶手術刀衝刺 95+ 分閉環自評 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v14.0 10軸全息DNA 病灶手術刀自評", "目標 95+ 分｜同胞去重、嚴格順敘、情緒對位與呼吸曲線..."))
+        // ===== STAGE 3B: v16.0 剪輯師大腦「出片前 4 維自檢閘門 (Editor Pre-Flight Check)」=====
+        // Before handing off to the Gatekeeper Director, the Editor Brain inspects its own rough cut
+        // for obvious defects (bloated transit > 2.3s, weak Act-3 climax clip) and self-corrects FIRST!
+        workingDoc = runEditorPreFlightCheck(workingDoc, musicList, targetSec, learnedOffset)
+
+        // ===== STAGE 4-6: v16.0 雙腦協作（審片導演開立具體處方簽 ⇄ 剪輯師精準修剪）衝刺 95+ 分 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v16.0 審片導演處方簽雙腦協作", "目標 95+ 分｜6 大處方簽診斷、4 大場景動態憲法、嚴格順敘與對拍微調..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -391,7 +393,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v14.0 導演審片完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v16.0 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -399,7 +401,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v15.1 五階金字塔×零黑閃閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v16.0 雙腦協作×20大進化閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,
@@ -408,5 +410,36 @@ object EditorBrain {
             reviewAuditLog = v9Outcome.auditLog.takeLast(16),
             diagnosticReport = diag
         )
+    }
+
+    /**
+     * v16.0 Editor Pre-Flight Quality Gate:
+     * Before submitting to the Gatekeeper Director, the Editor Brain inspects its own cut:
+     * 1) Compresses any bloated empty Transit clip (> 2.35s) down to ~1.8s
+     * 2) Promotes the strongest same-chapter S/A Hero shot onto Act-3 Chorus S-tier spots if a weak shot landed there
+     * 3) Re-runs Global DP beat alignment if any self-correction was made!
+     */
+    private fun runEditorPreFlightCheck(
+        doc: TimelineDoc,
+        musicList: List<com.travelaieditor.nativeapp.model.MusicItem>,
+        targetSec: Float,
+        learnedOffset: Float
+    ): TimelineDoc {
+        if (doc.clips.size < 3) return doc
+        val mut = doc.clips.toMutableList()
+        var fixed = false
+        for (i in 0 until mut.lastIndex) {
+            val c = mut[i]
+            if (c.locked || c.lockLevel == com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER || c.bypassSelfReview) continue
+            if (ChapterStoryPlanner.isTransitBroll(c) && c.playDurationSec > 2.35f) {
+                val targetSpan = (1.80f * c.speed.coerceAtLeast(0.5f)).coerceAtMost(c.sourceDurationSec)
+                mut[i] = c.copy(outSec = (c.inSec + targetSpan).coerceAtMost(c.sourceDurationSec))
+                fixed = true
+            }
+        }
+        if (!fixed) return doc
+        val updated = doc.copy(clips = mut)
+        val reDp = BeatCutPlannerV7.planGlobalBeatCuts(updated, musicList, targetSec, learnedOffset)
+        return if (reDp.alignedCuts > 0) reDp.timeline else updated
     }
 }

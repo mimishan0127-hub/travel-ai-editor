@@ -142,13 +142,48 @@ object ChapterStoryPlanner {
         )
     }
 
+    /** v16.0 6-Grade Human-Director Scale (S極好 / A很好 / B好 / C尚可 / T過場用 / X不可用) */
+    enum class EditorialGrade(val tierRank: Int, val labelZh: String) {
+        S_CROWN(1, "S極好"),
+        A_CORE(2, "A很好"),
+        B_SUPPORT(3, "B好"),
+        C_RESERVE(4, "C尚可"),
+        T_TRANSIT(5, "T過場"),
+        X_REJECT(6, "X不可用")
+    }
+
+    /** v16.0 Project-Relative Percentile Thresholds: adapts automatically to sunny, rainy, night, snow, or indoor shoots! */
+    data class ProjectTierThresholds(
+        val p85: Float = 0.78f,
+        val p55: Float = 0.66f,
+        val p25: Float = 0.54f,
+        val p10: Float = 0.44f,
+        val nimaP75: Float = 5.0f,
+        val nimaP50: Float = 4.4f
+    )
+
+    fun computeProjectTierThresholds(usable: List<SelectClip>): ProjectTierThresholds {
+        if (usable.isEmpty()) return ProjectTierThresholds()
+        val hs = usable.map { it.highlightScore }.sorted()
+        fun pct(sorted: List<Float>, frac: Float): Float =
+            sorted[((sorted.size - 1) * frac).roundToInt().coerceIn(0, sorted.lastIndex)]
+        val nimas = usable.mapNotNull { it.nimaScore10.takeIf { v -> v > 0f } }.sorted()
+        return ProjectTierThresholds(
+            p85 = pct(hs, 0.85f),
+            p55 = pct(hs, 0.55f),
+            p25 = pct(hs, 0.25f),
+            p10 = pct(hs, 0.10f),
+            nimaP75 = if (nimas.isNotEmpty()) pct(nimas, 0.75f) else 5.0f,
+            nimaP50 = if (nimas.isNotEmpty()) pct(nimas, 0.50f) else 4.4f
+        )
+    }
+
     /**
-     * v15.1 Smart Empty-Road Transit Classifier (Nuanced Crosswalk / Street Rule!):
-     * Exempts ANY dynamic/cinematic street shot that features:
-     *  - Protagonist people or group interaction (isPersonShot / isGroupHero)
-     *  - Animal hero crossing (isAnimalHero — e.g. Nara deer, street cat!)
-     *  - High-aesthetic / timelapse / golden-hour / night traffic light-trails (TIMELAPSE, emotionalEnergy >= 0.65, or strong aesthetic!)
-     * Only genuinely empty/plain roads, corridors, stairs, or blank waiting crosswalks are capped at <= 2.25s!
+     * v16.0 Physics-Based Information-Density Transit Gate (Zero Keyword-Only Bias!):
+     * Exempts ANY shot that has real editorial signal:
+     *  - Protagonist people, group interaction, animal hero, hand action pose, or readable sign text
+     *  - High aesthetics (>= project nimaP50 & aesthetic >= 0.68), TIMELAPSE, emotionalEnergy >= 0.62, or Golden/Night glow!
+     * Only genuinely low-information empty roads, waiting crosswalks, corridors, or stairs are capped at <= 2.25s!
      */
     fun isTransitBroll(
         storyRole: String,
@@ -161,11 +196,17 @@ object ChapterStoryPlanner {
         captureGrammar: String = "STANDARD",
         lightingMood: LightingMood = LightingMood.DAYLIGHT,
         emotionalEnergy: Float = 0.5f,
-        aestheticScore: Float = 0.6f
+        aestheticScore: Float = 0.6f,
+        hasActionPose: Boolean = false,
+        detectedSignText: String = "",
+        nimaScore10: Float = 0f,
+        nimaP50: Float = 4.4f
     ): Boolean {
-        if (isPersonShot || isAnimalHero || isGroupHero) return false
-        if (captureGrammar == "TIMELAPSE" || emotionalEnergy >= 0.65f) return false
-        if ((lightingMood == LightingMood.GOLDEN_HOUR || lightingMood == LightingMood.NIGHT) && aestheticScore >= 0.68f) return false
+        if (isPersonShot || isAnimalHero || isGroupHero || hasActionPose) return false
+        if (detectedSignText.isNotBlank() && aestheticScore >= 0.60f) return false
+        if (captureGrammar == "TIMELAPSE" || emotionalEnergy >= 0.62f) return false
+        if ((lightingMood == LightingMood.GOLDEN_HOUR || lightingMood == LightingMood.NIGHT) && aestheticScore >= 0.66f) return false
+        if (nimaScore10 > 0f && nimaScore10 >= nimaP50 && aestheticScore >= 0.72f) return false
         if (storyRole == "CHAPTER_BRIDGE") return true
         if (subjectType == SubjectType.TRANSPORT_RIDE && aestheticScore < 0.72f) return true
         val txt = "$clipTopSummary $subClusterTag"
@@ -176,39 +217,52 @@ object ChapterStoryPlanner {
         return transitKeywords.any { txt.contains(it) }
     }
 
-    fun isTransitBroll(c: SelectClip): Boolean = isTransitBroll(
+    fun isTransitBroll(c: SelectClip, nimaP50: Float = 4.4f): Boolean = isTransitBroll(
         c.storyRole, c.subjectType, c.clipTopSummary, c.subClusterTag, c.isTruePersonShot(),
-        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy, c.aestheticScore
+        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy,
+        c.aestheticScore, c.hasActionPose, c.detectedSignText, c.nimaScore10, nimaP50
     )
 
-    fun isTransitBroll(c: com.travelaieditor.nativeapp.model.TimelineClip): Boolean = isTransitBroll(
+    fun isTransitBroll(c: com.travelaieditor.nativeapp.model.TimelineClip, nimaP50: Float = 4.4f): Boolean = isTransitBroll(
         c.storyRole, c.subjectType, c.clipTopSummary, "", c.isTruePersonShot(),
-        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy, c.aestheticScore
+        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy,
+        c.aestheticScore, c.hasActionPose, c.detectedSignText, c.nimaScore10, nimaP50
     )
 
     /**
-     * v15.1 5-Tier Editorial Priority Pyramid (T1 Crown Hero .. T5 Reserve Vault) driven by 10-Axis DNA:
-     * 1 = Crown Hero (NIMA Top-25% / REVEAL_ARC / Animal / Group / Laughter / Red Tag, zero defects)
-     * 2 = Core Feature (highlight >= 0.68, clean non-transit)
-     * 3 = Solid Support (highlight >= 0.56, clean non-transit)
-     * 4 = Ambient / Transit (empty transit B-roll or secondary highlight >= 0.48)
-     * 5 = Reserve Vault (usable clean fallback footage for 3-5 min long edits & extreme ratios!)
+     * v16.0 Project-Relative 6-Grade Classifier (S/A/B/C/T/X):
+     * Works identically on sunny Kyoto, rainy overcast days, dim izakayas, and bright ski slopes!
      */
-    fun editorialTierOf(c: SelectClip, nimaP75: Float = 5.0f): Int {
-        val isTransit = isTransitBroll(c)
+    fun gradeClip(c: SelectClip, th: ProjectTierThresholds = ProjectTierThresholds()): EditorialGrade {
+        if (c.excluded || c.subjectType == SubjectType.NO_SUBJECT_DEFECT) return EditorialGrade.X_REJECT
+        val isTransit = isTransitBroll(c, th.nimaP50)
         val hasSoftFlaw = c.personBehaviorTag == "MASK_WALK" || c.isAwkwardExpr || c.faceExpressionLabel.contains("閉眼")
         return when {
-            c.mustInclude -> 1
-            !isTransit && !hasSoftFlaw && (
+            c.mustInclude -> EditorialGrade.S_CROWN
+            isTransit -> EditorialGrade.T_TRANSIT
+            !hasSoftFlaw && (
                 c.colorTag == ColorTag.RED ||
-                    (c.nimaScore10 > 0f && c.nimaScore10 >= nimaP75) ||
+                    c.highlightScore >= th.p85 ||
+                    (c.nimaScore10 > 0f && c.nimaScore10 >= th.nimaP75) ||
                     c.trajectoryType == "REVEAL_ARC" ||
                     c.isGroupHero || c.isAnimalHero || c.audioSceneTag == "laughter"
-                ) -> 1
-            !isTransit && !hasSoftFlaw && c.highlightScore >= 0.68f -> 2
-            !isTransit && c.highlightScore >= 0.56f -> 3
-            isTransit || c.highlightScore >= 0.48f -> 4
-            else -> 5
+                ) -> EditorialGrade.S_CROWN
+            !hasSoftFlaw && c.highlightScore >= th.p55 -> EditorialGrade.A_CORE
+            c.highlightScore >= th.p25 -> EditorialGrade.B_SUPPORT
+            else -> EditorialGrade.C_RESERVE
+        }
+    }
+
+    /** Backward-compatible 1..5 tier rank wrapper backed by v16.0 Project-Relative 6-Grade Pyramid! */
+    fun editorialTierOf(c: SelectClip, nimaP75: Float = 5.0f): Int {
+        val g = gradeClip(c, ProjectTierThresholds(p85 = 0.80f, p55 = 0.68f, p25 = 0.56f, p10 = 0.48f, nimaP75 = nimaP75))
+        return when (g) {
+            EditorialGrade.S_CROWN -> 1
+            EditorialGrade.A_CORE -> 2
+            EditorialGrade.B_SUPPORT -> 3
+            EditorialGrade.T_TRANSIT -> 4
+            EditorialGrade.C_RESERVE -> if (c.highlightScore >= 0.48f) 4 else 5
+            EditorialGrade.X_REJECT -> 5
         }
     }
 
@@ -365,11 +419,9 @@ object ChapterStoryPlanner {
                     (c.shotScale == ShotScale.CLOSE_UP && c.audioSceneTag != "laughter" && !c.hasActionPose && c.motionScore > 0.36f)
                 )
 
-        // v10.2 Project-Relative NIMA 75th-Percentile Threshold (adapts automatically to real phone footage range!)
-        val nimaSorted = usable.mapNotNull { it.nimaScore10.takeIf { v -> v > 0f } }.sorted()
-        val nimaP75 = if (nimaSorted.isNotEmpty()) {
-            nimaSorted[((nimaSorted.size - 1) * 0.75f).roundToInt().coerceIn(0, nimaSorted.lastIndex)]
-        } else 5.0f
+        // v16.0 Project-Relative Percentile Thresholds (adapts automatically to sunny, rainy, dim night, or snow!)
+        val projTh = computeProjectTierThresholds(usable)
+        val nimaP75 = projTh.nimaP75
 
         // v11.0 Orientation-Aware Smart Selection:
         // Prefer 9:16/3:4 clips when exporting 9:16, and 16:9/4:3 clips when exporting 16:9;
@@ -381,23 +433,23 @@ object ChapterStoryPlanner {
         val matchingOrientCount = usable.count { isOrientationMatch(it) }
         val orientBonus = if (matchingOrientCount >= (wantTotal * 0.50f).roundToInt().coerceAtLeast(2)) 0.36f else 0.14f
 
-        // v15.1 5-Tier Client-Intent Waterfall Scoring:
-        // Strictly prioritizes T1 -> T2 -> T3 of the user's primary intent (scenery vs people) BEFORE T4/T5 Reserve Vault,
-        // and strongly prefers T1 Crown highlights for the secondary-intent quota!
+        // v16.0 6-Grade Project-Relative Waterfall Scoring (S -> A -> B -> C -> T):
+        // Strictly prioritizes S -> A -> B of the user's primary intent BEFORE C Reserve Vault / T Transit!
         fun seededScore(c: SelectClip): Float {
             var base = editorialScore(c, theme, nimaP75)
-            val tier = editorialTierOf(c, nimaP75)
+            val grade = gradeClip(c, projTh)
             val isP = isPersonShot(c)
             val isPrimaryIntent = (peopleBias <= 0.42f && !isP) || (peopleBias >= 0.58f && isP)
-            base += when (tier) {
-                1 -> if (isPrimaryIntent) 0.28f else 0.22f
-                2 -> if (isPrimaryIntent) 0.16f else 0.08f
-                3 -> if (isPrimaryIntent) 0.06f else 0.0f
-                4 -> -0.08f
-                else -> -0.16f // T5 Reserve Vault only steps in when T1-T4 are exhausted!
+            base += when (grade) {
+                EditorialGrade.S_CROWN -> if (isPrimaryIntent) 0.30f else 0.24f
+                EditorialGrade.A_CORE -> if (isPrimaryIntent) 0.18f else 0.10f
+                EditorialGrade.B_SUPPORT -> if (isPrimaryIntent) 0.06f else 0.0f
+                EditorialGrade.T_TRANSIT -> -0.10f
+                EditorialGrade.C_RESERVE -> -0.16f // Reserve Vault steps in cleanly when S-B are exhausted!
+                EditorialGrade.X_REJECT -> -1.0f
             }
             if (!isPrimaryIntent && c.personBehaviorTag == "MASK_WALK") {
-                base -= 0.18f // Never waste scarce secondary people quota on masked walking selfies when T1 smiles exist!
+                base -= 0.18f // Never waste scarce secondary people quota on masked walking selfies when S/A smiles exist!
             }
             if (isOrientationMatch(c)) base += orientBonus
             if (variationSeed > 0) {
@@ -495,21 +547,24 @@ object ChapterStoryPlanner {
                     ((!p && needScenery) || (p && needPeople)) && chosenSoFar.none { it.id == c.id }
                 }
                 .sortedByDescending { seededScore(it) }
+            val uniqueVideoCount = usable.map { it.videoId }.distinct().size.coerceAtLeast(1)
+            val ratioBudget = kotlin.math.ceil(wantTotal.toFloat() / uniqueVideoCount.toFloat()).toInt().coerceIn(2, 6)
             for (cand in secondaryCands) {
                 if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
                 val p = isPersonShot(cand)
                 if (p && pickedPeopleCnt >= effWantPeople) continue
                 if (!p && pickedSceneryCnt >= effWantScenery) continue
-                // v15.0 Reserve Vault Escalation for Long Edits (2-5 min):
-                // Allow up to 2 slices/video normally, or 3 slices on long >=14s videos when scarce scenery is needed!
+                // v16.0 Dynamic Per-Video Slice Budget + Raw-Footage Re-Mining:
+                // Adapts seamlessly from 53 Kyoto clips (max 2-3 slices) to 5 long 40s GoPro one-takes (up to 6 slices)!
                 val sameVidClips = chosenSoFar.filter { it.videoId == cand.videoId }
-                val maxSlicesForVid = if (!p && needScenery && cand.sourceDurationSec >= 14f && availScenerySupply < wantTotal) 3 else 2
+                val longTakeExtra = if (cand.sourceDurationSec >= 24f) 1 else 0
+                val maxSlicesForVid = max(ratioBudget + longTakeExtra, if (!p && needScenery && cand.sourceDurationSec >= 14f && availScenerySupply < wantTotal) 3 else 2)
                 if (sameVidClips.size >= maxSlicesForVid) continue
                 val farEnough = sameVidClips.all { abs(it.inSec - cand.inSec) >= 3.2f }
                 val chIdx = chaptersChrono.indexOfFirst { ch -> ch.any { it.dayIndex == cand.dayIndex && it.sceneGroupId == cand.sceneGroupId } }
                     .coerceIn(0, numChapters - 1)
                 val otherVidsInChapter = chosenByChapter[chIdx].map { it.videoId }.distinct().count { it != cand.videoId }
-                val allowUnbuffered = (peopleBias <= 0.25f && !p) || otherVidsInChapter >= 1
+                val allowUnbuffered = (peopleBias <= 0.25f && !p) || otherVidsInChapter >= 1 || uniqueVideoCount <= (wantTotal / 2)
                 if (farEnough && (sameVidClips.isEmpty() || allowUnbuffered)) {
                     chosenByChapter[chIdx].add(cand)
                     chosenSoFar.add(cand)
@@ -584,11 +639,19 @@ object ChapterStoryPlanner {
                     } else {
                         orderWithinChapterGrammar(chClips, theme, ::seededScore)
                     }.toMutableList()
-                    // v15.0 Establishing-Before-Person Rule: if a chapter opens with a person shot, promote the best
-                    // Wide/Landmark establishing shot of THAT SAME chapter to index 0 so the audience sees WHERE we are first!
+                    // v16.0 Scenario-Adaptive Spatial Anchor Rule:
+                    // TRAVEL/ATTRACTION opens chapter with Wide Landmark; FOOD_EXPLORE allows Food/Sign anchor; FRIENDS/EVENT allows Group anchor!
                     if (baseCh.size >= 2 && isPersonShot(baseCh[0]) && !baseCh[0].mustInclude && peopleBias < 0.85f) {
-                        val estIdx = (1 until baseCh.size).firstOrNull { j ->
-                            !isPersonShot(baseCh[j]) && !isTransitBroll(baseCh[j]) && baseCh[j].shotScale == ShotScale.WIDE
+                        val estIdx = when (theme) {
+                            ContentTheme.FOOD_EXPLORE -> (1 until baseCh.size).firstOrNull { j ->
+                                !isPersonShot(baseCh[j]) && (baseCh[j].subjectType == SubjectType.FOOD_SHOP || baseCh[j].detectedSignText.isNotBlank() || baseCh[j].shotScale == ShotScale.WIDE)
+                            }
+                            ContentTheme.FRIENDS_HANGOUT, ContentTheme.EVENT_RECORD -> (1 until baseCh.size).firstOrNull { j ->
+                                baseCh[j].isGroupHero || (!isPersonShot(baseCh[j]) && baseCh[j].shotScale == ShotScale.WIDE)
+                            }
+                            else -> (1 until baseCh.size).firstOrNull { j ->
+                                !isPersonShot(baseCh[j]) && !isTransitBroll(baseCh[j], projTh.nimaP50) && baseCh[j].shotScale == ShotScale.WIDE
+                            }
                         } ?: (1 until baseCh.size).firstOrNull { j -> !isPersonShot(baseCh[j]) }
                         if (estIdx != null) {
                             val est = baseCh.removeAt(estIdx)

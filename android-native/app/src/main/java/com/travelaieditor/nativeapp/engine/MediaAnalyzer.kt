@@ -495,7 +495,8 @@ object MediaAnalyzer {
                         visualLuminance = depthComp.visualLuminance,
                         clipTopSummary = clipZeroShot.top3Summary,
                         faceExpressionLabel = faceExpr.expressionLabel,
-                        nimaScore10 = if (nimaRes.usedNimaModel) nimaRes.meanScore10 else 0f
+                        nimaScore10 = if (nimaRes.usedNimaModel) nimaRes.meanScore10 else 0f,
+                        sourceAspectRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.5f)
                     )
                 )
             }

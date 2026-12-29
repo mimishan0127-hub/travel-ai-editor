@@ -130,12 +130,11 @@ fun DirectorAndMusicPanel(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (doc.muteAllOriginalAudio) "🔇 已全片關閉原片聲音（純配樂）" else "🔊 目前保留原片環境音／人聲",
+                        if (doc.muteAllOriginalAudio) "🔇 已全片關閉原片聲音（純配樂）" else "🔊 保留原片環境音／人聲",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (doc.muteAllOriginalAudio) Color(0xFFFCA5A5) else TextPrimary
                     )
-                    Text("一鍵靜音所有影片原聲，只保留背景配樂", fontSize = 10.sp, color = MutedText)
                 }
                 StudioPill(
                     label = if (doc.muteAllOriginalAudio) "已靜音" else "關閉原音",
@@ -340,7 +339,7 @@ private fun AiDirectorSection(
                     }
                 }
 
-                Text("🎵 音樂節奏密度（依配樂拍子決定鏡數與下刀快慢）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Text("🎵 音樂節奏密度", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -354,16 +353,8 @@ private fun AiDirectorSection(
                         )
                     }
                 }
-                val pacingHint = when (doc.pacingDensity) {
-                    PacingDensity.ULTRA_SLOW -> "慢節奏電影長鏡：每鏡約 4.5～6.0s，留白呼吸感最強"
-                    PacingDensity.RELAXED -> "舒緩散步節奏：每鏡約 3.4～4.5s，適合風景與治癒系"
-                    PacingDensity.BALANCED -> "黃金 Reels 節奏：每鏡約 2.2～3.4s，快慢交替最耐看"
-                    PacingDensity.DYNAMIC -> "動感探店節奏：每鏡約 1.5～2.3s，畫面轉換明快"
-                    PacingDensity.MUSIC_DRIVEN -> "高密度鼓點快剪：每鏡約 1.0～1.6s，緊貼重拍爆發"
-                }
-                Text("↳ $pacingHint", fontSize = 10.sp, color = TealAccent)
 
-                Text("🥁 聽歌卡點模式（鼓點／頓點／大小聲轉換）", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Text("🥁 聽歌卡點模式", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -377,13 +368,6 @@ private fun AiDirectorSection(
                         )
                     }
                 }
-                val beatHint = when (doc.beatCutMode) {
-                    BeatCutMode.SMOOTH -> "依整齊樂句與弱拍平滑換場，適合溫柔抒情配樂"
-                    BeatCutMode.DRUM_HITS -> "優先鎖定低音大鼓(咚)與小鼓(噠)真實瞬態切點"
-                    BeatCutMode.DYNAMIC_STUTTER -> "強制鎖定「音樂突然安靜的頓點」與「前奏→副歌大小聲暴增點」換場！"
-                    BeatCutMode.RAPID_BURST -> "偵測到密集連擊鼓點時，自動觸發 3 連切快閃爆發"
-                }
-                Text("↳ $beatHint", fontSize = 10.sp, color = AmberAccent)
 
                 // v7.0 Auto-Remix (Edit-to-Length) + v7 20ms High-Res Music Re-Analysis
                 Row(
@@ -1437,8 +1421,8 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
             }
         }
 
-        // Background Style + Bold
-        Text("底色樣式", fontSize = 11.sp, color = MutedText)
+        // v11.0 Background Style (with Neon Glow & Gold Gradient!)
+        Text("質感樣式", fontSize = 11.sp, color = MutedText)
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1448,6 +1432,8 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
                 "pill_dark" to "黑膠囊",
                 "pill_light" to "白膠囊",
                 "outline" to "黑描邊",
+                "neon_glow" to "✨ 霓虹發光",
+                "gold_gradient" to "👑 金色漸層",
                 "none" to "無底"
             ).forEach { (id, lbl) ->
                 StudioPill(
@@ -1457,18 +1443,47 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
                         vm.updateTimeline { cur ->
                             cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(bgStyle = id) else it })
                         }
-                    }
+                    },
+                    accentColor = if (id == "gold_gradient" || id == "neon_glow") AmberAccent else TealAccent
+                )
+            }
+        }
+
+        // v11.0 5-Step Font Weight (細 / 標準 / 中 / 粗 / 特粗) + Italic
+        Text("字重與斜體", fontSize = 11.sp, color = MutedText)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                300 to "細體",
+                400 to "標準",
+                500 to "中粗",
+                700 to "粗體",
+                900 to "特粗"
+            ).forEach { (w, lbl) ->
+                StudioPill(
+                    label = lbl,
+                    selected = selectedOv.fontWeight == w,
+                    onClick = {
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map {
+                                if (it.id == selectedOv.id) it.copy(fontWeight = w, bold = w >= 600) else it
+                            })
+                        }
+                    },
+                    accentColor = TealAccent
                 )
             }
             StudioPill(
-                label = if (selectedOv.bold) "B 粗體" else "細體",
-                selected = selectedOv.bold,
+                label = if (selectedOv.italic) "I 斜體開" else "I 斜體",
+                selected = selectedOv.italic,
                 onClick = {
                     vm.updateTimeline { cur ->
-                        cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(bold = !it.bold) else it })
+                        cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(italic = !it.italic) else it })
                     }
                 },
-                accentColor = TealAccent
+                accentColor = BlueAccent
             )
         }
 
@@ -1503,21 +1518,74 @@ private fun ReelsOverlaysPanel(state: StudioUiState, vm: StudioViewModel) {
             }
         }
 
-        Text("字體大小：${selectedOv.fontSizePct.toInt()}%", fontSize = 11.sp, color = MutedText)
-        Slider(
-            value = selectedOv.fontSizePct.coerceIn(50f, 220f),
-            onValueChange = { sz ->
-                vm.updateTimeline { cur ->
-                    cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(fontSizePct = sz) else it })
-                }
-            },
-            valueRange = 50f..220f,
-            colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
-        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("字體大小：${selectedOv.fontSizePct.toInt()}%", fontSize = 11.sp, color = MutedText)
+                Slider(
+                    value = selectedOv.fontSizePct.coerceIn(50f, 220f),
+                    onValueChange = { sz ->
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(fontSizePct = sz) else it })
+                        }
+                    },
+                    valueRange = 50f..220f,
+                    colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text("字距：${"%.2f".format(selectedOv.letterSpacingEm)}em", fontSize = 11.sp, color = MutedText)
+                Slider(
+                    value = selectedOv.letterSpacingEm.coerceIn(-0.04f, 0.35f),
+                    onValueChange = { ls ->
+                        vm.updateTimeline { cur ->
+                            cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(letterSpacingEm = ls) else it })
+                        }
+                    },
+                    valueRange = -0.04f..0.35f,
+                    colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
+                )
+            }
+        }
 
-        // Text Card Timing (Start + Duration) & Entrance/Exit Transition Effects!
+        // v11.0 Quick-Apply Text Track Timing Pills + Fine Sliders
         val filmMax = max(10f, doc.totalPlaySec)
         val durLabel = if (selectedOv.durationSec <= 0.05f) "全片常駐" else "持續 ${"%.1f".format(selectedOv.durationSec)} 秒"
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StudioPill(
+                label = "全片常駐",
+                selected = selectedOv.startSec <= 0.05f && selectedOv.durationSec <= 0.05f,
+                onClick = {
+                    vm.updateTimeline { cur ->
+                        cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(startSec = 0f, durationSec = 0f) else it })
+                    }
+                },
+                accentColor = TealAccent
+            )
+            StudioPill(
+                label = "片頭 3 秒",
+                selected = selectedOv.startSec <= 0.05f && kotlin.math.abs(selectedOv.durationSec - 3f) < 0.2f,
+                onClick = {
+                    vm.updateTimeline { cur ->
+                        cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(startSec = 0f, durationSec = 3f) else it })
+                    }
+                },
+                accentColor = BlueAccent
+            )
+            StudioPill(
+                label = "片尾 3 秒",
+                selected = selectedOv.startSec >= max(0f, filmMax - 3.5f) && selectedOv.durationSec > 0.1f,
+                onClick = {
+                    val s = max(0f, filmMax - 3f)
+                    vm.updateTimeline { cur ->
+                        cur.copy(overlays = cur.overlays.map { if (it.id == selectedOv.id) it.copy(startSec = s, durationSec = 3f) else it })
+                    }
+                },
+                accentColor = AmberAccent
+            )
+        }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("出現時間：${"%.1f".format(selectedOv.startSec)}s", fontSize = 11.sp, color = MutedText)

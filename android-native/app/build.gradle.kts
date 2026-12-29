@@ -11,8 +11,8 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 102
-        versionName = "10.2.0"
+        versionCode = 110
+        versionName = "11.0.0"
         ndk {
             // All modern flagship & mid-range Android devices (Snapdragon, Dimensity, Tensor, Exynos)
             abiFilters += listOf("arm64-v8a")
@@ -92,6 +92,8 @@ dependencies {
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // v11.0 Pure-Java LAME MP3 Encoder (ZERO native .so conflict, exports standard .mp3 directly!)
+    implementation("de.sciss:jump3r:1.0.5")
 
     // Automated Unit Testing (v8.0 Regression & Flagship Verification Suite)
     testImplementation("junit:junit:4.13.2")

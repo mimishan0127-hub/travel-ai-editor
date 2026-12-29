@@ -19,8 +19,9 @@ import kotlin.math.max
 object TextOverlayRenderer {
     private val typefaceCache = mutableMapOf<String, Typeface>()
 
-    fun resolveTypeface(context: Context, fontId: String, bold: Boolean): Typeface {
-        val key = "$fontId|$bold"
+    fun resolveTypeface(context: Context, fontId: String, bold: Boolean, weight: Int = if (bold) 700 else 400, italic: Boolean = false): Typeface {
+        val safeW = weight.coerceIn(200, 900)
+        val key = "$fontId|$safeW|$italic"
         typefaceCache[key]?.let { return it }
 
         val preset = StudioCatalogs.FONTS.firstOrNull { it.id == fontId }
@@ -35,9 +36,64 @@ object TextOverlayRenderer {
         } catch (_: Exception) {
             Typeface.SANS_SERIF
         }
-        val finalTf = if (bold) Typeface.create(base, Typeface.BOLD) else base
+        val finalTf = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            Typeface.create(base, safeW, italic)
+        } else {
+            val style = when {
+                safeW >= 600 && italic -> Typeface.BOLD_ITALIC
+                safeW >= 600 -> Typeface.BOLD
+                italic -> Typeface.ITALIC
+                else -> Typeface.NORMAL
+            }
+            Typeface.create(base, style)
+        }
         typefaceCache[key] = finalTf
         return finalTf
+    }
+
+    private fun configureRichTextPaint(paint: Paint, ov: TextOverlayLayer, textPx: Float, alpha: Float, cx: Float, cy: Float) {
+        val alphaInt = (alpha * 255f).toInt().coerceIn(0, 255)
+        paint.textSize = textPx
+        paint.color = ov.colorHex.toInt()
+        paint.alpha = alphaInt
+        paint.textAlign = Paint.Align.CENTER
+        paint.letterSpacing = ov.letterSpacingEm.coerceIn(0f, 0.35f)
+        // v11.0 True Thin / Medium / Bold / ExtraBold visual weight synthesis for single-weight .ttf fonts!
+        when {
+            ov.fontWeight >= 850 -> {
+                paint.isFakeBoldText = true
+                paint.style = Paint.Style.FILL_AND_STROKE
+                paint.strokeWidth = max(1.6f, textPx * 0.045f)
+            }
+            ov.fontWeight >= 650 -> {
+                paint.isFakeBoldText = true
+                paint.style = Paint.Style.FILL_AND_STROKE
+                paint.strokeWidth = max(0.9f, textPx * 0.022f)
+            }
+            ov.fontWeight >= 500 -> {
+                paint.isFakeBoldText = false
+                paint.style = Paint.Style.FILL_AND_STROKE
+                paint.strokeWidth = max(0.5f, textPx * 0.010f)
+            }
+            else -> {
+                paint.isFakeBoldText = false
+                paint.style = Paint.Style.FILL
+                paint.strokeWidth = 0f
+            }
+        }
+        when (ov.bgStyle) {
+            "shadow" -> paint.setShadowLayer(textPx * 0.16f, 0f, textPx * 0.06f, Color.argb((215 * alpha).toInt(), 0, 0, 0))
+            "neon_glow" -> paint.setShadowLayer(textPx * 0.28f, 0f, 0f, ov.colorHex.toInt())
+            "gold_gradient" -> {
+                paint.shader = android.graphics.LinearGradient(
+                    cx - textPx * 3f, cy - textPx, cx + textPx * 3f, cy + textPx,
+                    intArrayOf(0xFFFFF3C4.toInt(), 0xFFF5B942.toInt(), 0xFFD97706.toInt()),
+                    null,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                paint.setShadowLayer(textPx * 0.14f, 0f, textPx * 0.05f, Color.argb((190 * alpha).toInt(), 0, 0, 0))
+            }
+        }
     }
 
     fun renderOverlaysBitmap(
@@ -63,23 +119,17 @@ object TextOverlayRenderer {
         for (ov in active) {
             val baseRatio = roleBaseRatio[ov.role] ?: 0.028f
             val textPx = max(18f, height * baseRatio * (ov.fontSizePct / 100f))
-            val tf = resolveTypeface(context, ov.fontId, ov.bold || ov.role == "title")
-
+            val tf = resolveTypeface(context, ov.fontId, ov.bold || ov.role == "title", ov.fontWeight, ov.italic)
+            val cx = width * (ov.posXPct.coerceIn(5f, 95f) / 100f)
+            val cy = height * (ov.posYPct.coerceIn(5f, 95f) / 100f)
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = tf
-                textSize = textPx
-                color = ov.colorHex.toInt()
-                textAlign = Paint.Align.CENTER
-                if (ov.bgStyle == "shadow") {
-                    setShadowLayer(textPx * 0.16f, 0f, textPx * 0.06f, Color.argb(215, 0, 0, 0))
-                }
             }
+            configureRichTextPaint(textPaint, ov, textPx, 1f, cx, cy)
 
             val lines = ov.text.replace("\r\n", "\n").split("\n")
             val lineHeight = textPx * 1.28f
             val totalH = lineHeight * lines.size
-            val cx = width * (ov.posXPct.coerceIn(5f, 95f) / 100f)
-            val cy = height * (ov.posYPct.coerceIn(5f, 95f) / 100f)
 
             // Measure widest line for pill background
             var maxLineW = 0f
@@ -182,25 +232,18 @@ object TextOverlayRenderer {
 
             val baseRatio = roleBaseRatio[ov.role] ?: 0.028f
             val textPx = max(18f, height * baseRatio * (ov.fontSizePct / 100f))
-            val tf = resolveTypeface(context, ov.fontId, ov.bold || ov.role == "title")
+            val tf = resolveTypeface(context, ov.fontId, ov.bold || ov.role == "title", ov.fontWeight, ov.italic)
             val alphaInt = (alpha * 255f).toInt().coerceIn(0, 255)
-
+            val cx = width * (ov.posXPct.coerceIn(5f, 95f) / 100f) + dx
+            val cy = height * (ov.posYPct.coerceIn(5f, 95f) / 100f) + dy
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = tf
-                textSize = textPx
-                color = ov.colorHex.toInt()
-                this.alpha = alphaInt
-                textAlign = Paint.Align.CENTER
-                if (ov.bgStyle == "shadow") {
-                    setShadowLayer(textPx * 0.16f, 0f, textPx * 0.06f, Color.argb((215 * alpha).toInt(), 0, 0, 0))
-                }
             }
+            configureRichTextPaint(textPaint, ov, textPx, alpha, cx, cy)
 
             val lines = displayText.replace("\r\n", "\n").split("\n")
             val lineHeight = textPx * 1.28f
             val totalH = lineHeight * lines.size
-            val cx = width * (ov.posXPct.coerceIn(5f, 95f) / 100f) + dx
-            val cy = height * (ov.posYPct.coerceIn(5f, 95f) / 100f) + dy
 
             var maxLineW = 0f
             for (ln in lines) maxLineW = max(maxLineW, textPaint.measureText(ln))

@@ -369,7 +369,9 @@ fun NativeVideoGalleryDialog(
 fun NativeMusicLibraryDialog(
     onConfirm: (Uri) -> Unit,
     onFallbackSystemPicker: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    maxSelect: Int = 1,
+    onConfirmMulti: ((List<Uri>) -> Unit)? = null
 ) {
     val ctx = LocalContext.current
     var tracks by remember { mutableStateOf<List<DeviceAudioEntry>>(emptyList()) }
@@ -378,6 +380,8 @@ fun NativeMusicLibraryDialog(
     var activeFolder by remember { mutableStateOf("全部音樂") }
     var playingId by remember { mutableStateOf(-1L) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    val selectedUris = remember { mutableStateListOf<Uri>() }
+    val isMulti = maxSelect > 1 && onConfirmMulti != null
 
     DisposableEffect(Unit) {
         onDispose {
@@ -478,12 +482,14 @@ fun NativeMusicLibraryDialog(
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(filtered, key = { it.id }) { tr ->
                         val isPlaying = playingId == tr.id
+                        val selIdx = selectedUris.indexOf(tr.uri)
+                        val isSel = selIdx >= 0
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isPlaying) Color(0xFF102A33) else CardBottom)
-                                .border(1.dp, if (isPlaying) TealAccent else BorderCol, RoundedCornerShape(12.dp))
+                                .background(if (isSel) Color(0xFF14303D) else if (isPlaying) Color(0xFF102A33) else CardBottom)
+                                .border(1.dp, if (isSel || isPlaying) TealAccent else BorderCol, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -498,19 +504,46 @@ fun NativeMusicLibraryDialog(
                                 Text(tr.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${tr.artist} · ${formatMs(tr.durationMs)} · 📁${tr.folder}", fontSize = 10.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            StudioPill(
-                                label = "選用",
-                                selected = true,
-                                onClick = {
-                                    runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
-                                    mediaPlayer = null
-                                    onConfirm(tr.uri)
-                                    onDismiss()
-                                },
-                                accentColor = TealAccent
-                            )
+                            if (isMulti) {
+                                StudioPill(
+                                    label = if (isSel) "✓ #${selIdx + 1}" else "＋選",
+                                    selected = isSel,
+                                    onClick = {
+                                        if (isSel) selectedUris.remove(tr.uri)
+                                        else if (selectedUris.size < maxSelect) selectedUris.add(tr.uri)
+                                    },
+                                    accentColor = if (isSel) TealAccent else BlueAccent
+                                )
+                            } else {
+                                StudioPill(
+                                    label = "選用",
+                                    selected = true,
+                                    onClick = {
+                                        runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+                                        mediaPlayer = null
+                                        onConfirm(tr.uri)
+                                        onDismiss()
+                                    },
+                                    accentColor = TealAccent
+                                )
+                            }
                         }
                     }
+                }
+                if (isMulti) {
+                    StudioGradientButton(
+                        text = if (selectedUris.isEmpty()) "請點選最多 $maxSelect 首配樂" else "✓ 確認匯入 ${selectedUris.size} 首並 AI 排序",
+                        onClick = {
+                            if (selectedUris.isNotEmpty()) {
+                                runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+                                mediaPlayer = null
+                                onConfirmMulti?.invoke(selectedUris.toList())
+                                onDismiss()
+                            }
+                        },
+                        isTeal = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

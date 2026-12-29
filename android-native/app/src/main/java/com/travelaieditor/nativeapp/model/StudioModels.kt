@@ -300,7 +300,9 @@ data class SelectClip(
     // v10.0 Flagship Neural Suite fields (MobileCLIP2-S0 + Face 52-Blendshape + NIMA Aesthetics)
     val clipTopSummary: String = "",
     val faceExpressionLabel: String = "",
-    val nimaScore10: Float = 0f
+    val nimaScore10: Float = 0f,
+    // v11.0 Orientation-Aware Smart Selection (effective display width / height after rotation)
+    val sourceAspectRatio: Float = 1.777f
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
 }
@@ -394,7 +396,11 @@ data class TextOverlayLayer(
     val startSec: Float = 0f,           // When this text card appears in the timeline
     val durationSec: Float = 0f,        // 0f = full video; >0f = exact display duration in seconds
     val transitionStyle: String = "fade",// none | fade | slide_up | slide_left | zoom_in | typewriter
-    val linkedClipId: String = ""       // v9.0 Linked solid/gradient card ID (moves/deletes together!)
+    val linkedClipId: String = "",      // v9.0 Linked solid/gradient card ID (moves/deletes together!)
+    // v11.0 Rich Typography (Thin/Regular/Medium/Bold/Black + Italic + Cinema Letter Spacing)
+    val fontWeight: Int = if (bold) 700 else 400, // 300=細, 400=標準, 500=中粗, 700=粗, 900=特粗
+    val italic: Boolean = false,
+    val letterSpacingEm: Float = 0.04f  // 0.00..0.35 em
 )
 
 data class MusicPlan(

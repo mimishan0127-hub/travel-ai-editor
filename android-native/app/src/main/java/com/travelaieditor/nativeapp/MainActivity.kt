@@ -223,6 +223,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
     var videoGallerySingle by remember { mutableStateOf(false) }
     var showMusicLibrary by remember { mutableStateOf(false) }
     var pendingPickerAction by remember { mutableStateOf("") } // "video" | "video_direct" | "music"
+    var showAudioStudio by remember { mutableStateOf(false) }
 
     val mediaPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -320,7 +321,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v10.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v11.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -410,6 +411,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     onPickDirectFullVideo = { openNativeVideoGallery(singleDirect = true) },
                     onImportRecentTrip = vm::importRecentTripFromGallery,
                     onPickMusic = { openNativeMusicLibrary() },
+                    onOpenAudioStudio = { showAudioStudio = true },
                     onRemoveVideo = vm::removeVideo,
                     onRemoveMusic = vm::removeMusic,
                     onReanalyzeVideos = vm::reanalyzeAllVideos,
@@ -515,6 +517,16 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         )
     }
 
+    if (showAudioStudio) {
+        com.travelaieditor.nativeapp.ui.AudioStudioBottomSheet(
+            onDismiss = { showAudioStudio = false },
+            onApplyMergedMp3ToProject = { uri ->
+                vm.importMusic(listOf(uri))
+                showAudioStudio = false
+            }
+        )
+    }
+
     if (fullPreviewOpen && state.timeline.clips.isNotEmpty()) {
         FullSequencePreviewDialog(
             doc = state.timeline,
@@ -535,6 +547,7 @@ private fun MediaHubScreen(
     onPickDirectFullVideo: () -> Unit,
     onImportRecentTrip: () -> Unit,
     onPickMusic: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
     onRemoveVideo: (String) -> Unit,
     onRemoveMusic: (String) -> Unit,
     onReanalyzeVideos: () -> Unit,
@@ -564,6 +577,7 @@ private fun MediaHubScreen(
                 onPickDirectFullVideo = onPickDirectFullVideo,
                 onImportRecentTrip = onImportRecentTrip,
                 onPickMusic = onPickMusic,
+                onOpenAudioStudio = onOpenAudioStudio,
                 onRemoveVideo = onRemoveVideo,
                 onRemoveMusic = onRemoveMusic,
                 onReanalyzeVideos = onReanalyzeVideos,
@@ -593,6 +607,7 @@ private fun ImportSubScreen(
     onPickDirectFullVideo: () -> Unit,
     onImportRecentTrip: () -> Unit,
     onPickMusic: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
     onRemoveVideo: (String) -> Unit,
     onRemoveMusic: (String) -> Unit,
     onReanalyzeVideos: () -> Unit,
@@ -691,6 +706,13 @@ private fun ImportSubScreen(
                 StudioGradientButton(text = "＋ 原生相簿影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
                 StudioGradientButton(text = "🎵 手機音樂庫", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
             }
+            StudioPill(
+                label = "🎧 獨立音訊工坊（10首 AI 串燒合併輸出 MP3）",
+                selected = false,
+                onClick = onOpenAudioStudio,
+                accentColor = BlueAccent,
+                modifier = Modifier.fillMaxWidth()
+            )
             StudioPill(
                 label = "🎬 獨立上傳完整影片（免 AI 切片・直接套濾鏡／加字卡）",
                 selected = true,
@@ -1133,8 +1155,6 @@ private fun DirectorTimelineScreen(
                 ) {
                     Text(doc.directorNote, fontSize = 11.sp, color = TealAccent)
                 }
-            } else {
-                Text("點任一鏡頭可微調長短／放大裁切／單鏡調色；點轉場膠囊可選 50 種轉場。", fontSize = 11.sp, color = MutedText)
             }
 
             if (doc.clips.isEmpty()) {

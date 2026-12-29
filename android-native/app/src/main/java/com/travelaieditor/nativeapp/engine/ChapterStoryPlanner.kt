@@ -216,7 +216,8 @@ object ChapterStoryPlanner {
         targetClipCount: Int,
         variationSeed: Int = 0,
         highlightOrderBias: Float = 0.25f,
-        previousVideoIds: Set<String> = emptySet()
+        previousVideoIds: Set<String> = emptySet(),
+        targetAspectRatio: com.travelaieditor.nativeapp.model.AspectRatioMode = com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16
     ): NarrativePlan {
         val usable = clusteredSelects.filter { !it.excluded && it.subjectType != SubjectType.NO_SUBJECT_DEFECT }
         if (usable.isEmpty()) return NarrativePlan(emptyList(), emptyList(), 0, "無可用素材")
@@ -244,10 +245,21 @@ object ChapterStoryPlanner {
             nimaSorted[((nimaSorted.size - 1) * 0.75f).roundToInt().coerceIn(0, nimaSorted.lastIndex)]
         } else 5.0f
 
+        // v11.0 Orientation-Aware Smart Selection:
+        // Prefer 9:16/3:4 clips when exporting 9:16, and 16:9/4:3 clips when exporting 16:9;
+        // gracefully opens cross-orientation clips whenever matching-orientation supply is scarce!
+        fun isOrientationMatch(c: SelectClip): Boolean = when (targetAspectRatio) {
+            com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16 -> c.sourceAspectRatio <= 0.88f
+            com.travelaieditor.nativeapp.model.AspectRatioMode.LANDSCAPE_16_9 -> c.sourceAspectRatio >= 1.15f
+        }
+        val matchingOrientCount = usable.count { isOrientationMatch(it) }
+        val orientBonus = if (matchingOrientCount >= (wantTotal * 0.50f).roundToInt().coerceAtLeast(2)) 0.36f else 0.14f
+
         // v9.2 True Pool-Wide Material Substitution for "🎲 變奏":
         // Penalizes previously-used videoIds so variation pulls 35%-50%+ genuinely fresh bench clips instead of shuffling the same 21!
         fun seededScore(c: SelectClip): Float {
             var base = editorialScore(c, theme, nimaP75)
+            if (isOrientationMatch(c)) base += orientBonus
             if (variationSeed > 0) {
                 if (!c.mustInclude && c.videoId in previousVideoIds) {
                     base -= 0.32f

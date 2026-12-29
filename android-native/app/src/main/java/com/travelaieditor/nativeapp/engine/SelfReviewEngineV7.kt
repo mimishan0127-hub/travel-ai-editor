@@ -257,6 +257,20 @@ object SelfReviewEngineV7 {
                 candidates.add(Triple(resliced.first, "同長片黃金核重切片(換取更高美感區間)", resliced.second))
             }
 
+            // Candidate H (v11.0): Breathing Trim Outside Golden Core (Rolling Edit +-0.35s without touching core/actionHold!)
+            val trimmed = mutateTrimBreathingOutsideCore(bestDoc, taboo)
+            if (trimmed != null) {
+                candidates.add(Triple(trimmed.first, "黃金核外頭尾呼吸微調(創造長短節奏對比)", trimmed.second))
+            }
+
+            // Candidate I (v11.0): Dual-Bench Plateau Escape (when stuck >=2 rounds below 95, swap 2 weakest soft clips together!)
+            if (staleRounds >= 1 && bestScore < 95) {
+                val dualEsc = mutateDualBenchEscape(bestDoc, allSelects, taboo)
+                if (dualEsc != null) {
+                    candidates.add(Triple(dualEsc.first, "停滯突破雙鏡聯合換血(全池備選升級)", dualEsc.second))
+                }
+            }
+
             var improved = false
             var winnerKey = ""
             var winnerNote = ""
@@ -292,13 +306,13 @@ object SelfReviewEngineV7 {
                 bestScore = winnerScore
                 bestReport = winnerReport
                 staleRounds = 0
-                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_") || winnerKey.startsWith("bench_") || winnerKey.startsWith("streak_") || winnerKey.startsWith("reslice_")) {
+                if (winnerKey.startsWith("reord_") || winnerKey.startsWith("swap_") || winnerKey.startsWith("bench_") || winnerKey.startsWith("streak_") || winnerKey.startsWith("reslice_") || winnerKey.startsWith("trim_") || winnerKey.startsWith("dual_")) {
                     taboo.add(winnerKey)
                 }
                 audit.add("第${round}輪：$winnerNote → $bestScore 分")
             } else {
                 staleRounds++
-                if (staleRounds >= 4) {
+                if (staleRounds >= 5) {
                     audit.add("📊 終評明細：${bestReport.stopReason}")
                     bestReport = bestReport.copy(stopReason = "完成 $round 輪進化達極限 ($bestScore/100)｜${bestReport.stopReason}")
                     break
@@ -616,6 +630,105 @@ object SelfReviewEngineV7 {
             return key to doc.copy(clips = mut)
         }
         return null
+    }
+
+    /**
+     * v11.0 Candidate H: Breathing Trim Outside Golden Core.
+     * Finds two adjacent soft clips with nearly identical duration (<0.42s apart) and gently extends one / trims the other
+     * STRICTLY outside their [coreStartSec..max(coreEndSec, actionHoldEndSec)] envelope!
+     */
+    private fun mutateTrimBreathingOutsideCore(doc: TimelineDoc, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 3) return null
+        for (i in 0 until clips.lastIndex) {
+            val a = clips[i]
+            val b = clips[i + 1]
+            if (isHardLocked(a) || isHardLocked(b)) continue
+            if (abs(a.playDurationSec - b.playDurationSec) >= 0.48f) continue
+            val key = "trim_${a.clipId}_${b.clipId}"
+            if (key in taboo) continue
+
+            // Extend the higher-aesthetic clip by +0.35s (within source) and trim the other by -0.35s (outside golden core!)
+            val aCoreHi = max(a.coreEndSec, a.actionHoldEndSec)
+            val bCoreHi = max(b.coreEndSec, b.actionHoldEndSec)
+            val canExtendA = a.outSec + 0.35f <= a.sourceDurationSec
+            val canTrimB = (b.outSec - 0.35f) >= bCoreHi && (b.outSec - 0.35f - b.inSec) >= 1.15f
+            if (canExtendA && canTrimB) {
+                val mut = clips.toMutableList()
+                mut[i] = a.copy(outSec = (a.outSec + 0.35f).coerceAtMost(a.sourceDurationSec))
+                mut[i + 1] = b.copy(outSec = (b.outSec - 0.35f).coerceAtLeast(b.inSec + 1.1f))
+                return key to doc.copy(clips = mut)
+            }
+            val canExtendB = b.outSec + 0.35f <= b.sourceDurationSec
+            val canTrimA = (a.outSec - 0.35f) >= aCoreHi && (a.outSec - 0.35f - a.inSec) >= 1.15f
+            if (canExtendB && canTrimA) {
+                val mut = clips.toMutableList()
+                mut[i] = a.copy(outSec = (a.outSec - 0.35f).coerceAtLeast(a.inSec + 1.1f))
+                mut[i + 1] = b.copy(outSec = (b.outSec + 0.35f).coerceAtMost(b.sourceDurationSec))
+                return key to doc.copy(clips = mut)
+            }
+        }
+        return null
+    }
+
+    /**
+     * v11.0 Candidate I: Dual-Bench Plateau Escape.
+     * When single-clip mutations plateau below 95, swaps 2 weakest soft clips simultaneously from the unused bench
+     * while preserving monotonic chapter order and avoiding blinking faces!
+     */
+    private fun mutateDualBenchEscape(doc: TimelineDoc, allSelects: List<SelectClip>, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 5 || allSelects.isEmpty()) return null
+        val usedVideoIds = clips.map { it.videoId }.toMutableSet()
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") }
+            .sortedByDescending { it.highlightScore * 0.6f + it.aestheticScore * 0.4f }
+            .toMutableList()
+        if (unused.size < 2) return null
+
+        val weakestTwo = (1 until clips.lastIndex)
+            .filter { !isHardLocked(clips[it]) }
+            .sortedBy { clips[it].aestheticScore }
+            .take(2)
+        if (weakestTwo.size < 2) return null
+
+        val mut = clips.toMutableList()
+        val keys = mutableListOf<String>()
+        var replaced = 0
+        for (idx in weakestTwo) {
+            val old = mut[idx]
+            val prevGrp = mut[idx - 1].sceneGroupId
+            val nextGrp = mut[idx + 1].sceneGroupId
+            val repIdx = unused.indexOfFirst { cand ->
+                cand.videoId !in usedVideoIds &&
+                    cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp) &&
+                    cand.shotScale != mut[idx - 1].shotScale
+            }.takeIf { it >= 0 } ?: unused.indexOfFirst { cand ->
+                cand.videoId !in usedVideoIds &&
+                    cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp)
+            }
+            if (repIdx >= 0) {
+                val rep = unused.removeAt(repIdx)
+                usedVideoIds.add(rep.videoId)
+                mut[idx] = old.copy(
+                    selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
+                    sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
+                    stableInSec = rep.stableInSec, stableOutSec = rep.stableOutSec, colorTag = rep.colorTag,
+                    rollType = rep.rollType, shotScale = rep.shotScale, lightingMood = rep.lightingMood,
+                    hasPeople = rep.hasPeople, personRole = rep.personRole, aestheticScore = rep.aestheticScore,
+                    motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
+                    peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
+                    actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId,
+                    clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
+                    nimaScore10 = rep.nimaScore10, thumbnail = rep.thumbnail
+                )
+                keys.add("${old.clipId}_${rep.id}")
+                replaced++
+            }
+        }
+        if (replaced < 2) return null
+        val key = "dual_${keys.joinToString("_")}"
+        if (key in taboo) return null
+        return key to doc.copy(clips = mut)
     }
 
     private fun l1Dist(a: List<Float>, b: List<Float>): Float {

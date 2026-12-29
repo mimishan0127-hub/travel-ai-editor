@@ -343,6 +343,7 @@ object DraftStore {
                     put("clipTopSummary", s.clipTopSummary)
                     put("faceExpressionLabel", s.faceExpressionLabel)
                     put("nimaScore10", s.nimaScore10.toDouble())
+                    put("sourceAspectRatio", s.sourceAspectRatio.toDouble())
                 })
             }
             root.put("selects", sArr)
@@ -434,6 +435,9 @@ object DraftStore {
                         put("durationSec", ov.durationSec.toDouble())
                         put("transitionStyle", ov.transitionStyle)
                         put("linkedClipId", ov.linkedClipId)
+                        put("fontWeight", ov.fontWeight)
+                        put("italic", ov.italic)
+                        put("letterSpacingEm", ov.letterSpacingEm.toDouble())
                     })
                 }
                 put("overlays", ovArr)
@@ -757,7 +761,8 @@ object DraftStore {
                         visualLuminance = o.optDouble("visualLuminance", 0.5).toFloat(),
                         clipTopSummary = o.optString("clipTopSummary", ""),
                         faceExpressionLabel = o.optString("faceExpressionLabel", ""),
-                        nimaScore10 = o.optDouble("nimaScore10", 0.0).toFloat()
+                        nimaScore10 = o.optDouble("nimaScore10", 0.0).toFloat(),
+                        sourceAspectRatio = o.optDouble("sourceAspectRatio", 1.777).toFloat()
                     )
                 )
             }
@@ -813,7 +818,10 @@ object DraftStore {
                         startSec = o.optDouble("startSec", 0.0).toFloat(),
                         durationSec = o.optDouble("durationSec", 0.0).toFloat(),
                         transitionStyle = o.optString("transitionStyle", "fade"),
-                        linkedClipId = o.optString("linkedClipId", "")
+                        linkedClipId = o.optString("linkedClipId", ""),
+                        fontWeight = o.optInt("fontWeight", if (o.optBoolean("bold", true)) 700 else 400),
+                        italic = o.optBoolean("italic", false),
+                        letterSpacingEm = o.optDouble("letterSpacingEm", 0.04).toFloat()
                     )
                 )
             }

@@ -451,7 +451,8 @@ object EditorBrain {
             targetClipCount = targetNewClips,
             variationSeed = current.variationSeed,
             highlightOrderBias = current.highlightOrderBias,
-            previousVideoIds = prevSoftVideoIds
+            previousVideoIds = prevSoftVideoIds,
+            targetAspectRatio = current.aspectRatio
         )
 
         // ===== STAGE 2: 建置時間軸＋Auto-Remix＋轉場策略 =====

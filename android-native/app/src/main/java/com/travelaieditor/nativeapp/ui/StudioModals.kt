@@ -1650,8 +1650,12 @@ fun FullSequencePreviewDialog(
                         isSlideDown -> -invT * previewStageSize.height * 0.22f
                         else -> 0f
                     }
-                    val cropShiftX = (activeClip?.cropPanX ?: 0f) * previewStageSize.width * zBase
-                    val cropShiftY = (activeClip?.cropPanY ?: 0f) * previewStageSize.height * zBase
+                    val safePrevPanX = (activeClip?.cropPanX ?: 0f).coerceIn(-0.18f, 0.18f)
+                    val safePrevPanY = (activeClip?.cropPanY ?: 0f).coerceIn(-0.18f, 0.18f)
+                    val prevMinZoom = 1f + maxOf(kotlin.math.abs(safePrevPanX), kotlin.math.abs(safePrevPanY)) * 2.05f
+                    val effAnimScale = maxOf(animScale, prevMinZoom)
+                    val cropShiftX = safePrevPanX * previewStageSize.width * effAnimScale
+                    val cropShiftY = safePrevPanY * previewStageSize.height * effAnimScale
 
                     Box(modifier = Modifier.fillMaxSize().onSizeChanged { previewStageSize = it }) {
                         AndroidView(
@@ -1659,13 +1663,15 @@ fun FullSequencePreviewDialog(
                                 PlayerView(ctx).apply {
                                     player = videoPlayer
                                     useController = false
+                                    // v11.0 Center-Crop Full-Screen Fill: 9:16 <-> 16:9 preview matches export 100% with ZERO black bars!
+                                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 }
                             },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer(
-                                    scaleX = animScale,
-                                    scaleY = animScale,
+                                    scaleX = effAnimScale,
+                                    scaleY = effAnimScale,
                                     translationX = cropShiftX + transShiftX,
                                     translationY = cropShiftY + transShiftY,
                                     alpha = if (activeTransId == "hard_cut") 1f else (0.15f + 0.85f * tProg)

@@ -268,6 +268,12 @@ object VideoExporter {
             if (doc.kenBurnsEnabled || clip.cropZoom > 1.01f || kotlin.math.abs(clip.cropPanX) > 0.01f || kotlin.math.abs(clip.cropPanEndX) > 0.01f || transIn != "hard_cut" || transOut != "hard_cut") {
                 val inDur = if (idx == 0) doc.introTransitionDurSec else clip.transitionDurSec
                 val outDur = if (idx == doc.clips.lastIndex) doc.outroTransitionDurSec else 0.60f
+                // v11.0 Full-Screen Anti-Black-Bar Guard: ensure baseZoom always covers panX/panY so 9:16<->16:9 NEVER exposes edge black bars!
+                val safePanX = clip.cropPanX.coerceIn(-0.18f, 0.18f)
+                val safePanEndX = clip.cropPanEndX.coerceIn(-0.18f, 0.18f)
+                val safePanY = clip.cropPanY.coerceIn(-0.18f, 0.18f)
+                val maxPan = maxOf(kotlin.math.abs(safePanX), kotlin.math.abs(safePanEndX), kotlin.math.abs(safePanY))
+                val safeBaseZoom = maxOf(clip.cropZoom, 1f + maxPan * 2.08f)
                 perClipVideoEffects.add(
                     CinematicMotionTransitionGlEffect(
                         clipDurationSec = clip.playDurationSec,
@@ -275,10 +281,10 @@ object VideoExporter {
                         transitionOutId = transOut,
                         kenBurnsEnabled = doc.kenBurnsEnabled,
                         prevTailBitmap = prevTailBmp,
-                        baseZoom = clip.cropZoom,
-                        panX = clip.cropPanX,
-                        panEndX = clip.cropPanEndX,
-                        panY = clip.cropPanY,
+                        baseZoom = safeBaseZoom,
+                        panX = safePanX,
+                        panEndX = safePanEndX,
+                        panY = safePanY,
                         transitionInDurSec = inDur,
                         transitionOutDurSec = outDur
                     )

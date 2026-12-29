@@ -739,4 +739,134 @@ class V7EngineVerificationTest {
         val combined = copy.toString()
         assertTrue("LocalStoryEngine should weave MobileCLIP2 scene into generated Reels copy! Got: $combined", combined.contains("京都鴨川河岸與跳石"))
     }
+
+    @Test
+    fun testV11_OrientationAwareSelectionPrefersMatchingAndFallsBack() {
+        val portraitClips = (1..5).map { i ->
+            SelectClip(
+                id = "p$i", videoId = "vp$i", uri = dummyUri, displayName = "portrait_$i",
+                sourceDurationSec = 8f, inSec = 1f, outSec = 4f, dayIndex = 1, sceneGroupId = i,
+                colorTag = if (i % 2 == 0) ColorTag.YELLOW else ColorTag.BLUE,
+                rollType = if (i % 2 == 0) "A" else "B",
+                qualityScore = 0.78f, highlightScore = 0.78f, aestheticScore = 0.78f,
+                sourceAspectRatio = 0.5625f, summary = "p$i"
+            )
+        }
+        val landscapeClips = (1..5).map { i ->
+            SelectClip(
+                id = "l$i", videoId = "vl$i", uri = dummyUri, displayName = "landscape_$i",
+                sourceDurationSec = 8f, inSec = 1f, outSec = 4f, dayIndex = 1, sceneGroupId = i,
+                colorTag = if (i % 2 == 0) ColorTag.YELLOW else ColorTag.BLUE,
+                rollType = if (i % 2 == 0) "A" else "B",
+                qualityScore = 0.78f, highlightScore = 0.78f, aestheticScore = 0.78f,
+                sourceAspectRatio = 1.777f, summary = "l$i"
+            )
+        }
+        val mixed = portraitClips + landscapeClips
+        val pPlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = mixed,
+            targetClipCount = 4,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.entries.first(),
+            peopleFocusBias = 0.35f,
+            targetAspectRatio = com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16
+        )
+        val lPlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = mixed,
+            targetClipCount = 4,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.entries.first(),
+            peopleFocusBias = 0.35f,
+            targetAspectRatio = com.travelaieditor.nativeapp.model.AspectRatioMode.LANDSCAPE_16_9
+        )
+        assertTrue("9:16 export should predominantly choose portrait clips!", pPlan.orderedClips.count { it.sourceAspectRatio <= 0.88f } >= 3)
+        assertTrue("16:9 export should predominantly choose landscape clips!", lPlan.orderedClips.count { it.sourceAspectRatio >= 1.15f } >= 3)
+
+        // Fallback test: only portrait clips exist, exporting 16:9 must still fill all 4 slots!
+        val fallbackPlan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = portraitClips,
+            targetClipCount = 4,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.entries.first(),
+            peopleFocusBias = 0.35f,
+            targetAspectRatio = com.travelaieditor.nativeapp.model.AspectRatioMode.LANDSCAPE_16_9
+        )
+        assertEquals("Cross-orientation fallback must still fill requested slots!", 4, fallbackPlan.orderedClips.size)
+    }
+
+    @Test
+    fun testV11_AudioMixerStudioAutoArrangeAndRealMp3Encoding() {
+        val songs = (1..6).map { i ->
+            MusicItem(
+                id = "m$i", uri = dummyUri, displayName = "Song_$i.mp3",
+                durationSec = 180f, bpm = 85f + i * 10f, dropSec = 45f,
+                energyCurve = List(20) { 0.35f + i * 0.1f }
+            )
+        }
+        val medley = com.travelaieditor.nativeapp.engine.AudioMixerStudioEngine.autoArrangeMedley(songs, perTrackTargetSec = 20f)
+        assertEquals(6, medley.size)
+        assertTrue("Medley must tag opener and outro roles", medley.first().roleTag.contains("開場") && medley.last().roleTag.contains("收尾"))
+
+        // Synthesize 2 short 0.5s stereo sine tracks (44100 Hz) and verify crossfade + genuine MP3 encoding!
+        val sr = 44100
+        val frames = sr / 2
+        val t1 = FloatArray(frames * 2) { idx -> (kotlin.math.sin(2.0 * Math.PI * 440.0 * (idx / 2) / sr) * 0.45).toFloat() }
+        val t2 = FloatArray(frames * 2) { idx -> (kotlin.math.sin(2.0 * Math.PI * 523.25 * (idx / 2) / sr) * 0.45).toFloat() }
+        val mixed = com.travelaieditor.nativeapp.engine.AudioMixerStudioEngine.mixTracksWithCrossfade(listOf(t1, t2), xfadeFrames = (sr * 0.2f).toInt(), sampleRate = sr)
+        assertTrue("Mixed PCM must be shorter than raw sum due to crossfade", mixed.size < t1.size + t2.size && mixed.size > t1.size)
+
+        val pcm16 = com.travelaieditor.nativeapp.engine.AudioMixerStudioEngine.floatStereoToPcm16Le(mixed)
+        val mp3Bytes = com.travelaieditor.nativeapp.engine.AudioMixerStudioEngine.encodePcm16ToMp3(pcm16, sampleRate = sr)
+        assertTrue("Genuine MP3 output must be non-empty (>1000 bytes), got ${mp3Bytes.size}", mp3Bytes.size > 1000)
+        // Verify MPEG Frame Sync header (0xFF followed by 0xE0..0xFF)
+        var hasSync = false
+        for (i in 0 until minOf(mp3Bytes.size - 1, 256)) {
+            if ((mp3Bytes[i].toInt() and 0xFF) == 0xFF && (mp3Bytes[i + 1].toInt() and 0xE0) == 0xE0) {
+                hasSync = true; break
+            }
+        }
+        assertTrue("Encoded byte stream must contain valid MPEG MP3 frame sync header!", hasSync)
+    }
+
+    @Test
+    fun testV11_SelfReviewCandidateHBreathingTrimProtectsGoldenCore() {
+        // 4 identical-duration clips (2.8s each) -> Candidate H should create breathing contrast while strictly protecting coreEndSec!
+        val clips = (1..4).map { i ->
+            TimelineClip(
+                selectId = "c$i", videoId = "vc$i", uri = dummyUri, displayName = "clip_$i",
+                sourceDurationSec = 10f, inSec = 1.0f, outSec = 3.8f,
+                coreStartSec = 1.5f, coreEndSec = 3.2f, actionHoldEndSec = 3.3f,
+                colorTag = if (i % 2 == 0) ColorTag.YELLOW else ColorTag.BLUE,
+                rollType = if (i % 2 == 0) "A" else "B",
+                shotScale = if (i % 2 == 0) ShotScale.CLOSE_UP else ShotScale.WIDE,
+                sceneGroupId = i, aestheticScore = 0.80f
+            )
+        }
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 11),
+            allSelects = emptyList(),
+            musicList = emptyList(),
+            targetSec = 11.2f,
+            maxRounds = 12
+        )
+        out.timeline.clips.forEach { c ->
+            assertTrue("Golden Core start must remain protected (${c.inSec} <= ${c.coreStartSec})", c.inSec <= c.coreStartSec + 0.05f)
+            assertTrue("Golden Core + Action Hold end must remain protected (${c.outSec} >= ${c.actionHoldEndSec})", c.outSec >= c.actionHoldEndSec - 0.05f)
+        }
+    }
+
+    @Test
+    fun testV11_RichTextOverlayLayerWeightsAndStyles() {
+        val ov = com.travelaieditor.nativeapp.model.TextOverlayLayer(
+            text = "KYOTO VLOG",
+            fontWeight = 900,
+            italic = true,
+            letterSpacingEm = 0.18f,
+            bgStyle = "gold_gradient"
+        )
+        assertEquals(900, ov.fontWeight)
+        assertTrue(ov.italic)
+        assertEquals(0.18f, ov.letterSpacingEm, 0.001f)
+        assertEquals("gold_gradient", ov.bgStyle)
+    }
 }

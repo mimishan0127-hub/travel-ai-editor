@@ -568,6 +568,51 @@ object ChapterStoryPlanner {
             }
         }
 
+        // Step 2C (v14.2 Intra-Chapter Dedup & Anti-Monotone-Wide Interleaver):
+        // Strictly inside the SAME (dayIndex, sceneGroupId) chapter (ZERO teleportation!):
+        // 1) Separates adjacent same-video / same-sibling / near-identical semantic pairs (fixes 4-min Dedup 0/10!)
+        // 2) Breaks >=3 consecutive identical WIDE scenery streaks (fixes #36-#41 6-wide monotone wall!)
+        if (finalOrdered.size >= 4) {
+            fun isNearDup(a: SelectClip, b: SelectClip): Boolean {
+                if (a.isStepProgression && b.isStepProgression) return false
+                if (a.videoId == b.videoId) return true
+                if (a.siblingGroupId > 0 && a.siblingGroupId == b.siblingGroupId) return true
+                if (a.semanticSig.isNotEmpty() && b.semanticSig.isNotEmpty()) {
+                    val m = min(a.semanticSig.size, b.semanticSig.size)
+                    var d = 0f
+                    for (k in 0 until m) d += abs(a.semanticSig[k] - b.semanticSig[k])
+                    if (m > 0 && d / m < 0.18f) return true
+                }
+                return false
+            }
+            for (pass in 0..2) {
+                var movedAny = false
+                for (idx in 1 until finalOrdered.size - 1) {
+                    val prev = finalOrdered[idx - 1]
+                    val cur = finalOrdered[idx]
+                    val dupClash = isNearDup(prev, cur)
+                    val wideStreak = idx >= 2 && cur.shotScale == ShotScale.WIDE &&
+                        prev.shotScale == ShotScale.WIDE && finalOrdered[idx - 2].shotScale == ShotScale.WIDE
+                    if ((dupClash || wideStreak) && !cur.mustInclude) {
+                        val swapIdx = (idx + 1 until finalOrdered.size).firstOrNull { j ->
+                            val cand = finalOrdered[j]
+                            val sameCh = cand.dayIndex == cur.dayIndex && cand.sceneGroupId == cur.sceneGroupId
+                            val fixesDup = !dupClash || (!isNearDup(prev, cand) && (j + 1 >= finalOrdered.size || !isNearDup(cur, finalOrdered[j + 1])))
+                            val fixesWide = !wideStreak || cand.shotScale != ShotScale.WIDE
+                            sameCh && !cand.mustInclude && fixesDup && fixesWide
+                        }
+                        if (swapIdx != null) {
+                            val tmp = finalOrdered[idx]
+                            finalOrdered[idx] = finalOrdered[swapIdx]
+                            finalOrdered[swapIdx] = tmp
+                            movedAny = true
+                        }
+                    }
+                }
+                if (!movedAny) break
+            }
+        }
+
         val finalPeopleCnt = finalOrdered.count { isPersonShot(it) }
         val finalSceneryCnt = finalOrdered.size - finalPeopleCnt
 

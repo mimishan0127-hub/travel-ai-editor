@@ -165,6 +165,8 @@ object MusicAnalyzerV7 {
         val midHarmonic = FloatArray(n)
         val kickFlux = FloatArray(n)
         val snareFlux = FloatArray(n)
+        val midFlux = FloatArray(n)
+        val spectralShift = FloatArray(n)
         val vocalRaw = FloatArray(n)
         val pitchRaw = FloatArray(n)
         val lufsRaw = FloatArray(n)
@@ -192,6 +194,17 @@ object MusicAnalyzerV7 {
             kickFlux[i] = max(0f, frames[i].lowBand - max(lowHarmonic[i] * 0.92f, prevL * 0.95f))
             // Snare = sharp mid+high percussive attack
             snareFlux[i] = max(0f, (frames[i].highBand - prevH * 0.92f) * 0.65f + (frames[i].midBand - prevM * 0.95f) * 0.35f)
+            // v14.2 Mid-band harmonic attack (piano chord strikes, acoustic guitar strums, guzheng/shamisen plucks!)
+            midFlux[i] = max(0f, frames[i].midBand - max(midHarmonic[i] * 0.90f, prevM * 0.94f))
+            // v14.2 Spectral band-balance shift over 200ms (catches chord changes & instrument entries even at flat volume!)
+            if (i >= 10) {
+                val sumCur = (frames[i].lowBand + frames[i].midBand + frames[i].highBand).coerceAtLeast(1e-4f)
+                val sumOld = (frames[i - 10].lowBand + frames[i - 10].midBand + frames[i - 10].highBand).coerceAtLeast(1e-4f)
+                val dLow = abs(frames[i].lowBand / sumCur - frames[i - 10].lowBand / sumOld)
+                val dMid = abs(frames[i].midBand / sumCur - frames[i - 10].midBand / sumOld)
+                val dHigh = abs(frames[i].highBand / sumCur - frames[i - 10].highBand / sumOld)
+                spectralShift[i] = (dLow + dMid + dHigh) * 0.5f * min(1f, sumCur * 6f)
+            }
 
             // Vocal presence = sustained harmonic mid-band with human-voice ZCR range (0.02..0.18)
             val zcrVoiceWeight = when {
@@ -220,17 +233,50 @@ object MusicAnalyzerV7 {
 
         val maxKick = kickFlux.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
         val maxSnare = snareFlux.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
+        val maxMidFlux = midFlux.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
+        val maxSpecShift = spectralShift.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
         val maxVocal = vocalRaw.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
         val maxPitch = pitchRaw.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
         val maxLufs = lufsSmooth.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
 
+        // v14.2 Self-Adapting Percussive-to-Harmonic Ratio: auto-detects drum-driven vs piano/guitar/flute/strings!
+        var drumSum = 0f
+        var lufsSum = 0f
+        for (i in 0 until n) {
+            drumSum += (kickFlux[i] / maxKick) * 0.60f + (snareFlux[i] / maxSnare) * 0.40f
+            lufsSum += (lufsSmooth[i] / maxLufs)
+        }
+        val percussiveRatio = (drumSum / lufsSum.coerceAtLeast(1f)).coerceIn(0f, 1.5f)
+        val isMelodicAcoustic = percussiveRatio < 0.22f
+
         val onsetStrength = FloatArray(n) { i ->
-            ((kickFlux[i] / maxKick) * 0.62f + (snareFlux[i] / maxSnare) * 0.38f).coerceIn(0f, 1f)
+            val kNorm = kickFlux[i] / maxKick
+            val sNorm = snareFlux[i] / maxSnare
+            val mNorm = midFlux[i] / maxMidFlux
+            val spNorm = spectralShift[i] / maxSpecShift
+            if (isMelodicAcoustic) {
+                // Piano / Guitar / Flute / Strings: emphasize mid-band chord attacks & spectral shifts!
+                (mNorm * 0.46f + spNorm * 0.26f + kNorm * 0.16f + sNorm * 0.12f).coerceIn(0f, 1f)
+            } else {
+                // Rock / Pop / EDM / Hip-Hop: emphasize kick + snare + supporting mid attack!
+                (kNorm * 0.54f + sNorm * 0.34f + mNorm * 0.12f).coerceIn(0f, 1f)
+            }
         }
         val normLufs = FloatArray(n) { i -> (lufsSmooth[i] / maxLufs).coerceIn(0f, 1f) }
         val vocalScale = if (suppressFalseInstrumentVocal) 0.42f else 1.0f
         val normVocal = FloatArray(n) { i -> ((vocalRaw[i] / maxVocal) * vocalScale).coerceIn(0f, 1f) }
         val normPitch = FloatArray(n) { i -> (pitchRaw[i] / maxPitch).coerceIn(0f, 1f) }
+
+        // v14.2 Multi-Band Big Accent Impact (Crash Cymbal + Big Kick / Chord Slam / Timpani) vs Steady Background Pulse!
+        val fullBandImpact = FloatArray(n) { i ->
+            val kNorm = kickFlux[i] / maxKick
+            val sNorm = snareFlux[i] / maxSnare
+            val mNorm = midFlux[i] / maxMidFlux
+            val spNorm = spectralShift[i] / maxSpecShift
+            // Reward simultaneous multi-band bursts (big_hit), NOT steady single-band hi-hat/snare pulses!
+            val multiBandSync = min(kNorm, sNorm) * 0.45f + (kNorm + mNorm + sNorm) * 0.22f + spNorm * 0.18f
+            (multiBandSync * (0.55f + 0.45f * normLufs[i])).coerceIn(0f, 1f)
+        }
 
         // 2. Real Transient Peak Picking (20ms precision, adaptive local threshold, 140ms refractory)
         val transients = mutableListOf<MusicTransient>()
@@ -256,8 +302,9 @@ object MusicAnalyzerV7 {
         val bpm = estimateBpmCrossValidated(onsetStrength, transients)
         val beatPeriodFrames = ((60f / bpm) / FRAME_HOP_SEC).roundToInt().coerceIn(16, 48)
 
-        // 4. Ellis Dynamic Programming Beat Tracker -> stable beat grid snapped to real onsets
-        val trackedBeatFrames = trackBeatsDP(onsetStrength, beatPeriodFrames)
+        // 4. Ellis Dynamic Programming Beat Tracker + v14.2 Phase-Locked Bar-1 Grid Refinement!
+        val rawTrackedBeatFrames = trackBeatsDP(onsetStrength, beatPeriodFrames)
+        val trackedBeatFrames = refinePhaseLockedBeatGrid(rawTrackedBeatFrames, onsetStrength, beatPeriodFrames, n)
         val trackedBeats = trackedBeatFrames.map { round2(frames[it.coerceIn(0, n - 1)].timeSec) }
 
         // 5. Bar-1 Strong Downbeat Detection (evaluate phase 0..3 over 4-beat bars using Kick + LUFS accent)
@@ -284,26 +331,25 @@ object MusicAnalyzerV7 {
             }
         }
 
-        // 6. Sub-second (±0.02s) Silence Drop / Stutter Return Detector!
-        // Detects sudden >=38% perceptual LUFS drop lasting 0.18s..1.40s followed by sharp return!
+        // 6. Sub-second (±0.02s) Silence Drop / Stutter Return Detector (v14.2: scores every event by real impact magnitude!)
         val pauseStutterPoints = mutableListOf<Float>()
-        val stutterReturnPoints = mutableListOf<Float>()
+        val stutterReturnScored = mutableListOf<Pair<Float, Float>>()
         var iScan = 40 // start after 0.8s
         while (iScan < n - 40) {
             val prevAvg = avgSlice(normLufs, iScan - 25, iScan - 5) // 0.5s..0.1s before
             val curVal = normLufs[iScan]
-            if (prevAvg >= 0.28f && curVal <= prevAvg * 0.58f) {
-                // Find the return explosion within 0.18s..1.40s (9..70 frames)
+            if (prevAvg >= 0.25f && curVal <= prevAvg * 0.60f) {
+                // Find the return explosion within 0.16s..1.45s (8..72 frames)
                 var dipMinIdx = iScan
                 var dipMinVal = curVal
                 var returnIdx = -1
-                val maxEnd = min(n - 5, iScan + 70)
+                val maxEnd = min(n - 5, iScan + 72)
                 for (k in iScan + 1..maxEnd) {
                     if (normLufs[k] < dipMinVal) {
                         dipMinVal = normLufs[k]
                         dipMinIdx = k
                     }
-                    if (k >= iScan + 8 && normLufs[k] >= dipMinVal * 1.48f && normLufs[k] >= prevAvg * 0.72f) {
+                    if (k >= iScan + 7 && normLufs[k] >= dipMinVal * 1.44f && normLufs[k] >= prevAvg * 0.68f) {
                         returnIdx = k
                         break
                     }
@@ -311,17 +357,17 @@ object MusicAnalyzerV7 {
                 if (returnIdx > 0) {
                     val dipTime = round2(frames[dipMinIdx].timeSec)
                     // Snap return instant to exact sharpest onset within ±120ms for razor-sharp visual drop!
-                    val sharpIdx = (max(0, returnIdx - 6)..min(n - 1, returnIdx + 6)).maxByOrNull { onsetStrength[it] } ?: returnIdx
+                    val sharpIdx = (max(0, returnIdx - 6)..min(n - 1, returnIdx + 6)).maxByOrNull { onsetStrength[it] + fullBandImpact[it] * 0.5f } ?: returnIdx
                     val retTime = round2(frames[sharpIdx].timeSec)
-                    if (pauseStutterPoints.isEmpty() || retTime - pauseStutterPoints.last() >= 2.2f) {
+                    val retMag = ((normLufs[sharpIdx] - dipMinVal) * 0.65f + fullBandImpact[sharpIdx] * 0.45f + onsetStrength[sharpIdx] * 0.30f).coerceIn(0.70f, 1.0f)
+                    if (stutterReturnScored.isEmpty() || retTime - stutterReturnScored.last().first >= 2.0f) {
                         pauseStutterPoints.add(retTime)
-                        stutterReturnPoints.add(retTime)
-                        // Also record dip start if silence lasts >= 0.35s
+                        stutterReturnScored.add(retTime to retMag)
                         if (retTime - dipTime >= 0.35f) {
                             pauseStutterPoints.add(dipTime)
                         }
                     }
-                    iScan = sharpIdx + 50
+                    iScan = sharpIdx + 45
                     continue
                 }
             }
@@ -329,48 +375,101 @@ object MusicAnalyzerV7 {
         }
         pauseStutterPoints.sort()
 
-        // 7. Sub-second (±0.02s) LUFS Dynamic Loud<->Soft Shift Detector!
-        val dynamicShiftPoints = mutableListOf<Float>()
+        // 7. Sub-second (±0.02s) LUFS Dynamic Loud<->Soft Shift Detector (scored by delta magnitude!)
+        val dynamicShiftScored = mutableListOf<Pair<Float, Float>>()
         var dScan = 50 // after 1.0s
         while (dScan < n - 50) {
             val before = avgSlice(normLufs, dScan - 40, dScan - 4) // 0.8s window before
             val after = avgSlice(normLufs, dScan + 4, dScan + 40)  // 0.8s window after
             val delta = abs(after - before)
-            if (delta >= 0.26f) {
-                // Refine to exact steepest derivative frame within ±0.25s
+            if (delta >= 0.24f) {
                 val refined = (max(2, dScan - 12)..min(n - 3, dScan + 12)).maxByOrNull { k ->
                     abs(normLufs[k + 2] - normLufs[k - 2]) + onsetStrength[k] * 0.4f
                 } ?: dScan
                 val tSec = round2(frames[refined].timeSec)
-                if (dynamicShiftPoints.isEmpty() || tSec - dynamicShiftPoints.last() >= 2.8f) {
-                    dynamicShiftPoints.add(tSec)
+                val mag = (delta * 1.45f + fullBandImpact[refined] * 0.30f).coerceIn(0.65f, 1.0f)
+                if (dynamicShiftScored.isEmpty() || tSec - dynamicShiftScored.last().first >= 2.5f) {
+                    dynamicShiftScored.add(tSec to mag)
                 }
-                dScan = refined + 90
+                dScan = refined + 80
                 continue
             }
             dScan += 4
         }
+        val dynamicShiftPoints = dynamicShiftScored.map { it.first }
 
-        // 8. v10.0 Vocal Phrase Entry, Vocal Loudness Surge, Soaring Pitch Climax & Breath-Gap Detector!
+        // 7B. v14.2 Universal Multi-Instrument Big Accent Hit (Crash Cymbal + Kick / Chord Slam / Timpani)
+        //     & Piano/Guitar Chord-Attack & Wind/String Melodic-Swell Detectors!
+        val bigHitScored = mutableListOf<Pair<Float, Float>>()
+        val chordAttackScored = mutableListOf<Pair<Float, Float>>()
+        val melodicSwellScored = mutableListOf<Pair<Float, Float>>()
+        var lastBigHitT = -2f
+        var lastChordT = -2f
+        var lastSwellT = -2f
+        for (i in 20 until n - 15) {
+            val tSec = round2(frames[i].timeSec)
+            // Local 2-second baseline (100 frames) to separate SUDDEN big impacts from steady background pulse!
+            val baseImpact = avgSlice(fullBandImpact, max(0, i - 50), min(n - 1, i + 50)).coerceAtLeast(0.05f)
+            val curImp = fullBandImpact[i]
+            if (curImp >= 0.34f && curImp >= baseImpact * 1.95f &&
+                curImp >= fullBandImpact[i - 1] && curImp >= fullBandImpact[i + 1] &&
+                curImp >= fullBandImpact[i - 2] && curImp >= fullBandImpact[i + 2] &&
+                tSec - lastBigHitT >= 1.4f
+            ) {
+                val ratioScore = ((curImp / baseImpact - 1.5f) * 0.25f + curImp * 0.72f).coerceIn(0.68f, 1.0f)
+                bigHitScored.add(tSec to ratioScore)
+                lastBigHitT = tSec
+            }
+            // Mid-band chord strike / acoustic guitar strum / instrument switch (works with ZERO drums!)
+            val mNorm = midFlux[i] / maxMidFlux
+            val spNorm = spectralShift[i] / maxSpecShift
+            val chordScore = mNorm * 0.62f + spNorm * 0.38f
+            val baseChord = avgSlice(midFlux, max(0, i - 35), min(n - 1, i + 35)) / maxMidFlux
+            if (chordScore >= 0.42f && mNorm >= max(0.30f, baseChord * 1.75f) &&
+                midFlux[i] >= midFlux[i - 1] && midFlux[i] >= midFlux[i + 1] &&
+                tSec - lastChordT >= 1.25f
+            ) {
+                chordAttackScored.add(tSec to chordScore.coerceIn(0.62f, 0.96f))
+                lastChordT = tSec
+            }
+            // Melodic crescendo crest or soaring instrument pitch leap (flute / violin / cello / solo ballad)
+            // Uses 1.2s lookback (60 frames) to catch BOTH sudden pitch leaps AND gradual 1.5-3.0s romantic crescendos!
+            if (i >= 60 && tSec - lastSwellT >= 2.2f) {
+                val lufsBefore = avgSlice(normLufs, i - 60, i - 15)
+                val lufsNow = normLufs[i]
+                val lufsAfter = avgSlice(normLufs, i + 4, min(n - 1, i + 16))
+                val isCrescendoPeak = lufsNow >= 0.45f && (lufsNow - lufsBefore) >= 0.16f && lufsNow >= lufsAfter - 0.02f
+                val isPitchLeap = normPitch[i] >= 0.60f && (normPitch[i] - avgSlice(normPitch, i - 55, i - 10)) >= 0.18f
+                if (isCrescendoPeak || isPitchLeap) {
+                    val swellMag = (max(lufsNow - lufsBefore, normPitch[i] * 0.55f) + lufsNow * 0.45f).coerceIn(0.64f, 0.95f)
+                    melodicSwellScored.add(tSec to swellMag)
+                    lastSwellT = tSec
+                }
+            }
+        }
+
+        // 8. v14.2 Dual-Window Vocal Belting (0.16s sudden attack + 0.56s sustained soaring chorus!) & Breath-Gap Detector!
         val vocalPhraseEntries = mutableListOf<Float>()
-        val vocalClimaxPoints = mutableListOf<Float>()
-        val vocalSurgePoints = mutableListOf<Float>()
+        val vocalClimaxScored = mutableListOf<Pair<Float, Float>>()
+        val vocalSurgeScored = mutableListOf<Pair<Float, Float>>()
         val vocalGapPoints = mutableListOf<Float>()
         var inVocal = false
         var vocalDipStart = -1
-        for (i in 10 until n - 10) {
+        for (i in 30 until n - 10) {
             val vPrev = avgSlice(normVocal, i - 10, i - 1)
-            val vShortPrev = avgSlice(normVocal, i - 6, i - 1)
+            val vShortPrev = avgSlice(normVocal, i - 8, i - 1)  // 0.16s short window
+            val vMidPrev = avgSlice(normVocal, i - 28, i - 6)   // 0.56s sustained belting window
+            val pMidPrev = avgSlice(normPitch, i - 28, i - 6)
             val vCur = normVocal[i]
-            if (!inVocal && vCur >= 0.32f && vPrev < 0.20f) {
+            if (!inVocal && vCur >= 0.30f && vPrev < 0.19f) {
                 inVocal = true
                 val tSec = round2(frames[i].timeSec)
-                if (vocalPhraseEntries.isEmpty() || tSec - vocalPhraseEntries.last() >= 2.4f) {
+                if (vocalPhraseEntries.isEmpty() || tSec - vocalPhraseEntries.last() >= 2.2f) {
                     vocalPhraseEntries.add(tSec)
                 }
-                if (vocalDipStart > 0 && (i - vocalDipStart) in 7..28) {
+                if (vocalDipStart > 0 && (i - vocalDipStart) in 7..36) {
                     val gapT = round2(frames[(vocalDipStart + i) / 2].timeSec)
-                    if (vocalGapPoints.isEmpty() || gapT - vocalGapPoints.last() >= 2.2f) {
+                    if (vocalGapPoints.isEmpty() || gapT - vocalGapPoints.last() >= 2.0f) {
                         vocalGapPoints.add(gapT)
                     }
                 }
@@ -379,18 +478,27 @@ object MusicAnalyzerV7 {
                 inVocal = false
                 vocalDipStart = i
             }
-            // v10.0 Sudden Vocal Loudness Surge (singer belts out / suddenly sings much louder!)
-            if (vCur >= 0.54f && (vCur - vShortPrev) >= 0.24f) {
+            // Dual-Window Vocal Belting: catches BOTH sudden vocal shout AND 0.5s soaring chorus belt!
+            val shortJump = vCur - vShortPrev
+            val midJump = vCur - vMidPrev
+            val pitchJump = normPitch[i] - pMidPrev
+            val isSuddenBelt = vCur >= 0.50f && shortJump >= 0.22f
+            val isSustainedSoar = vCur >= 0.60f && (midJump >= 0.20f || (normPitch[i] >= 0.66f && pitchJump >= 0.22f))
+            if (isSuddenBelt || isSustainedSoar) {
                 val tSec = round2(frames[i].timeSec)
-                if (vocalSurgePoints.isEmpty() || tSec - vocalSurgePoints.last() >= 3.2f) {
-                    vocalSurgePoints.add(tSec)
+                val mag = (vCur * 0.48f + max(shortJump, midJump).coerceAtLeast(0f) * 0.42f + normPitch[i] * 0.28f).coerceIn(0.68f, 1.0f)
+                if (vocalSurgeScored.isEmpty() || tSec - vocalSurgeScored.last().first >= 2.6f) {
+                    vocalSurgeScored.add(tSec to mag)
+                } else if (mag > vocalSurgeScored.last().second) {
+                    vocalSurgeScored[vocalSurgeScored.lastIndex] = tSec to mag
                 }
             }
-            // Soaring vocal pitch climax (loud vocal + sudden high pitch jump)
-            if (normPitch[i] >= 0.72f && normVocal[i] >= 0.58f && normPitch[i] > avgSlice(normPitch, max(0, i - 25), i - 3) * 1.28f) {
+            // Soaring vocal pitch climax (loud vocal + high pitch peak)
+            if (normPitch[i] >= 0.68f && normVocal[i] >= 0.54f && normPitch[i] > pMidPrev * 1.25f) {
                 val tSec = round2(frames[i].timeSec)
-                if (vocalClimaxPoints.isEmpty() || tSec - vocalClimaxPoints.last() >= 4.0f) {
-                    vocalClimaxPoints.add(tSec)
+                val mag = (normPitch[i] * 0.55f + normVocal[i] * 0.45f).coerceIn(0.68f, 1.0f)
+                if (vocalClimaxScored.isEmpty() || tSec - vocalClimaxScored.last().first >= 3.2f) {
+                    vocalClimaxScored.add(tSec to mag)
                 }
             }
         }
@@ -478,40 +586,58 @@ object MusicAnalyzerV7 {
 
         val sections = segmentMusicSections(energyCurve, vocalCurve4Hz, introEndSec, dropSec, outroStartSec, durSec)
 
-        // 12. Build Unified Graded S / A / B / C Cut Cues (v8.1 Strict S-Tier Climax Pruning: Top 12 genuine peaks!)
+        // 12. Build Unified Graded S / A / B / C Cut Cues (v14.2 Magnitude-Sorted S-Tier + Duration-Scaled Cap!)
         val rawCues = mutableListOf<MusicalCutCue>()
         val sCandidates = mutableListOf<MusicalCutCue>()
+        val maxSTier = max(12, (durSec / 8.5f).roundToInt()).coerceAtMost(36)
         sCandidates.add(MusicalCutCue(dropSec, CutCueTier.S_CLIMAX, "drop", 1.0f))
         if (preDropBreathSec > 0.5f) {
-            sCandidates.add(MusicalCutCue(preDropBreathSec, CutCueTier.S_CLIMAX, "stutter_return", 0.96f))
+            sCandidates.add(MusicalCutCue(preDropBreathSec, CutCueTier.S_CLIMAX, "stutter_return", 0.98f))
         }
-        stutterReturnPoints.take(6).forEach { t -> sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "stutter_return", 0.95f)) }
+        // Sort EVERY high-impact category by TRUE acoustic magnitude descending (fixes v14.1 chronological bias bug!)
+        stutterReturnScored.sortedByDescending { it.second }.forEachIndexed { idx, (t, mag) ->
+            if (idx < max(6, maxSTier / 3)) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "stutter_return", mag))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "stutter_return", mag * 0.92f))
+        }
+        bigHitScored.sortedByDescending { it.second }.forEachIndexed { idx, (t, mag) ->
+            if (idx < max(6, maxSTier / 3)) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "big_hit", mag))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "big_hit", mag * 0.90f))
+        }
         sections.forEach { sec ->
             if (sec.startSec >= 2f && (sec.label == "chorus" || sec.label == "bridge" || sec.label == "outro")) {
                 sCandidates.add(MusicalCutCue(round2(sec.startSec), CutCueTier.S_CLIMAX, "section_${sec.label}", 0.90f))
             }
         }
-        // Only the top 4 biggest dynamic shifts & top 3 vocal climaxes become S_CLIMAX; rest become A_PHRASE!
-        dynamicShiftPoints.forEachIndexed { idx, t ->
-            if (idx < 4) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "dynamic_shift", 0.92f))
-            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "dynamic_shift", 0.86f))
+        dynamicShiftScored.sortedByDescending { it.second }.forEachIndexed { idx, (t, mag) ->
+            if (idx < max(4, maxSTier / 4)) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "dynamic_shift", mag))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "dynamic_shift", mag * 0.90f))
         }
-        // v10.0 Promote Top 5 Vocal Surges & Top 3 Soaring Pitch Climaxes to S_CLIMAX ("vocal_surge")!
-        vocalSurgePoints.forEachIndexed { idx, t ->
-            if (idx < 5) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_surge", 0.96f))
-            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_surge", 0.88f))
+        vocalSurgeScored.sortedByDescending { it.second }.forEachIndexed { idx, (t, mag) ->
+            if (idx < max(6, maxSTier / 3)) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_surge", mag))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_surge", mag * 0.92f))
         }
-        vocalClimaxPoints.forEachIndexed { idx, t ->
-            if (idx < 3) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_surge", 0.94f))
-            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_climax", 0.86f))
+        vocalClimaxScored.sortedByDescending { it.second }.forEachIndexed { idx, (t, mag) ->
+            if (idx < max(4, maxSTier / 5)) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_surge", mag))
+            else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_climax", mag * 0.90f))
+        }
+        // Piano / Guitar chord strikes & Flute / Violin melodic swells (auto-active on melodic/acoustic passages!)
+        chordAttackScored.sortedByDescending { it.second }.take(max(24, (durSec / 2.2f).roundToInt())).forEach { (t, mag) ->
+            rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "chord_attack", mag))
+        }
+        melodicSwellScored.sortedByDescending { it.second }.forEachIndexed { idx, (t, mag) ->
+            if (isMelodicAcoustic && idx < max(6, maxSTier / 3)) {
+                sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "melodic_swell", max(mag, 0.96f)))
+            } else {
+                rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "melodic_swell", mag * 0.90f))
+            }
         }
         vocalGapPoints.forEach { t ->
             rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_gap", 0.87f))
         }
-        // Keep S-tier cues spaced at least 5.5s apart, capped at Top 14 so the song's true climaxes stand out cleanly!
+        // Duration-scaled S-tier selection spaced >= 3.0s apart so full 3-4 min songs capture ALL real chorus/bridge climaxes!
         val keptS = mutableListOf<MusicalCutCue>()
         sCandidates.sortedByDescending { it.strength }.forEach { cand ->
-            if (keptS.size < 14 && keptS.none { abs(it.timeSec - cand.timeSec) < 5.5f }) {
+            if (keptS.size < maxSTier && keptS.none { abs(it.timeSec - cand.timeSec) < 3.0f }) {
                 keptS.add(cand)
             } else {
                 rawCues.add(cand.copy(tier = CutCueTier.A_PHRASE))
@@ -519,11 +645,11 @@ object MusicAnalyzerV7 {
         }
         rawCues.addAll(keptS)
 
-        strongDownbeats.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "downbeat", 0.84f)) }
-        phrasePoints.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "phrase", 0.86f)) }
+        strongDownbeats.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "downbeat", 0.86f)) }
+        phrasePoints.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "phrase", 0.88f)) }
         vocalPhraseEntries.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_phrase", 0.82f)) }
-        trackedBeats.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.B_BEAT, "beat", 0.68f)) }
-        transients.filter { it.band == "SNARE" && it.strength >= 0.48f }.forEach { tr ->
+        trackedBeats.forEach { t -> rawCues.add(MusicalCutCue(t, CutCueTier.B_BEAT, "beat", 0.65f)) }
+        transients.filter { it.band == "SNARE" && it.strength >= 0.52f }.forEach { tr ->
             rawCues.add(MusicalCutCue(tr.timeSec, CutCueTier.B_BEAT, "snare", tr.strength))
         }
         rapidBursts.forEach { rb ->
@@ -678,13 +804,60 @@ object MusicAnalyzerV7 {
         var bestIdx = 48
         for (b in 0..100) if (bins[b] > bins[bestIdx]) bestIdx = b
         var est = 68f + bestIdx
-        // Octave preference for natural travel editing (84..148 BPM)
-        if (est < 82f && est * 2f <= 156f && bins[(est * 2f - 68f).toInt().coerceIn(0, 100)] >= bins[bestIdx] * 0.52f) {
+        // Octave preference for natural travel editing (84..158 BPM so 150 BPM rock/pop stays crisp!)
+        if (est < 82f && est * 2f <= 158f && bins[(est * 2f - 68f).toInt().coerceIn(0, 100)] >= bins[bestIdx] * 0.52f) {
             est *= 2f
-        } else if (est > 152f && bins[(est * 0.5f - 68f).toInt().coerceIn(0, 100)] >= bins[bestIdx] * 0.58f) {
+        } else if (est > 158f && bins[(est * 0.5f - 68f).toInt().coerceIn(0, 100)] >= bins[bestIdx] * 0.58f) {
             est *= 0.5f
         }
         return est.coerceIn(72f, 166f)
+    }
+
+    /**
+     * v14.2 Phase-Locked Beat Grid Refinement:
+     * Prevents beat phase drift during loud distorted-guitar / dense-synth walls by checking if the
+     * song has a steady tempo grid; if so, locks global phase and snaps each beat within ±40ms (±2 frames)
+     * to the sharpest real transient! Preserves natural rubato on live/acoustic tracks.
+     */
+    private fun refinePhaseLockedBeatGrid(
+        dpBeats: List<Int>,
+        onset: FloatArray,
+        periodFrames: Int,
+        n: Int
+    ): List<Int> {
+        if (dpBeats.size < 8 || periodFrames < 10) return dpBeats
+        val intervals = (1 until dpBeats.size).map { (dpBeats[it] - dpBeats[it - 1]).toFloat() }
+        val meanI = intervals.average().toFloat().coerceAtLeast(10f)
+        val stdI = sqrt(intervals.map { (it - meanI) * (it - meanI) }.average().toFloat())
+        // If tempo varies widely (rubato solo piano/flute), keep DP's flexible tracking!
+        if (stdI / meanI > 0.16f) return dpBeats
+        val step = meanI.coerceIn(periodFrames * 0.92f, periodFrames * 1.08f)
+        // Find global phase 0..step-1 maximizing onset correlation across the entire track
+        val phaseCount = step.roundToInt().coerceAtLeast(10)
+        val bestPhase = (0 until phaseCount).maxByOrNull { ph ->
+            var sum = 0f
+            var f = ph.toFloat()
+            while (f < n) {
+                val idx = f.roundToInt().coerceIn(0, n - 1)
+                val peak = max(onset[idx], max(onset[(idx - 1).coerceAtLeast(0)], onset[(idx + 1).coerceAtMost(n - 1)]))
+                sum += peak
+                f += step
+            }
+            sum
+        } ?: 0
+        val locked = mutableListOf<Int>()
+        var f = bestPhase.toFloat()
+        while (f < n) {
+            val center = f.roundToInt().coerceIn(0, n - 1)
+            val lo = (center - 2).coerceAtLeast(0)
+            val hi = (center + 2).coerceAtMost(n - 1)
+            val snapped = (lo..hi).maxByOrNull { onset[it] } ?: center
+            if (locked.isEmpty() || snapped > locked.last() + 4) {
+                locked.add(snapped)
+            }
+            f += step
+        }
+        return if (locked.size >= 4) locked else dpBeats
     }
 
     /**
@@ -884,6 +1057,7 @@ object MusicAnalyzerV7 {
             val info = MediaCodec.BufferInfo()
             var eos = false
             var loops = 0
+            var firstPtsSec = -1f // v14.2 PTS-anchored start eliminates MP3/AAC priming delay (21-50ms)!
             while (totalSamples < maxSamples && loops < 18000) {
                 loops++
                 if (!eos) {
@@ -904,6 +1078,9 @@ object MusicAnalyzerV7 {
                 if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
+                        if (firstPtsSec < 0f && info.presentationTimeUs >= 0L) {
+                            firstPtsSec = (info.presentationTimeUs / 1_000_000f).coerceIn(0f, 0.20f)
+                        }
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
                         val step = 2 * channels.coerceAtLeast(1)
@@ -937,7 +1114,8 @@ object MusicAnalyzerV7 {
                             totalSamples++
 
                             if (fCnt >= frameSamples) {
-                                val tSec = (totalSamples.toFloat() / sampleRate) - FRAME_HOP_SEC * 0.5f
+                                val ptsOrigin = if (firstPtsSec >= 0f) firstPtsSec else 0f
+                                val tSec = ptsOrigin + (totalSamples.toFloat() / sampleRate) - FRAME_HOP_SEC * 0.5f
                                 val pitchHint = estimateNormalizedPitch(pitchBuf, pIdx, sampleRate / 4)
                                 frames.add(
                                     FrameFeatures(

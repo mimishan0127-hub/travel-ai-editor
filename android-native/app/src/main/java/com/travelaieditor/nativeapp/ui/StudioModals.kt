@@ -1574,8 +1574,7 @@ fun FullSequencePreviewDialog(
                             MediaItem.ClippingConfiguration.Builder()
                                 .setStartPositionMs(sMs)
                                 .setEndPositionMs(eMs)
-                                // Preview-only fast keyframe start: eliminates 4K GOP pre-roll decode stalls/freezes!
-                                .setStartsAtKeyFrame(true)
+                                // v14.2 Frame-accurate preview trim (removed setStartsAtKeyFrame(true) which caused 0.2-0.9s GOP beat drift!)
                                 .build()
                         )
                         .build()
@@ -1595,11 +1594,42 @@ fun FullSequencePreviewDialog(
             volume = previewVolFor(firstClip)
             repeatMode = Player.REPEAT_MODE_ALL
             playWhenReady = true
+            // v14.2 Zero-Drift Music-Video Clock Lock: keeps preview music within <=35ms of exact cut timeline!
+            fun syncMusicToTimelineSec(targetTimelineSec: Float, force: Boolean = false) {
+                val mp = musicPlayer ?: return
+                if (doc.musicPlan.segments.isNotEmpty()) {
+                    var rem = targetTimelineSec.coerceAtLeast(0f)
+                    var segIdx = 0
+                    for (k in doc.musicPlan.segments.indices) {
+                        val sp = doc.musicPlan.segments[k].playDurationSec.coerceAtLeast(0.5f)
+                        if (rem <= sp || k == doc.musicPlan.segments.lastIndex) {
+                            segIdx = k
+                            break
+                        }
+                        rem -= sp
+                    }
+                    val expectMs = (rem.coerceAtLeast(0f) * 1000f).toLong()
+                    if (force || mp.currentMediaItemIndex != segIdx || kotlin.math.abs(mp.currentPosition - expectMs) > 35L) {
+                        mp.seekTo(segIdx, expectMs)
+                    }
+                } else {
+                    val mDur = doc.musicPlan.musicItem?.durationSec?.coerceAtLeast(1f) ?: 180f
+                    val expectSec = (doc.musicPlan.startOffsetSec + targetTimelineSec) % mDur
+                    val expectMs = (expectSec * 1000f).toLong().coerceAtLeast(0L)
+                    if (force || kotlin.math.abs(mp.currentPosition - expectMs) > 35L) {
+                        mp.seekTo(expectMs)
+                    }
+                }
+            }
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_BUFFERING) {
                         musicPlayer?.playWhenReady = false
                     } else if (playbackState == Player.STATE_READY && isPlaying) {
+                        val cIdx = currentMediaItemIndex.coerceIn(0, (clipStartOffsets.size - 1).coerceAtLeast(0))
+                        val base = clipStartOffsets.getOrElse(cIdx) { 0f }
+                        val spd = doc.clips.getOrNull(cIdx)?.speed?.coerceAtLeast(0.5f) ?: 1f
+                        syncMusicToTimelineSec(base + (currentPosition / 1000f) / spd, force = false)
                         musicPlayer?.playWhenReady = true
                     }
                 }
@@ -1607,13 +1637,8 @@ fun FullSequencePreviewDialog(
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     val idx = currentMediaItemIndex
                     currentIdx = idx
-                    if (idx == 0) {
-                        if (doc.musicPlan.segments.isNotEmpty()) {
-                            musicPlayer?.seekTo(0, 0L)
-                        } else {
-                            musicPlayer?.seekTo((doc.musicPlan.startOffsetSec * 1000f).toLong().coerceAtLeast(0L))
-                        }
-                    }
+                    val exactCutSec = clipStartOffsets.getOrElse(idx) { 0f }
+                    syncMusicToTimelineSec(exactCutSec, force = (idx == 0))
                     val c = doc.clips.getOrNull(idx)
                     val spd = c?.speed ?: 1.0f
                     setPlaybackSpeed(spd)

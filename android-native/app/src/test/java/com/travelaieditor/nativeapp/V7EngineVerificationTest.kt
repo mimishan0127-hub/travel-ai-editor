@@ -1365,8 +1365,8 @@ class V7EngineVerificationTest {
     }
 
     @Test
-    fun testV14_CacheSchemaVersionBumpedTo16ForV141Purge() {
-        assertEquals("v14.1 must bump CACHE_SCHEMA_VERSION to 16 to purge v14.0 KR-mislocked caches!", 16, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    fun testV142_CacheSchemaVersionBumpedTo17ForMultiInstrumentMusicRefresh() {
+        assertEquals("v14.2 must bump CACHE_SCHEMA_VERSION to 17 so music re-analyzes with universal multi-instrument DSP!", 17, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
     }
 
     @Test
@@ -1431,5 +1431,127 @@ class V7EngineVerificationTest {
         )
         val missed = com.travelaieditor.nativeapp.engine.MediaAnalyzer.findMissedFishWindows(prof, alreadyExcluded)
         assertTrue("Bug A Fix: Stage 5 must NEVER duplicate an overlapping excluded window (3.3s-6.9s)!", missed.isEmpty())
+    }
+
+    @Test
+    fun testV142_RockTrackSeparatesSteadyPulseFromBigHitAndMagnitudeSortedVocalBelt() {
+        // Synthesize 45s 150 BPM rock track (20ms hop -> 2250 frames):
+        // Steady small drum pulse every 0.4s (20 frames), BIG crash+kick accents at 12.0s & 32.0s,
+        // gentle early verse vocal at 4..10s, and MASSIVE chorus vocal belting at 32..38s!
+        val n = 2250
+        val frames = List(n) { i ->
+            val t = i * MusicAnalyzerV7.FRAME_HOP_SEC
+            val onBeat = (i % 20 == 0)
+            val isBigHit = (i == 600 || i == 1600) // 12.0s & 32.0s
+            val low = when {
+                isBigHit -> 0.96f
+                onBeat -> 0.34f
+                else -> 0.12f
+            }
+            val high = when {
+                isBigHit -> 0.94f
+                (i % 10 == 0) -> 0.28f
+                else -> 0.10f
+            }
+            val mid = when {
+                t in 32.0f..38.0f -> 0.92f // Huge chorus belting!
+                t in 4.0f..10.0f -> 0.42f  // Modest verse vocal
+                else -> 0.16f
+            }
+            val pitch = if (t in 32.2f..37.5f) 0.88f else if (t in 4.0f..10.0f) 0.40f else 0.15f
+            MusicAnalyzerV7.FrameFeatures(
+                timeSec = t,
+                totalRms = (low + mid + high) / 3f,
+                lowBand = low,
+                midBand = mid,
+                highBand = high,
+                zcr = 0.08f,
+                pitchHint = pitch
+            )
+        }
+        val res = MusicAnalyzerV7.analyzeFrames(frames, 45f)
+        assertTrue("150 BPM rock track must NOT be halved to 75 BPM (got ${res.bpm})!", res.bpm >= 140f)
+        assertTrue("Must detect big_hit multi-band accents!", res.cutCues.any { it.kind == "big_hit" })
+        val lateSTier = res.cutCues.any { it.tier == CutCueTier.S_CLIMAX && it.timeSec in 31.2f..34.0f }
+        assertTrue("Late-song massive chorus climax at 32s must be promoted to S_CLIMAX!", lateSTier)
+    }
+
+    @Test
+    fun testV142_SoloPianoAndFluteWithoutDrumsDetectChordAttackAndMelodicSwell() {
+        // Synthesize 30s drum-free piano + flute track (near-zero lowBand kicks, strong midBand chords + soaring flute swells)
+        val n = 1500
+        val frames = List(n) { i ->
+            val t = i * MusicAnalyzerV7.FRAME_HOP_SEC
+            val chordStrike = (i == 200 || i == 450 || i == 700 || i == 950 || i == 1200) // every 5s
+            val fluteSwell = t in 18.0f..21.0f
+            val mid = when {
+                chordStrike -> 0.88f
+                fluteSwell -> 0.30f + ((t - 18.0f) / 3.0f) * 0.55f
+                else -> 0.18f
+            }
+            val pitch = if (fluteSwell) 0.35f + ((t - 18.0f) / 3.0f) * 0.55f else 0.25f
+            MusicAnalyzerV7.FrameFeatures(
+                timeSec = t,
+                totalRms = mid,
+                lowBand = 0.03f,
+                midBand = mid,
+                highBand = if (fluteSwell) 0.24f else 0.08f,
+                zcr = 0.07f,
+                pitchHint = pitch
+            )
+        }
+        val res = MusicAnalyzerV7.analyzeFrames(frames, 30f, suppressFalseInstrumentVocal = true)
+        assertTrue("Solo piano/guitar must detect chord_attack cues even with ZERO drums!", res.cutCues.any { it.kind == "chord_attack" })
+        assertTrue(
+            "Solo flute/strings must detect melodic_swell or S_CLIMAX swell cue during 18s-21.5s crescendo!",
+            res.cutCues.any { it.kind == "melodic_swell" || (it.tier == CutCueTier.S_CLIMAX && it.timeSec in 17.5f..21.5f) }
+        )
+    }
+
+    @Test
+    fun testV142_ShortSongDoesNotTriggerFalseDurationPenaltyOnFourMinEdit() {
+        // 224s song segment on a 240s (4-min) target: timeline matching 224s must NOT be penalized!
+        val beatsGrid = (0..580).map { it * 0.4f }
+        val song = MusicItem(
+            uri = dummyUri, displayName = "224s_song.mp3", durationSec = 233f, bpm = 150f, dropSec = 47f,
+            beats = beatsGrid, strongDownbeats = beatsGrid.filterIndexed { idx, _ -> idx % 4 == 0 }
+        )
+        val clips = (0 until 56).map { i ->
+            TimelineClip(
+                selectId = "s$i", videoId = "v$i", uri = dummyUri, displayName = "c$i",
+                sourceDurationSec = 10f, inSec = 0f, outSec = if (i % 2 == 0) 3.6f else 4.4f,
+                dayIndex = 1, sceneGroupId = (i / 10) + 1,
+                shotScale = if (i % 2 == 0) ShotScale.WIDE else ShotScale.CLOSE_UP,
+                aestheticScore = 0.82f, coreStartSec = 0.5f, coreEndSec = 2.5f, actionHoldEndSec = 2.5f
+            )
+        }
+        val doc = TimelineDoc(
+            clips = clips,
+            targetDurationSec = 240,
+            musicPlan = com.travelaieditor.nativeapp.model.MusicPlan(musicItem = song, startOffsetSec = 9.2f)
+        )
+        val (scoreAt240, _) = SelfReviewEngineV7.evaluateDiagnostics(doc, listOf(song), targetSec = 240f)
+        val (scoreAt224, _) = SelfReviewEngineV7.evaluateDiagnostics(doc, listOf(song), targetSec = 223.8f)
+        assertEquals("224s edit on 240s target must score identically to 224s target (zero false durPen)!", scoreAt224, scoreAt240)
+        assertTrue("224s edit with aligned beats must score >= 88 (got $scoreAt240)!", scoreAt240 >= 88)
+    }
+
+    @Test
+    fun testV142_IntraChapterInterleaverFixesAdjacentDuplicatesAndWideWall() {
+        // Zero unused bench clips! Two same-video slices sit back-to-back in chapter 1, followed by distinct shots in same chapter.
+        val clips = listOf(
+            TimelineClip(selectId = "a1", videoId = "vSame", uri = dummyUri, displayName = "same1", sourceDurationSec = 10f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, coreStartSec = 0.5f, coreEndSec = 2.2f, actionHoldEndSec = 2.2f),
+            TimelineClip(selectId = "a2", videoId = "vSame", uri = dummyUri, displayName = "same2", sourceDurationSec = 10f, inSec = 5f, outSec = 8f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, coreStartSec = 5.5f, coreEndSec = 7.2f, actionHoldEndSec = 7.2f),
+            TimelineClip(selectId = "b1", videoId = "vOther1", uri = dummyUri, displayName = "other1", sourceDurationSec = 10f, inSec = 0f, outSec = 3.5f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.CLOSE_UP, coreStartSec = 0.5f, coreEndSec = 2.2f, actionHoldEndSec = 2.2f),
+            TimelineClip(selectId = "b2", videoId = "vOther2", uri = dummyUri, displayName = "other2", sourceDurationSec = 10f, inSec = 0f, outSec = 2.5f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.MEDIUM, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f)
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 12),
+            allSelects = emptyList(),
+            musicList = emptyList(),
+            targetSec = 12f,
+            maxRounds = 8
+        )
+        assertEquals("Intra-chapter interleaver must separate adjacent same-video slices even with ZERO bench clips!", 0, out.report.adjSemanticDupCount)
     }
 }

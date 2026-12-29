@@ -169,7 +169,15 @@ object SelfReviewEngineV7 {
         // v14.0 Closed-Eyes & Awkward-Expression Hunter Penalty (Axis 6 Face 52-Blendshape synergy!)
         val closedEyesCount = clips.count { it.faceExpressionLabel.contains("閉眼") || it.isAwkwardExpr }
         val blinkPen = closedEyesCount * 4.5f
-        val durPen = (abs(doc.totalPlaySec - targetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
+        // v14.2 Short-Song Fair Target Guard: if the chosen song segment itself is shorter than targetSec
+        // (e.g., 224s song on a 240s 4-min target), compare against the actual available music span!
+        val availMusicSec = when {
+            doc.musicPlan.segments.isNotEmpty() -> doc.musicPlan.segments.sumOf { it.playDurationSec.toDouble() }.toFloat()
+            primary != null -> (primary.durationSec - doc.musicPlan.startOffsetSec).coerceAtLeast(10f)
+            else -> null
+        }
+        val effTargetSec = if (availMusicSec != null && availMusicSec < targetSec - 2.0f) availMusicSec else targetSec
+        val durPen = (abs(doc.totalPlaySec - effTargetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
             dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen)
@@ -298,6 +306,12 @@ object SelfReviewEngineV7 {
                 if (scalpel != null) {
                     candidates.add(Triple("$bPrefix${scalpel.first}", "病灶定位手術刀修復(${scalpel.second})", scalpel.third))
                 }
+
+                // Candidate L (v14.2): Intra-Chapter Dedup & Anti-Wide-Streak Interleaver (fixes 4-min 60-clip dedup even when bench is empty!)
+                val interleaved = mutateIntraChapterInterleave(baseDoc, taboo)
+                if (interleaved != null) {
+                    candidates.add(Triple("$bPrefix${interleaved.first}", "同章節去重與景別交錯排程", interleaved.second))
+                }
             }
 
             var improved = false
@@ -351,7 +365,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -479,6 +493,42 @@ object SelfReviewEngineV7 {
                 mut[i] = b
                 mut[i + 1] = a
                 return key to doc.copy(clips = mut)
+            }
+        }
+        return null
+    }
+
+    /**
+     * v14.2 Intra-Chapter Dedup & Anti-Wide-Streak Interleaver:
+     * Works even on 4-minute 60-clip edits when the unused bench pool is exhausted!
+     * Strictly swaps within the SAME (dayIndex, sceneGroupId) so chronological order is 100% preserved.
+     */
+    private fun mutateIntraChapterInterleave(doc: TimelineDoc, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4) return null
+        for (i in 1 until clips.size - 1) {
+            val prev = clips[i - 1]
+            val cur = clips[i]
+            if (isHardLocked(cur)) continue
+            val isDup = isAdjacentDup(prev, cur)
+            val isWideWall = i >= 2 && cur.shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE &&
+                prev.shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE &&
+                clips[i - 2].shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE
+            if (!isDup && !isWideWall) continue
+            for (j in i + 1 until clips.size) {
+                val cand = clips[j]
+                if (isHardLocked(cand)) continue
+                if (cand.dayIndex != cur.dayIndex || cand.sceneGroupId != cur.sceneGroupId) continue
+                val key = "interleave_${cur.clipId}_${cand.clipId}"
+                if (key in taboo) continue
+                val fixesDup = !isDup || (!isAdjacentDup(prev, cand) && (j + 1 >= clips.size || !isAdjacentDup(cur, clips[j + 1])))
+                val fixesWide = !isWideWall || cand.shotScale != com.travelaieditor.nativeapp.model.ShotScale.WIDE
+                if (fixesDup && fixesWide) {
+                    val mut = clips.toMutableList()
+                    mut[i] = cand
+                    mut[j] = cur
+                    return key to doc.copy(clips = mut)
+                }
             }
         }
         return null

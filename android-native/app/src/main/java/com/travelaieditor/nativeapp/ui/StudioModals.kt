@@ -839,12 +839,24 @@ fun SelectPeekBottomSheet(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("🔬 v13.0 AI 辨識透視卡（13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text("🔬 v14.0 10 軸全息 DNA 透視卡（6 階段審片・13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                val secSubStr = select.secondarySubject?.let { " ＋ 次：${it.icon}${it.label}" } ?: ""
+                val regStr = if (select.regionCode != "AUTO") " ｜ 🌏${select.regionCode}(${select.regionSource.ifBlank { "共識" }})" else ""
                 Text(
-                    "📍 章節：Day ${select.dayIndex} · 第 ${select.sceneGroupId} 站${if (select.geoSpotName.isNotBlank()) "（${select.geoSpotName}）" else ""} ｜ 主大類：${select.subjectType.icon}${select.subjectType.label} ｜ 子類：${select.subClusterTag.ifBlank { "未細分" }}",
+                    "📍 章節：Day ${select.dayIndex} · 第 ${select.sceneGroupId} 站${if (select.geoSpotName.isNotBlank()) "（${select.geoSpotName}）" else ""}$regStr\n🎯 主次主體：${select.subjectType.icon}${select.subjectType.label}$secSubStr ｜ 子類：${select.subClusterTag.ifBlank { "未細分" }}",
                     fontSize = 10.sp,
                     color = TextPrimary
                 )
+                val dnaLine = buildList {
+                    add("🔥能量 ${(select.emotionalEnergy * 100).toInt()}%(${select.moodTone})")
+                    add("🎬${select.storyRole}")
+                    add("💎稀缺 ${(select.tripUniqueness * 100).toInt()}%")
+                    if (select.envProfile != "CLEAR") add("🛡️${select.envProfile}")
+                    if (select.captureGrammar != "NORMAL") add("🎥${select.captureGrammar}")
+                    if (select.isStepProgression) add("🔄步驟遞進免疫")
+                    if (select.rescuedInStage56) add("🔎階段5-6補撈")
+                }.joinToString(" · ")
+                Text("🧬 10 軸基因：$dnaLine", fontSize = 10.sp, color = Color(0xFF67E8F9))
                 val metaParts = buildList {
                     add("${select.captureFps.toInt()}fps")
                     if (select.isHdr10Bit) add("10-bit HDR")
@@ -1253,7 +1265,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v13.0 離線 AI 引擎狀態（13 引擎 100% 協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v14.0 離線 AI 引擎狀態（6 階段・10 軸・13 引擎全協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()

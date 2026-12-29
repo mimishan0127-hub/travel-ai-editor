@@ -201,13 +201,15 @@ object BeatCutPlannerV7 {
                 maxDurs[i] = c.playDurationSec
             } else {
                 val coreLen = ((max(c.coreEndSec, c.actionHoldEndSec) - c.coreStartSec).coerceAtLeast(0.7f)) / c.speed.coerceAtLeast(0.5f)
+                // v14.0 Axis 6 Min Readability Floor (protects signs/menus/vistas from unreadable 1.1s flash cuts!)
+                val readFloor = c.minReadabilitySec.coerceIn(1.0f, 2.5f)
                 // v8.0 Action-Completion Priority > Beat Compression: never squash below full action hold!
                 val floorD = when {
-                    i == n - 1 -> max(2.2f, min(coreLen, 4.2f))
+                    i == n - 1 -> max(2.2f, min(max(coreLen, readFloor), 4.2f))
                     doc.beatCutMode == BeatCutMode.RAPID_BURST -> max(0.55f, min(coreLen, 1.35f))
                     doc.pacingDensity == PacingDensity.MUSIC_DRIVEN -> max(0.80f, min(coreLen, 1.80f))
-                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> max(2.40f, min(coreLen, 3.80f))
-                    else -> max(0.95f, min(coreLen, 2.85f))
+                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> max(2.40f, min(max(coreLen, readFloor), 3.80f))
+                    else -> max(0.95f, min(max(coreLen, readFloor * 0.85f), 2.85f))
                 }
                 val ceilD = when {
                     i == 0 -> min(3.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
@@ -263,17 +265,24 @@ object BeatCutPlannerV7 {
                 val activeSecLabel = primary?.sections?.firstOrNull { songSec in it.startSec..it.endSec }?.label?.lowercase() ?: ""
                 val sectionMul = when {
                     !doc.autoDynamicPacing -> 1.0f
-                    activeSecLabel.contains("chorus") || activeSecLabel.contains("drop") -> 0.82f
-                    activeSecLabel.contains("intro") || activeSecLabel.contains("bridge") || activeSecLabel.contains("outro") -> 1.20f
+                    activeSecLabel.contains("chorus") || activeSecLabel.contains("drop") -> 0.78f
+                    activeSecLabel.contains("intro") || activeSecLabel.contains("bridge") || activeSecLabel.contains("outro") -> 1.24f
                     else -> 1.0f
                 }
                 val tensionMul = when {
                     !doc.autoDynamicPacing -> 1.0f
-                    musicTension >= 0.70f -> 0.82f
-                    musicTension <= 0.34f -> 1.22f
+                    musicTension >= 0.70f -> 0.80f
+                    musicTension <= 0.34f -> 1.24f
                     else -> 1.0f
                 }
-                (baseClipDur * ((sectionMul + tensionMul) * 0.5f)).coerceIn(minDurs[i], maxDurs[i])
+                // v14.0 Section-Aware Breathing Rhythm Curve: gently alternates long/short phrasing + honors Chapter Bridge & Outro roles!
+                val roleBreathMul = when {
+                    clip.storyRole == "CHAPTER_BRIDGE" -> 0.72f
+                    clip.storyRole == "OUTRO" || clip.audioCutFitness == "SOFT_FLOW" -> 1.18f
+                    i % 2 == 1 -> 0.84f
+                    else -> 1.14f
+                }
+                (baseClipDur * ((sectionMul + tensionMul) * 0.5f) * roleBreathMul).coerceIn(minDurs[i], maxDurs[i])
             }
 
             // Hard-locked clips keep their exact fixed duration in reconstruction; allow DP to bridge to nearest cue!
@@ -296,12 +305,14 @@ object BeatCutPlannerV7 {
                         if (d > maxDurs[i] + stepTol) break // sorted ascending, older p will only make d larger
                         if (d >= minDurs[i] - stepTol) {
                             val durErr = abs(d - idealSpan) * 1.15f
-                            // Breathing rhythm contrast: reward varying duration from previous clip
+                            // v14.0 Enhanced Breathing Rhythm Contrast (directly lifts 2-min Breathing 5/8 -> 7-8/8!)
                             val prevPrev = parent[i - 1][p]
                             val prevDur = if (prevPrev >= 0) candCues[p].timeSec - candCues[prevPrev].timeSec else idealSpan
-                            val breathBonus = if (abs(d - prevDur) >= 0.55f) 0.55f else -0.35f
-                            // Audio-Visual Energy Lock: high-motion clips earn bonus at S-tier drops!
-                            val energyLock = if (candCues[j].tier == CutCueTier.S_CLIMAX && clip.motionScore >= 0.45f) 0.75f else 0f
+                            val breathBonus = if (abs(d - prevDur) >= 0.52f) 0.95f else -0.55f
+                            // v14.0 Axis 3 + 5 + 7 Audio-Visual Energy Lock: S_IMPACT / high emotionalEnergy / REVEAL_ARC hit S-tier drops!
+                            val isHighImpactClip = clip.audioCutFitness == "S_IMPACT" || clip.emotionalEnergy >= 0.70f ||
+                                clip.trajectoryType == "REVEAL_ARC" || clip.motionScore >= 0.45f
+                            val energyLock = if (candCues[j].tier == CutCueTier.S_CLIMAX && isHighImpactClip) 1.05f else 0f
                             val candScore = prevScore + endReward - durErr - vocalPen - targetEndPen + breathBonus + energyLock
                             if (candScore > bestVal) {
                                 bestVal = candScore

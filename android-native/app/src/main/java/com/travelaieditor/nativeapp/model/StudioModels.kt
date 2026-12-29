@@ -316,9 +316,56 @@ data class SelectClip(
     val isBacklitDarkSubject: Boolean = false,
     val hasBackViewPose: Boolean = false,
     val clipAestheticDelta: Float = 0f,
-    val clipCriticNote: String = ""
+    val clipCriticNote: String = "",
+    // v14.0 10-Axis 3,000-Scenario Holographic Clip DNA fields (100% offline, backward-compatible defaults!)
+    // Axis 1: Secondary Subject + Person Behavior + Group/Animal Hero
+    val secondarySubject: SubjectType? = null,
+    val personBehaviorTag: String = "NONE",     // SMILE_BONDING | TALKING | FOCUS_OBJECT | BACK_VIEW | MASK_WALK | GROUP_HERO | ANIMAL_HERO | NONE
+    val isGroupHero: Boolean = false,
+    val isAnimalHero: Boolean = false,
+    // Axis 2: Region & Environment Consensus (GPS / 720p OCR / Landmark / Album)
+    val regionCode: String = "AUTO",            // JP | KR | TH | VN | HK | US | TW | AUTO
+    val regionSource: String = "",              // GPS | 720p OCR共識 | 地標共識 | 相簿名稱 | 手動鎖定
+    // Axis 3: Emotional Energy & Mood
+    val emotionalEnergy: Float = 0.50f,         // 0.0..1.0 composite smile + color + cheer + action + animal energy
+    val moodTone: String = "CASUAL_FILLER",     // HIGH_CLIMAX | WARM_JOY | EPIC_SCENIC | CALM_HEALING | CASUAL_FILLER
+    // Axis 4: Narrative Function & Cause-Effect Lock
+    val storyRole: String = "EXPERIENCE",       // ESTABLISHING | CHAPTER_BRIDGE | SETUP_ACTION | EXPERIENCE | CLIMAX | PAYOFF_REVEAL | OUTRO
+    // Axis 5: Intra-Clip Dynamic Trajectory
+    val trajectoryType: String = "STATIC_HOLD", // SETTLE_END | REVEAL_ARC | SMOOTH_PAN | WALKING_FOLLOW | STATIC_HOLD
+    // Axis 6: Readability & Awkward/Privacy Guard
+    val minReadabilitySec: Float = 1.4f,        // 1.2..3.0s minimum hold for dense signs/menus/vistas
+    val isAwkwardExpr: Boolean = false,         // Non-smile wide jaw / closed eyes / frown guard
+    val privacyCaution: Boolean = false,        // Passport MRZ / 16-digit card number caution
+    // Axis 7: Audio Cut Fitness & Native Audio Priority / Wind Guard
+    val audioCutFitness: String = "A_GROOVE",   // S_IMPACT | A_GROOVE | SOFT_FLOW
+    val nativeAudioPriority: Boolean = false,   // Cheer / countdown / speech worth ducking BGM
+    val windClippedNoise: Boolean = false,      // Severe wind/clipping -> force mute original audio
+    // Axis 8: Trip Uniqueness & Sibling Dedup Cluster (Stage 6 computed!)
+    val siblingGroupId: Int = 0,
+    val tripUniqueness: Float = 0.80f,          // 0.1..1.0 rarity across the entire trip
+    val isStepProgression: Boolean = false,     // Same-table cooking/unboxing/craft steps -> immune to DUP!
+    // Axis 9: Extreme Weather & Micro-Environment Shield
+    val envProfile: String = "CLEAR",           // CLEAR | RAIN_OVERCAST | SNOW_HIGH_KEY | MIST_STEAM | LOW_LIGHT_WARM | NEON_STAGE | GLASS_MIRROR | SILHOUETTE_ART
+    // Axis 10: Capture Grammar & Tempo Mode
+    val captureGrammar: String = "NORMAL",      // NORMAL | SLOW_MO_READY | TIMELAPSE | SPORTS_IMPACT | POV_MOTION | TRIPOD_STATIC
+    // Stage 5/6 Audit Badge
+    val rescuedInStage56: Boolean = false
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
+
+    /**
+     * v14.0 Single Source of Truth for People Quota (shared identically by UI, ChapterStoryPlanner, and SelfReviewEngineV7!).
+     * Guarantees "目標 30% 人物" and "實測 X%" NEVER diverge!
+     */
+    fun isTruePersonShot(): Boolean {
+        if (isGroupHero) return true
+        if (subjectType == SubjectType.PEOPLE_INTERACTION) return true
+        if (faceAreaRatio >= 0.035f) return true
+        if (hasPeople && (personRole == PersonRole.PROTAGONIST || personRole == PersonRole.SUPPORTING)) return true
+        if (personBehaviorTag in setOf("SMILE_BONDING", "TALKING", "MASK_WALK", "GROUP_HERO")) return true
+        return false
+    }
 }
 
 data class TimelineClip(
@@ -397,10 +444,39 @@ data class TimelineClip(
     val headYawDeg: Float = 0f,
     val subjectTopY: Float = 0.25f,
     val isBacklitDarkSubject: Boolean = false,
+    // v14.0 10-Axis Full-Chain Wiring fields carried directly on TimelineClip!
+    val faceAreaRatio: Float = 0f,
+    val personBehaviorTag: String = "NONE",
+    val isGroupHero: Boolean = false,
+    val isAnimalHero: Boolean = false,
+    val emotionalEnergy: Float = 0.50f,
+    val storyRole: String = "EXPERIENCE",
+    val trajectoryType: String = "STATIC_HOLD",
+    val minReadabilitySec: Float = 1.4f,
+    val isAwkwardExpr: Boolean = false,
+    val audioCutFitness: String = "A_GROOVE",
+    val nativeAudioPriority: Boolean = false,
+    val windClippedNoise: Boolean = false,
+    val siblingGroupId: Int = 0,
+    val tripUniqueness: Float = 0.80f,
+    val isStepProgression: Boolean = false,
+    val envProfile: String = "CLEAR",
+    val captureGrammar: String = "NORMAL",
+    val dayIndex: Int = 1,
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
     val playDurationSec: Float get() = rawDurationSec / speed.coerceAtLeast(0.5f)
+
+    fun isTruePersonShot(): Boolean {
+        if (clipKind != ClipKind.VIDEO) return false
+        if (isGroupHero) return true
+        if (subjectType == SubjectType.PEOPLE_INTERACTION) return true
+        if (faceAreaRatio >= 0.035f) return true
+        if (hasPeople && (personRole == PersonRole.PROTAGONIST || personRole == PersonRole.SUPPORTING)) return true
+        if (personBehaviorTag in setOf("SMILE_BONDING", "TALKING", "MASK_WALK", "GROUP_HERO")) return true
+        return false
+    }
 }
 
 data class TextOverlayLayer(
@@ -512,6 +588,7 @@ data class TimelineDoc(
     val windNoiseFilterEnabled: Boolean = true, // 120Hz High-Pass DSP + auto wind-noise attenuation!
     val autoDynamicPacing: Boolean = true,      // Auto-accelerate on chorus drop, slow down on calm intro/outro!
     val autoRemixMusicEnabled: Boolean = false, // v7.0 Auto-Remix seamless Intro -> Pre-Chorus -> Chorus -> Outro!
+    val tripRegionOverride: String = "AUTO",    // v14.0 Optional manual country lock ("AUTO" | "JP" | "KR" | "TH" | "VN" | "HK" | "US" | "TW")
     val overlays: List<TextOverlayLayer> = emptyList(),
     val musicPlan: MusicPlan = MusicPlan(),
     val clips: List<TimelineClip> = emptyList(),

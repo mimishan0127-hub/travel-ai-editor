@@ -71,7 +71,9 @@ object SelfReviewEngineV7 {
         for (i in clips.indices) {
             val c = clips[i]
             val endT = tCur + c.playDurationSec
-            clipEnergies.add(c.motionScore)
+            // v14.0 10-Axis Composite Emotional + Motion Energy Correlation (no longer raw motionScore alone!)
+            val compEnergy = (c.emotionalEnergy * 0.60f + c.motionScore * 0.40f).coerceIn(0f, 1f)
+            clipEnergies.add(compEnergy)
             if (tensionCurve.isNotEmpty()) {
                 val mIdx = (tCur + c.playDurationSec * 0.5f + musicOff).roundToInt().coerceIn(0, tensionCurve.lastIndex)
                 musicEnergies.add(tensionCurve[mIdx])
@@ -107,9 +109,8 @@ object SelfReviewEngineV7 {
 
             if (i > 0) {
                 val prev = clips[i - 1]
-                // 6. Adjacent Semantic Duplicate
-                val semDist = l1Dist(prev.semanticSig, c.semanticSig)
-                if (prev.videoId == c.videoId || (prev.semanticSig.isNotEmpty() && c.semanticSig.isNotEmpty() && semDist < 0.18f)) {
+                // 6. Adjacent Semantic / Sibling Duplicate (v14.0 Step-Progression immune!)
+                if (isAdjacentDup(prev, c)) {
                     adjDup++
                 }
                 // 7. Shot Scale Variety
@@ -165,8 +166,8 @@ object SelfReviewEngineV7 {
         val eyeScore = (eyePct / 100f) * 6f
         val colorScore = (colorPct / 100f) * 6f
         val breathScore = (min(100, (breathPct * 1.35f).roundToInt()) / 100f) * 8f
-        // v10.2 Closed-Eyes Hunter Penalty (Face Landmarker 52-Blendshape synergy!)
-        val closedEyesCount = clips.count { it.faceExpressionLabel.contains("閉眼") }
+        // v14.0 Closed-Eyes & Awkward-Expression Hunter Penalty (Axis 6 Face 52-Blendshape synergy!)
+        val closedEyesCount = clips.count { it.faceExpressionLabel.contains("閉眼") || it.isAwkwardExpr }
         val blinkPen = closedEyesCount * 4.5f
         val durPen = (abs(doc.totalPlaySec - targetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
 
@@ -394,14 +395,52 @@ object SelfReviewEngineV7 {
             }
         } else bestDoc.clips
 
-        val finalDoc = bestDoc.copy(
-            clips = stampedClips,
-            reviewScore = bestScore,
-            reviewRounds = actualRounds,
-            reviewAuditLog = audit,
-            diagnosticReport = bestReport
+        val finalDoc = recomputeMonotonicActLabels(
+            bestDoc.copy(
+                clips = stampedClips,
+                reviewScore = bestScore,
+                reviewRounds = actualRounds,
+                reviewAuditLog = audit,
+                diagnosticReport = bestReport
+            )
         )
         return ReviewOutcome(finalDoc, bestScore, actualRounds, bestReport, audit)
+    }
+
+    /**
+     * v14.0 Bug 6 Fix: Recomputes monotonic Act Labels (第1幕 → 第2幕 → 第3幕 → 第4幕) after self-review
+     * swaps/reorders so a clip like #19 (第4幕) can NEVER appear before #20 (第3幕)!
+     * Preserves custom solid/gradient cards (bypassSelfReview) and visual hook at index 0.
+     */
+    fun recomputeMonotonicActLabels(doc: TimelineDoc): TimelineDoc {
+        val clips = doc.clips
+        if (clips.size < 3) return doc
+        val n = clips.size
+        val chorusStartIdx = (n * 0.56f).roundToInt().coerceIn(1, max(1, n - 2))
+        val chorusEndIdx = (n * 0.82f).roundToInt().coerceIn(chorusStartIdx + 1, max(chorusStartIdx + 1, n - 1))
+        val updated = clips.mapIndexed { idx, c ->
+            if (c.bypassSelfReview || c.clipKind != ClipKind.VIDEO) return@mapIndexed c
+            val newAct = when {
+                idx == 0 && doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.VISUAL -> "🔥 倒敘破題 Hook"
+                idx == 0 -> "第1幕 開場建立"
+                idx == n - 1 -> "第4幕 餘韻收尾"
+                idx in chorusStartIdx..chorusEndIdx -> "第3幕 副歌高潮"
+                idx < chorusStartIdx -> if (idx < (n * 0.22f).roundToInt().coerceAtLeast(1)) "第1幕 啟程" else "第2幕 探索體驗"
+                else -> "第4幕 呼吸沉澱"
+            }
+            c.copy(actLabel = newAct)
+        }
+        return doc.copy(clips = updated)
+    }
+
+    /** v14.0 Unified Adjacent Duplicate Check (Video ID + Axis 8 Sibling Cluster + Semantic Dist < 0.18f, Step-Progression Immune!) */
+    fun isAdjacentDup(prev: TimelineClip, cur: TimelineClip): Boolean {
+        if (prev.clipKind != ClipKind.VIDEO || cur.clipKind != ClipKind.VIDEO) return false
+        if (prev.isStepProgression && cur.isStepProgression) return false
+        if (prev.videoId == cur.videoId) return true
+        if (prev.siblingGroupId > 0 && prev.siblingGroupId == cur.siblingGroupId) return true
+        if (prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() && l1Dist(prev.semanticSig, cur.semanticSig) < 0.18f) return true
+        return false
     }
 
     private fun isHardLocked(c: TimelineClip): Boolean =
@@ -604,13 +643,21 @@ object SelfReviewEngineV7 {
         val old = clips[targetIdx]
         val prevGrp = clips[targetIdx - 1].sceneGroupId
         val nextGrp = clips[targetIdx + 1].sceneGroupId
+        val prevDay = clips[targetIdx - 1].dayIndex
+        val nextDay = clips[targetIdx + 1].dayIndex
+        val strictChrono = doc.highlightOrderBias < 0.70f && doc.hookStyle != com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER
         val rep = unused.firstOrNull { cand ->
             val key = "bench_${old.clipId}_${cand.id}"
-            key !in taboo && cand.shotScale != old.shotScale && cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp)
-        } ?: unused.firstOrNull { cand ->
-            val key = "bench_${old.clipId}_${cand.id}"
-            key !in taboo && cand.shotScale != old.shotScale && cand.aestheticScore >= old.aestheticScore
-        } ?: return null
+            val chronoOk = cand.dayIndex in min(prevDay, nextDay)..max(prevDay, nextDay) &&
+                cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp)
+            key !in taboo && cand.shotScale != old.shotScale && chronoOk
+        } ?: if (!strictChrono) {
+            unused.firstOrNull { cand ->
+                val key = "bench_${old.clipId}_${cand.id}"
+                key !in taboo && cand.shotScale != old.shotScale && cand.aestheticScore >= old.aestheticScore
+            }
+        } else null
+        if (rep == null) return null
 
         val key = "bench_${old.clipId}_${rep.id}"
         val newClip = old.copy(
@@ -645,11 +692,14 @@ object SelfReviewEngineV7 {
         return key to doc.copy(clips = mut)
     }
 
-    /** v10.0 Narrative Compliance Gate: returns true if soft video clips teleport backward across sceneGroupId! */
+    /** v14.0 Bug 6 Fix: Strict Narrative Compliance Gate checking BOTH dayIndex AND sceneGroupId! */
     private fun hasCrossChapterTeleport(doc: TimelineDoc): Boolean {
         val softVideos = doc.clips.filter { it.clipKind == ClipKind.VIDEO && !it.bypassSelfReview && !isHardLocked(it) && it.sceneGroupId > 0 }
         for (i in 1 until softVideos.size) {
-            if (softVideos[i].sceneGroupId < softVideos[i - 1].sceneGroupId) return true
+            val prev = softVideos[i - 1]
+            val cur = softVideos[i]
+            if (cur.dayIndex < prev.dayIndex) return true
+            if (cur.dayIndex == prev.dayIndex && cur.sceneGroupId < prev.sceneGroupId) return true
         }
         return false
     }
@@ -787,10 +837,14 @@ object SelfReviewEngineV7 {
     }
 
     /**
-     * v13.0 Candidate K: Fault-Clip Scalpel Surgeon!
-     * Pinpoints the FIRST concrete pair fault (1: Blinking face, 2: Adjacent duplicate/same-scale clash,
-     * 3: Head-Yaw whiplash, or 4: Weak aesthetic clip sitting inside Act-3 Chorus Climax)
-     * and replaces THAT exact clip from the same-chapter unused bench!
+     * v14.0 Candidate K: Fault-Clip Scalpel Surgeon (Bug 5 & Bug 6 Fix!):
+     * Pinpoints the FIRST concrete pair fault:
+     * 1: Blinking / Awkward face,
+     * 2: Adjacent duplicate (BOTH same videoId AND cross-video semantic/sibling twins like Kamo River #23-#24!),
+     * 3: Head-Yaw whiplash,
+     * 4: Weak aesthetic clip inside Act-3 Chorus Climax,
+     * 5: Triple same-scale clash.
+     * Replaces from the chronological-safe unused bench OR locally separates twin pairs inside the same chapter!
      */
     private fun mutateFaultPairScalpel(
         doc: TimelineDoc,
@@ -798,11 +852,10 @@ object SelfReviewEngineV7 {
         taboo: Set<String>
     ): Triple<String, String, TimelineDoc>? {
         val clips = doc.clips
-        if (clips.size < 3 || allSelects.isEmpty()) return null
+        if (clips.size < 3) return null
         val usedVideoIds = clips.map { it.videoId }.toSet()
-        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") }
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr }
             .sortedByDescending { it.highlightScore * 0.55f + it.aestheticScore * 0.45f }
-        if (unused.isEmpty()) return null
 
         var faultIdx = -1
         var faultReason = ""
@@ -810,11 +863,11 @@ object SelfReviewEngineV7 {
             val prev = clips[i - 1]
             val cur = clips[i]
             if (isHardLocked(cur)) continue
-            if (cur.faceExpressionLabel.contains("閉眼")) {
-                faultIdx = i; faultReason = "眨眼鏡頭#${i + 1}"; break
+            if (cur.faceExpressionLabel.contains("閉眼") || cur.isAwkwardExpr) {
+                faultIdx = i; faultReason = "眨眼/表情微調#${i + 1}"; break
             }
-            if (prev.videoId == cur.videoId) {
-                faultIdx = i; faultReason = "相鄰重複源#${i + 1}"; break
+            if (isAdjacentDup(prev, cur)) {
+                faultIdx = i; faultReason = "相鄰重複/同胞去重#${i + 1}"; break
             }
             if (abs(prev.headYawDeg) >= 24f && abs(cur.headYawDeg) >= 24f && prev.headYawDeg * cur.headYawDeg < 0f) {
                 faultIdx = i; faultReason = "視線反向跳接#${i + 1}"; break
@@ -833,35 +886,77 @@ object SelfReviewEngineV7 {
         val next = clips[faultIdx + 1]
         val loGrp = min(prev.sceneGroupId, next.sceneGroupId)
         val hiGrp = max(prev.sceneGroupId, next.sceneGroupId)
+        val loDay = min(prev.dayIndex, next.dayIndex)
+        val hiDay = max(prev.dayIndex, next.dayIndex)
+
+        fun candDistinctFromNeighbors(cand: SelectClip): Boolean {
+            if (cand.siblingGroupId > 0 && (cand.siblingGroupId == prev.siblingGroupId || cand.siblingGroupId == next.siblingGroupId)) return false
+            if (cand.semanticSig.isNotEmpty() && prev.semanticSig.isNotEmpty() && l1Dist(cand.semanticSig, prev.semanticSig) < 0.19f) return false
+            if (cand.semanticSig.isNotEmpty() && next.semanticSig.isNotEmpty() && l1Dist(cand.semanticSig, next.semanticSig) < 0.19f) return false
+            return true
+        }
 
         val rep = unused.firstOrNull { cand ->
             val key = "scalpel_${old.clipId}_${cand.id}"
             key !in taboo &&
+                cand.dayIndex in loDay..hiDay &&
                 cand.sceneGroupId in loGrp..hiGrp &&
+                candDistinctFromNeighbors(cand) &&
                 cand.shotScale != prev.shotScale &&
-                cand.aestheticScore >= old.aestheticScore - 0.02f
+                cand.aestheticScore >= old.aestheticScore - 0.04f
         } ?: unused.firstOrNull { cand ->
             val key = "scalpel_${old.clipId}_${cand.id}"
-            key !in taboo && cand.sceneGroupId == old.sceneGroupId && cand.aestheticScore > old.aestheticScore
-        } ?: return null
+            key !in taboo &&
+                cand.dayIndex in loDay..hiDay &&
+                cand.sceneGroupId in loGrp..hiGrp &&
+                candDistinctFromNeighbors(cand)
+        }
 
-        val key = "scalpel_${old.clipId}_${rep.id}"
-        val mut = clips.toMutableList()
-        mut[faultIdx] = old.copy(
-            selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
-            sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
-            stableInSec = rep.stableInSec, stableOutSec = rep.stableOutSec, colorTag = rep.colorTag,
-            rollType = rep.rollType, shotScale = rep.shotScale, lightingMood = rep.lightingMood,
-            hasPeople = rep.hasPeople, personRole = rep.personRole, aestheticScore = rep.aestheticScore,
-            motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
-            peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
-            actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId,
-            clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
-            nimaScore10 = rep.nimaScore10, headYawDeg = rep.headYawDeg,
-            subjectTopY = rep.subjectTopY, isBacklitDarkSubject = rep.isBacklitDarkSubject,
-            thumbnail = rep.thumbnail
-        )
-        return Triple(key, faultReason, doc.copy(clips = mut))
+        if (rep != null) {
+            val key = "scalpel_${old.clipId}_${rep.id}"
+            val mut = clips.toMutableList()
+            mut[faultIdx] = old.copy(
+                selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
+                sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
+                stableInSec = rep.stableInSec, stableOutSec = rep.stableOutSec, colorTag = rep.colorTag,
+                rollType = rep.rollType, shotScale = rep.shotScale, lightingMood = rep.lightingMood,
+                hasPeople = rep.hasPeople, personRole = rep.personRole, aestheticScore = rep.aestheticScore,
+                motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
+                peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
+                actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId, dayIndex = rep.dayIndex,
+                clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
+                nimaScore10 = rep.nimaScore10, headYawDeg = rep.headYawDeg,
+                subjectTopY = rep.subjectTopY, isBacklitDarkSubject = rep.isBacklitDarkSubject,
+                faceAreaRatio = rep.faceAreaRatio, personBehaviorTag = rep.personBehaviorTag,
+                isGroupHero = rep.isGroupHero, isAnimalHero = rep.isAnimalHero,
+                emotionalEnergy = rep.emotionalEnergy, storyRole = rep.storyRole,
+                trajectoryType = rep.trajectoryType, minReadabilitySec = rep.minReadabilitySec,
+                isAwkwardExpr = rep.isAwkwardExpr, audioCutFitness = rep.audioCutFitness,
+                nativeAudioPriority = rep.nativeAudioPriority, windClippedNoise = rep.windClippedNoise,
+                siblingGroupId = rep.siblingGroupId, tripUniqueness = rep.tripUniqueness,
+                isStepProgression = rep.isStepProgression, envProfile = rep.envProfile,
+                captureGrammar = rep.captureGrammar, thumbnail = rep.thumbnail
+            )
+            return Triple(key, faultReason, doc.copy(clips = mut))
+        }
+
+        // Fallback when bench has no same-chapter replacement: locally separate adjacent dup/clash within same chapter!
+        val swapCandidateIdx = (max(1, faultIdx - 3)..min(clips.lastIndex - 1, faultIdx + 3)).firstOrNull { j ->
+            if (j == faultIdx || isHardLocked(clips[j])) return@firstOrNull false
+            val cand = clips[j]
+            val sameCh = cand.dayIndex == old.dayIndex && cand.sceneGroupId == old.sceneGroupId
+            val key = "scalpel_swap_${old.clipId}_${cand.clipId}"
+            sameCh && key !in taboo && !isAdjacentDup(prev, cand) && !isAdjacentDup(cand, next)
+        }
+        if (swapCandidateIdx != null) {
+            val cand = clips[swapCandidateIdx]
+            val key = "scalpel_swap_${old.clipId}_${cand.clipId}"
+            val mut = clips.toMutableList()
+            mut[faultIdx] = cand
+            mut[swapCandidateIdx] = old
+            return Triple(key, "$faultReason(同章節錯開)", doc.copy(clips = mut))
+        }
+        return null
     }
 
     private fun l1Dist(a: List<Float>, b: List<Float>): Float {

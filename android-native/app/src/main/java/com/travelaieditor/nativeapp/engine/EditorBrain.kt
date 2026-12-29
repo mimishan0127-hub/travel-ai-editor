@@ -512,12 +512,14 @@ object EditorBrain {
                 else -> "none"
             }
             val baseAudioGain = when {
-                sel.audioSceneTag == "wind_noise" -> 0.20f
+                sel.windClippedNoise || sel.audioSceneTag == "wind_noise" -> 0.0f // v14.0 Axis 7 Wind/Clipping Guard!
+                sel.nativeAudioPriority -> 0.95f                                  // v14.0 Axis 7 Native Audio Hero (cheer/countdown/speech)!
                 sel.audioSceneTag == "laughter" || sel.exclamationSec >= 0f -> if (recipe.keepAudioPriority) 0.95f else 0.78f
                 sel.hasSpeech -> if (recipe.keepAudioPriority) 0.92f else 0.75f
                 sel.audioSceneTag == "nature" -> 0.65f
                 else -> if (recipe.keepAudioPriority) 0.60f else 0.38f
             }
+            val keepOrigAudio = !sel.windClippedNoise && baseAudioGain > 0.05f
             val autoPanStartX = if (current.aspectRatio == com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16) {
                 ((0.5f - sel.focusStartX) * 0.65f).coerceIn(-0.35f, 0.35f)
             } else 0f
@@ -567,7 +569,7 @@ object EditorBrain {
                 actLabel = actLbl,
                 reason = plan.directorSummary,
                 transitionIn = transIn,
-                keepOriginalAudio = true,
+                keepOriginalAudio = keepOrigAudio,
                 originalAudioGain = baseAudioGain,
                 subtitleText = if (sel.detectedSignText.isNotBlank()) "📍 ${sel.detectedSignText}" else "",
                 clipTopSummary = sel.clipTopSummary,
@@ -581,7 +583,26 @@ object EditorBrain {
                 headYawDeg = sel.headYawDeg,
                 subjectTopY = sel.subjectTopY,
                 isBacklitDarkSubject = sel.isBacklitDarkSubject,
-                exposure = if (sel.isBacklitDarkSubject) 0.08f else 0f,
+                exposure = if (sel.isBacklitDarkSubject && sel.envProfile != "SILHOUETTE_ART") 0.08f else 0f,
+                // v14.0 10-Axis Full-Chain Wiring onto TimelineClip!
+                faceAreaRatio = sel.faceAreaRatio,
+                personBehaviorTag = sel.personBehaviorTag,
+                isGroupHero = sel.isGroupHero,
+                isAnimalHero = sel.isAnimalHero,
+                emotionalEnergy = sel.emotionalEnergy,
+                storyRole = sel.storyRole,
+                trajectoryType = sel.trajectoryType,
+                minReadabilitySec = sel.minReadabilitySec,
+                isAwkwardExpr = sel.isAwkwardExpr,
+                audioCutFitness = sel.audioCutFitness,
+                nativeAudioPriority = sel.nativeAudioPriority,
+                windClippedNoise = sel.windClippedNoise,
+                siblingGroupId = sel.siblingGroupId,
+                tripUniqueness = sel.tripUniqueness,
+                isStepProgression = sel.isStepProgression,
+                envProfile = sel.envProfile,
+                captureGrammar = sel.captureGrammar,
+                dayIndex = sel.dayIndex,
                 thumbnail = sel.thumbnail
             )
         }.toMutableList()
@@ -630,8 +651,8 @@ object EditorBrain {
             }
         }
 
-        // ===== STAGE 4-6: v13.0 13大模組全艦隊 12維病灶手術刀 20輪衝刺 95+ 分閉環自評 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v13.0 全艦隊12維病灶手術刀自評", "目標 95+ 分｜雙軌搜索、病灶定位手術刀、副歌對位與視線順接..."))
+        // ===== STAGE 4-6: v14.0 10軸全息DNA × 13引擎全艦隊 × 20輪病灶手術刀衝刺 95+ 分閉環自評 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v14.0 10軸全息DNA 病灶手術刀自評", "目標 95+ 分｜同胞去重、嚴格順敘、情緒對位與呼吸曲線..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -646,7 +667,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v13.0 導演審片完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v14.0 導演審片完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -654,7 +675,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v13.0 13引擎閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v14.0 10軸×13引擎閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

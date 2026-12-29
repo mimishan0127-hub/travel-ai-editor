@@ -185,6 +185,177 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(toast = "") }
     }
 
+    /**
+     * v14.0 True 6-Stage Human-Director Review Pipeline (shared by importVideos & reanalyzeAllVideos!):
+     * Stage 1/6: 512px 0.5s Zero-Blind-Spot Full-Video Scan + Dual-Frame 720p HD OCR (with duplicate fingerprint guard)
+     * Stage 2/6: Per-Day + Trip-Wide Zero-GPS 5-Layer Region & World Consensus
+     * Stage 3-4/6: 13-Engine 512px Deep Review + 10-Axis Full-Spectrum DNA + 0.1s Golden-Core Micro-Scan
+     * Stage 5-6/6: Dual-Pass Full-Trip Missed-Fish Rescue Loop + Axis 8 Sibling/Uniqueness + Stop Consensus
+     */
+    private suspend fun runSixStageVideoReview(
+        ctx: Application,
+        uris: List<Uri>,
+        forceRecompute: Boolean,
+        replaceExisting: Boolean
+    ) {
+        val workerCount = try {
+            val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+            ) 2 else 4
+        } catch (_: Exception) { 3 }
+        val sem = Semaphore(workerCount)
+        val total = uris.size
+        com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, total)
+        try {
+            // === STAGE 1/6: 100% Zero-Blind-Spot 512px Full-Video Scan + Dual-Frame 720p OCR ===
+            val s1Done = java.util.concurrent.atomic.AtomicInteger(0)
+            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：512px 全片通看＋720p看板掃描 (0 / $total)・可鎖屏") }
+            val profiles = coroutineScope {
+                uris.map { uri ->
+                    async(Dispatchers.Default) {
+                        sem.acquire()
+                        try {
+                            val p = MediaAnalyzer.stage1ScanVideoProfile(ctx, uri, forceRecompute = forceRecompute)
+                            val d = s1Done.incrementAndGet()
+                            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：512px 全片通看 ($d / $total)・可鎖屏") }
+                            com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, d, total * 2)
+                            p
+                        } catch (_: Exception) {
+                            s1Done.incrementAndGet()
+                            null
+                        } finally {
+                            sem.release()
+                        }
+                    }
+                }.mapNotNull { it.await() }
+            }
+
+            // Duplicate Fingerprint Import Guard (when appending new videos to existing project)
+            val existingNames = if (replaceExisting) emptySet() else _state.value.videos.map { "${it.displayName}|${(it.durationSec * 10).toInt()}" }.toSet()
+            val uniqueProfiles = profiles.distinctBy { it.fingerprint }.filter { p ->
+                replaceExisting || "${p.displayName}|${(p.durationSec * 10).toInt()}" !in existingNames
+            }
+            if (uniqueProfiles.isEmpty()) {
+                _state.update { it.copy(analyzingMsg = "") }
+                notify("ℹ️ 選取的影片皆已在專案中，已自動略過重複匯入")
+                return
+            }
+
+            // === STAGE 2/6: Per-Day + Trip-Wide Zero-GPS 5-Layer World & Region Consensus ===
+            _state.update { it.copy(analyzingMsg = "🌏 階段 2/6：建立全旅程世界觀與無GPS地域分站共識...") }
+            val doc = _state.value.timeline
+            val world = MediaAnalyzer.stage2BuildWorldConsensus(
+                profiles = uniqueProfiles,
+                projectName = doc.projectName,
+                manualRegionOverride = doc.tripRegionOverride
+            )
+            val dayFmt = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+
+            // === STAGE 3-4/6: 13-Engine 512px Deep Review + 10-Axis DNA + 0.1s Golden-Core Micro-Scan ===
+            val s3Done = java.util.concurrent.atomic.AtomicInteger(0)
+            val regBadge = if (world.tripRegionCode != "AUTO") " · 鎖定${world.tripRegionCode}(${world.tripRegionSource})" else ""
+            _state.update { it.copy(analyzingMsg = "🧠 階段 3-4/6：13引擎深審＋10軸DNA (0 / ${uniqueProfiles.size})$regBadge") }
+            val videoMap = java.util.concurrent.ConcurrentHashMap<String, VideoItem>()
+            val slicesByFp = java.util.concurrent.ConcurrentHashMap<String, MutableList<SelectClip>>()
+
+            coroutineScope {
+                uniqueProfiles.map { prof ->
+                    async(Dispatchers.Default) {
+                        sem.acquire()
+                        try {
+                            val pair = if (prof.cachedResult != null && !forceRecompute) {
+                                prof.cachedResult
+                            } else {
+                                val dk = if (prof.capturedAtMs > 946684800000L) dayFmt.format(java.util.Date(prof.capturedAtMs)) else ""
+                                val (regCode, regSrc) = world.regionForDay(dk)
+                                MediaAnalyzer.analyzeVideo(
+                                    context = ctx,
+                                    uri = prof.uri,
+                                    forceRecompute = forceRecompute,
+                                    lockedRegionCode = regCode,
+                                    lockedRegionSource = regSrc,
+                                    preScannedProfile = prof
+                                )
+                            }
+                            videoMap[prof.fingerprint] = pair.first
+                            slicesByFp[prof.fingerprint] = pair.second.toMutableList()
+                        } catch (_: Exception) {
+                        } finally {
+                            val d = s3Done.incrementAndGet()
+                            _state.update { it.copy(analyzingMsg = "🧠 階段 3-4/6：13引擎深審＋保護核複核 ($d / ${uniqueProfiles.size})$regBadge") }
+                            com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, total + d, total * 2)
+                            sem.release()
+                        }
+                    }
+                }.forEach { it.await() }
+            }
+
+            // === STAGE 5/6 & STAGE 6/6: Dual-Cycle Full-Trip Missed-Fish Rescue Loop ===
+            var totalRescued = 0
+            for (cycle in 1..2) {
+                val stageLabel = if (cycle == 1) "階段 5/6：第一次全片終審與漏網之魚補撈" else "階段 6/6：第二次全片終極複核閉環"
+                _state.update { it.copy(analyzingMsg = "🔎 $stageLabel...") }
+                var rescuedThisCycle = 0
+                for (prof in uniqueProfiles) {
+                    if (prof.frames.isEmpty()) continue
+                    val curList = slicesByFp[prof.fingerprint] ?: continue
+                    val missed = MediaAnalyzer.findMissedFishWindows(prof, curList)
+                    if (missed.isNotEmpty()) {
+                        try {
+                            val dk = if (prof.capturedAtMs > 946684800000L) dayFmt.format(java.util.Date(prof.capturedAtMs)) else ""
+                            val (regCode, regSrc) = world.regionForDay(dk)
+                            val (_, rescuedSlices) = MediaAnalyzer.analyzeVideo(
+                                context = ctx,
+                                uri = prof.uri,
+                                forceRecompute = true,
+                                lockedRegionCode = regCode,
+                                lockedRegionSource = regSrc,
+                                preScannedProfile = prof,
+                                explicitWindows = missed,
+                                rescuedInStage56 = true
+                            )
+                            val vId = videoMap[prof.fingerprint]?.id
+                            val aligned = if (vId != null) rescuedSlices.map { it.copy(videoId = vId) } else rescuedSlices
+                            curList.addAll(aligned)
+                            rescuedThisCycle += aligned.size
+                            totalRescued += aligned.size
+                        } catch (_: Exception) {}
+                    }
+                }
+                if (rescuedThisCycle == 0 && cycle == 1) {
+                    // Still run Stage 6 final verification label before finishing
+                    _state.update { it.copy(analyzingMsg = "✅ 階段 6/6：全片終極複核完成，計算 10 軸稀缺度與同胞家族...") }
+                    break
+                }
+            }
+
+            val finalVideos = uniqueProfiles.mapNotNull { videoMap[it.fingerprint] }
+            val finalRawSlices = uniqueProfiles.flatMap { slicesByFp[it.fingerprint].orEmpty() }
+            if (finalVideos.isNotEmpty()) {
+                _state.update { st ->
+                    val baseSelects = if (replaceExisting) emptyList() else st.selects
+                    val baseVideos = if (replaceExisting) emptyList() else st.videos
+                    val clustered = MediaAnalyzer.clusterScenes(baseSelects + finalRawSlices)
+                    st.copy(
+                        videos = baseVideos + finalVideos,
+                        selects = clustered,
+                        analyzingMsg = ""
+                    )
+                }
+                autoSaveDraft()
+                val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
+                notify("✨ v14.0 六階段審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 10 軸精選$regBadge$rescueNote")
+            } else {
+                _state.update { it.copy(analyzingMsg = "") }
+                notify("影片分析失敗，請確認檔案權限")
+            }
+        } finally {
+            com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
+            try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
+        }
+    }
+
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
@@ -198,60 +369,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 } catch (_: Exception) {}
             }
-            // Thermal-Aware Multi-Core Parallel Video Analysis (4 workers when cool, 2 when warm on OPPO Find X8!)
-            val workerCount = try {
-                val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
-                    (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
-                ) 2 else 4
-            } catch (_: Exception) { 3 }
-            val sem = Semaphore(workerCount)
-            val completed = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景分析中 (0 / ${uris.size})・可安心鎖屏") }
-            com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, uris.size)
-            val results = try {
-                coroutineScope {
-                    uris.map { uri ->
-                        async(Dispatchers.Default) {
-                            sem.acquire()
-                            try {
-                                val res = MediaAnalyzer.analyzeVideo(ctx, uri)
-                                val doneNow = completed.incrementAndGet()
-                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景分析中 ($doneNow / ${uris.size})・可安心鎖屏") }
-                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, uris.size)
-                                res
-                            } catch (_: Exception) {
-                                val doneNow = completed.incrementAndGet()
-                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, uris.size)
-                                null
-                            } finally {
-                                sem.release()
-                            }
-                        }
-                    }.mapNotNull { it.await() }
-                }
-            } finally {
-                com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
-                // v9.0: 批次分析結束或取消後立刻釋放神經網路 (ONNX/TFLite) 原生記憶體，避免與 Media3 爭搶 RAM
-                try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
-            }
-            val addedVideos = results.map { it.first }
-            val addedSlices = results.flatMap { it.second }
-            if (addedVideos.isNotEmpty()) {
-                _state.update { st ->
-                    val clustered = MediaAnalyzer.clusterScenes(st.selects + addedSlices)
-                    st.copy(
-                        videos = st.videos + addedVideos,
-                        selects = clustered,
-                        analyzingMsg = ""
-                    )
-                }
-                autoSaveDraft()
-                notify("⚡ ${workerCount}核平行分析完成！新增 ${addedVideos.size} 支影片、共 ${addedSlices.size} 段四色精選")
-            } else {
-                _state.update { it.copy(analyzingMsg = "") }
-                notify("影片分析失敗，請確認檔案權限")
-            }
+            runSixStageVideoReview(ctx, uris, forceRecompute = false, replaceExisting = false)
         }
     }
 
@@ -329,54 +447,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ctx = getApplication<Application>()
         directorJob?.cancel()
         directorJob = viewModelScope.launch {
-            // v10.1 Thermal-Aware Multi-Core Parallel Re-Analysis (3.5x faster than sequential!)
-            val workerCount = try {
-                val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
-                    (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
-                ) 2 else 4
-            } catch (_: Exception) { 3 }
-            val sem = Semaphore(workerCount)
-            val completed = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核高速背景重跑 v11.2 (0 / ${currentVideos.size})・可鎖屏") }
-            com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, currentVideos.size)
-            val results = try {
-                coroutineScope {
-                    currentVideos.map { v ->
-                        async(Dispatchers.Default) {
-                            sem.acquire()
-                            try {
-                                val res = MediaAnalyzer.analyzeVideo(ctx, v.uri, forceRecompute = true)
-                                val doneNow = completed.incrementAndGet()
-                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核高速背景重跑 v11.2 ($doneNow / ${currentVideos.size})・可鎖屏") }
-                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, currentVideos.size)
-                                res
-                            } catch (_: Exception) {
-                                val doneNow = completed.incrementAndGet()
-                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, currentVideos.size)
-                                v to emptyList<SelectClip>()
-                            } finally {
-                                sem.release()
-                            }
-                        }
-                    }.map { it.await() }
-                }
-            } finally {
-                com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
-                try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
-            }
-            val newVideos = results.map { it.first }
-            val newSelects = results.flatMap { it.second }
-            val clustered = MediaAnalyzer.clusterScenes(newSelects)
-            _state.update { st ->
-                st.copy(
-                    videos = newVideos,
-                    selects = clustered,
-                    analyzingMsg = ""
-                )
-            }
-            autoSaveDraft()
-            notify("✨ ${workerCount}核重跑深度分析完成！共更新 ${clustered.size} 段四色精選與 10 引擎 AI 辨識")
+            runSixStageVideoReview(ctx, currentVideos.map { it.uri }, forceRecompute = true, replaceExisting = true)
         }
     }
 

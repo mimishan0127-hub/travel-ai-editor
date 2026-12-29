@@ -466,9 +466,10 @@ private fun AiDirectorSection(
                             )
                         }
 
-                        // Dual-Axis Director Bias Sliders + Real-Time Measured Ratio & 3-Zone Narrative Indicator
-                        val actualPeoplePct = if (doc.clips.isNotEmpty()) {
-                            (doc.clips.count { it.hasPeople }.toFloat() / doc.clips.size * 100f).roundToInt()
+                        // Dual-Axis Director Bias Sliders + v14.0 Unified Single-Source-of-Truth Measured Ratio
+                        val videoClipsOnly = doc.clips.filter { it.clipKind == com.travelaieditor.nativeapp.model.ClipKind.VIDEO }
+                        val actualPeoplePct = if (videoClipsOnly.isNotEmpty()) {
+                            (videoClipsOnly.count { it.isTruePersonShot() }.toFloat() / videoClipsOnly.size * 100f).roundToInt()
                         } else (doc.peopleFocusBias * 100).toInt()
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("🏔️ 風景建築", fontSize = 10.sp, color = MutedText)

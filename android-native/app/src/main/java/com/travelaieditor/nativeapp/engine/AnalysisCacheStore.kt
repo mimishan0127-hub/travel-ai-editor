@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 14
+    const val CACHE_SCHEMA_VERSION = 15
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -313,6 +313,29 @@ object AnalysisCacheStore {
                         put("hasBackViewPose", s.hasBackViewPose)
                         put("clipAestheticDelta", s.clipAestheticDelta.toDouble())
                         put("clipCriticNote", s.clipCriticNote)
+                        // v14.0 10-Axis Full-Spectrum DNA
+                        if (s.secondarySubject != null) put("secondarySubject", s.secondarySubject.name)
+                        put("personBehaviorTag", s.personBehaviorTag)
+                        put("isGroupHero", s.isGroupHero)
+                        put("isAnimalHero", s.isAnimalHero)
+                        put("regionCode", s.regionCode)
+                        put("regionSource", s.regionSource)
+                        put("emotionalEnergy", s.emotionalEnergy.toDouble())
+                        put("moodTone", s.moodTone)
+                        put("storyRole", s.storyRole)
+                        put("trajectoryType", s.trajectoryType)
+                        put("minReadabilitySec", s.minReadabilitySec.toDouble())
+                        put("isAwkwardExpr", s.isAwkwardExpr)
+                        put("privacyCaution", s.privacyCaution)
+                        put("audioCutFitness", s.audioCutFitness)
+                        put("nativeAudioPriority", s.nativeAudioPriority)
+                        put("windClippedNoise", s.windClippedNoise)
+                        put("siblingGroupId", s.siblingGroupId)
+                        put("tripUniqueness", s.tripUniqueness.toDouble())
+                        put("isStepProgression", s.isStepProgression)
+                        put("envProfile", s.envProfile)
+                        put("captureGrammar", s.captureGrammar)
+                        put("rescuedInStage56", s.rescuedInStage56)
                     })
                 }
                 put("slices", arr)
@@ -438,7 +461,29 @@ object AnalysisCacheStore {
                     isBacklitDarkSubject = o.optBoolean("isBacklitDarkSubject", false),
                     hasBackViewPose = o.optBoolean("hasBackViewPose", false),
                     clipAestheticDelta = o.optDouble("clipAestheticDelta", 0.0).toFloat(),
-                    clipCriticNote = o.optString("clipCriticNote", "")
+                    clipCriticNote = o.optString("clipCriticNote", ""),
+                    secondarySubject = if (o.has("secondarySubject")) runCatching { com.travelaieditor.nativeapp.model.SubjectType.valueOf(o.optString("secondarySubject")) }.getOrNull() else null,
+                    personBehaviorTag = o.optString("personBehaviorTag", "NONE"),
+                    isGroupHero = o.optBoolean("isGroupHero", false),
+                    isAnimalHero = o.optBoolean("isAnimalHero", false),
+                    regionCode = o.optString("regionCode", "AUTO"),
+                    regionSource = o.optString("regionSource", ""),
+                    emotionalEnergy = o.optDouble("emotionalEnergy", 0.50).toFloat(),
+                    moodTone = o.optString("moodTone", "CASUAL_FILLER"),
+                    storyRole = o.optString("storyRole", "EXPERIENCE"),
+                    trajectoryType = o.optString("trajectoryType", "STATIC_HOLD"),
+                    minReadabilitySec = o.optDouble("minReadabilitySec", 1.4).toFloat(),
+                    isAwkwardExpr = o.optBoolean("isAwkwardExpr", false),
+                    privacyCaution = o.optBoolean("privacyCaution", false),
+                    audioCutFitness = o.optString("audioCutFitness", "A_GROOVE"),
+                    nativeAudioPriority = o.optBoolean("nativeAudioPriority", false),
+                    windClippedNoise = o.optBoolean("windClippedNoise", false),
+                    siblingGroupId = o.optInt("siblingGroupId", 0),
+                    tripUniqueness = o.optDouble("tripUniqueness", 0.80).toFloat(),
+                    isStepProgression = o.optBoolean("isStepProgression", false),
+                    envProfile = o.optString("envProfile", "CLEAR"),
+                    captureGrammar = o.optString("captureGrammar", "NORMAL"),
+                    rescuedInStage56 = o.optBoolean("rescuedInStage56", false)
                 )
             }
             video to slices

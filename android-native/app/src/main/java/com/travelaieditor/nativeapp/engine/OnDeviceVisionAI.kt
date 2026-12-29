@@ -740,6 +740,10 @@ object OnDeviceVisionAI {
         if (weirdSymbols >= 2) return ""
         // Mixed single digit + lowercase latin + kana (e.g. "2rーと") -> 100% tilted OCR garbage!
         if (kana > 0 && (latin > 0 || digits > 0) && cjk < 2) return ""
+        // v14.0 Bug 3 Fix: Mixed Hangul + Latin/Digits (e.g. "B8월을") -> 100% tilted OCR garbage!
+        if (hangul > 0 && (latin > 0 || digits > 0)) return ""
+        // Reject mixed CJK + Hangul noise
+        if (hangul > 0 && (cjk > 0 || kana > 0)) return ""
         // Long random katakana+hiragana jumble (e.g. "ギネきは等決京で" has 3+ chaotic script switches)
         if (kana >= 3 && cleaned.length >= 6) {
             // Check if Hiragana and Katakana alternate chaotically (>=3 script switches)
@@ -759,10 +763,82 @@ object OnDeviceVisionAI {
         }
         return when {
             cjk >= 2 -> cleaned
-            hangul >= 2 -> cleaned
-            latin >= 4 && kana == 0 && digits <= 2 -> cleaned
-            kana in 2..6 && latin == 0 && digits == 0 && cjk == 0 -> cleaned
+            hangul >= 2 && latin == 0 && digits == 0 -> cleaned
+            latin >= 4 && kana == 0 && hangul == 0 && digits <= 2 -> cleaned
+            kana in 2..6 && latin == 0 && digits == 0 && cjk == 0 && hangul == 0 -> cleaned
             else -> ""
+        }
+    }
+
+    /** v14.0 3,000-Scenario Privacy Guard: detects Passport MRZ ("P<TWN...") or 16-digit card/ID numbers. */
+    fun isPrivacySensitiveOcr(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val upper = raw.uppercase(Locale.US)
+        if (upper.contains("P<") && upper.count { it == '<' } >= 3) return true
+        val digitRuns = Regex("\\d{12,19}").containsMatchIn(raw.replace(" ", "").replace("-", ""))
+        if (digitRuns) return true
+        return false
+    }
+
+    /**
+     * v14.0 Zero-GPS 720p OCR Script-to-Region Consensus Classifier:
+     * Identifies country/region directly from sanitized signage scripts (JP / KR / TH / VN / HK / "").
+     */
+    fun detectRegionFromOcr(text: String): String {
+        val clean = sanitizeOcrSignText(text)
+        if (clean.isBlank()) return ""
+        var kana = 0
+        var hangul = 0
+        var thai = 0
+        var viet = 0
+        var cjk = 0
+        for (ch in clean) {
+            when {
+                ch.code in 0x3040..0x30FF -> kana++
+                ch.code in 0xAC00..0xD7AF -> hangul++
+                ch.code in 0x0E00..0x0E7F -> thai++
+                ch in "ăâđêôơưĂÂĐÊÔƠƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ" -> viet++
+                ch.code in 0x4E00..0x9FFF -> cjk++
+            }
+        }
+        return when {
+            kana >= 1 -> "JP"
+            hangul >= 2 -> "KR"
+            thai >= 2 -> "TH"
+            viet >= 2 -> "VN"
+            clean.contains("神社") || clean.contains("鳥居") || clean.contains("通天閣") ||
+                clean.contains("京都") || clean.contains("大阪") || clean.contains("東京") ||
+                clean.contains("伏見") || clean.contains("清水") || clean.contains("平安") -> "JP"
+            clean.contains("邨") || clean.contains("MTR") || clean.contains("尖沙咀") ||
+                clean.contains("旺角") || clean.contains("中環") || clean.contains("維多利亞") -> "HK"
+            else -> ""
+        }
+    }
+
+    /** v14.0 Dedicated 720p HD Sign OCR Extractor (runs only OCR on 1280px peak frames for Stage 1 & 2!). */
+    suspend fun extractSignTextHd(bmp: Bitmap): String {
+        if (bmp.isRecycled || bmp.width < 64 || bmp.height < 64) return ""
+        return try {
+            val img = InputImage.fromBitmap(bmp, 0)
+            val texts = mutableListOf<String>()
+            mlMutex.lock()
+            try {
+                runCatching { japaneseOcr.process(img).await().text }.getOrNull()?.let { if (it.isNotBlank()) texts.add(it) }
+                runCatching { chineseOcr.process(img).await().text }.getOrNull()?.let { if (it.isNotBlank()) texts.add(it) }
+                runCatching { koreanOcr.process(img).await().text }.getOrNull()?.let { if (it.isNotBlank()) texts.add(it) }
+            } finally {
+                mlMutex.unlock()
+            }
+            // Pick cleanest highest-signal line across recognizers
+            texts.flatMap { it.lines() }
+                .map { sanitizeOcrSignText(it) }
+                .filter { it.isNotBlank() }
+                .maxByOrNull { line ->
+                    val regBonus = if (detectRegionFromOcr(line).isNotBlank()) 10 else 0
+                    regBonus + line.length
+                } ?: ""
+        } catch (_: Exception) {
+            ""
         }
     }
 }

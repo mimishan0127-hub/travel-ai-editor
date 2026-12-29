@@ -200,6 +200,20 @@ object ChapterStoryPlanner {
             if (highValuePerson) s += 0.08f
             if (lowValueWalkingSelfie) s -= 0.24f
         }
+        // v14.0 10-Axis Full-Spectrum Editorial Scoring!
+        // Axis 1: Secondary Subject (multi-subject synergy across all 5 Themes!) + Group/Animal Hero + Mask-Walk/Awkward/Privacy Guard
+        clip.secondarySubject?.let { secSub ->
+            s += (recipe.subjectWeights[secSub] ?: 0f) * 0.55f
+        }
+        if (clip.isGroupHero) s += 0.18f
+        if (clip.isAnimalHero) s += 0.16f
+        if (clip.personBehaviorTag == "MASK_WALK") s -= 0.22f
+        if (clip.isAwkwardExpr) s -= 0.24f
+        if (clip.privacyCaution) s -= 0.30f
+        // Axis 3: Emotional Energy & Mood
+        s += (clip.emotionalEnergy - 0.50f) * 0.22f
+        // Axis 8: Trip Uniqueness (rewards rare hero moments, gently throttles 12x duplicate jacket selfies!)
+        s += (clip.tripUniqueness - 0.60f) * 0.22f
         // v10.2 Project-Relative NIMA Percentile Bonus (Top 25% most cinematic frames in THIS project!)
         if (clip.nimaScore10 > 0f && clip.nimaScore10 >= nimaP75) s += 0.14f
         // v13.0 MobileCLIP2 Cinematography Critic Net Score + Pose Back-View Storyteller Bonus!
@@ -236,13 +250,20 @@ object ChapterStoryPlanner {
         val wantPeople = (wantTotal * peopleBias).roundToInt().coerceIn(0, wantTotal)
         val wantScenery = (wantTotal - wantPeople).coerceAtLeast(0)
 
-        fun isPersonShot(c: SelectClip): Boolean =
-            c.personRole == PersonRole.PROTAGONIST || c.personRole == PersonRole.SUPPORTING ||
-                (c.hasPeople && c.personRole != PersonRole.PASSERBY)
+        // v14.0 Unified Single Source of Truth for People Quota (shared identically with UI & SelfReviewEngineV7!)
+        fun isPersonShot(c: SelectClip): Boolean = c.isTruePersonShot()
+
+        // Clamp desired people/scenery quotas to actual available supply so 100%-scenery or 100%-people pools
+        // still give EVERY travel stop fair balanced budget in Pass 1B!
+        val availPeopleSupply = usable.count { isPersonShot(it) }
+        val availScenerySupply = usable.size - availPeopleSupply
+        val effWantPeople = wantPeople.coerceAtMost(availPeopleSupply)
+        val effWantScenery = (wantTotal - effWantPeople).coerceAtMost(availScenerySupply)
 
         fun isWalkingSelfie(c: SelectClip): Boolean =
             isPersonShot(c) && (
-                c.clipTopSummary.substringBefore("·").contains("邊走邊拍") ||
+                c.personBehaviorTag == "MASK_WALK" ||
+                    c.clipTopSummary.substringBefore("·").contains("邊走邊拍") ||
                     c.clipTopSummary.substringBefore("·").contains("低頭看手機") ||
                     (c.shotScale == ShotScale.CLOSE_UP && c.audioSceneTag != "laughter" && !c.hasActionPose && c.motionScore > 0.36f)
                 )
@@ -292,15 +313,22 @@ object ChapterStoryPlanner {
         val basePerChapter = (wantTotal / numChapters).coerceIn(1, 4)
         val chosenByChapter = MutableList(numChapters) { mutableListOf<SelectClip>() }
         val usedVideoIds = mutableSetOf<String>()
+        val siblingCounts = mutableMapOf<Int, Int>()
         var pickedPeopleCnt = 0
         var pickedSceneryCnt = 0
 
-        fun tryAddClip(chIdx: Int, clip: SelectClip, enforceQuota: Boolean): Boolean {
+        fun tryAddClip(chIdx: Int, clip: SelectClip, enforceQuota: Boolean, enforceSiblingCap: Boolean = true): Boolean {
             if (clip.videoId in usedVideoIds && !clip.mustInclude) return false
             val person = isPersonShot(clip)
             if (enforceQuota && !clip.mustInclude) {
-                if (person && pickedPeopleCnt >= wantPeople) return false
-                if (!person && pickedSceneryCnt >= wantScenery) return false
+                if (person && pickedPeopleCnt >= effWantPeople) return false
+                if (!person && pickedSceneryCnt >= effWantScenery) return false
+            }
+            // v14.0 Axis 8 Sibling Family Cap: prevent >2 near-identical siblings (e.g. 12 black-jacket selfies or 2 Kamo Rivers)
+            // unless step-progression (cooking/unboxing/craft) or user mustInclude!
+            if (enforceSiblingCap && !clip.mustInclude && !clip.isStepProgression && clip.siblingGroupId > 0) {
+                val maxSib = if (person && peopleBias <= 0.50f) 1 else 2
+                if ((siblingCounts[clip.siblingGroupId] ?: 0) >= maxSib) return false
             }
             // Prevent >2 identical-scale walking selfies in the same chapter
             if (person && chosenByChapter[chIdx].count { isPersonShot(it) } >= max(2, basePerChapter) && peopleBias < 0.75f) {
@@ -308,6 +336,7 @@ object ChapterStoryPlanner {
             }
             chosenByChapter[chIdx].add(clip)
             usedVideoIds.add(clip.videoId)
+            if (clip.siblingGroupId > 0) siblingCounts[clip.siblingGroupId] = (siblingCounts[clip.siblingGroupId] ?: 0) + 1
             if (person) pickedPeopleCnt++ else pickedSceneryCnt++
             return true
         }
@@ -342,32 +371,47 @@ object ChapterStoryPlanner {
             if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
             tryAddClip(chIdx, cand, enforceQuota = true)
         }
-        // Pass 1D-1 (v9.1 True 0% People / 100% People Support):
-        // If user strongly prefers scenery (<=15% people) or people (>=85%) and unique videos ran out,
-        // unlock non-overlapping 2nd highlight slices (>=4.0s apart) from the preferred pool BEFORE crossing over!
-        if (pickedPeopleCnt + pickedSceneryCnt < wantTotal && (peopleBias <= 0.15f || peopleBias >= 0.85f)) {
-            val wantPersonOnly = peopleBias >= 0.85f
+        // Pass 1D-1 (v14.0 Bug 4 Fix — True People/Scenery Quota Protection for Long 2-Min Edits!):
+        // Before EVER relaxing quota and dumping excess walking selfies into a 30%-people edit,
+        // first unlock non-overlapping 2nd highlight slices (>=3.2s apart) from the UNDER-FILLED pool!
+        if (pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
+            val needScenery = pickedSceneryCnt < effWantScenery
+            val needPeople = pickedPeopleCnt < effWantPeople
             val chosenSoFar = chosenByChapter.flatten().toMutableList()
             val secondaryCands = usable
-                .filter { c -> isPersonShot(c) == wantPersonOnly && chosenSoFar.none { it.id == c.id } }
+                .filter { c ->
+                    val p = isPersonShot(c)
+                    ((!p && needScenery) || (p && needPeople)) && chosenSoFar.none { it.id == c.id }
+                }
                 .sortedByDescending { seededScore(it) }
             for (cand in secondaryCands) {
                 if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
-                val farEnough = chosenSoFar.filter { it.videoId == cand.videoId }.all { abs(it.inSec - cand.inSec) >= 4.0f }
+                val p = isPersonShot(cand)
+                if (p && pickedPeopleCnt >= effWantPeople) continue
+                if (!p && pickedSceneryCnt >= effWantScenery) continue
+                val farEnough = chosenSoFar.filter { it.videoId == cand.videoId }.all { abs(it.inSec - cand.inSec) >= 3.2f }
                 if (farEnough) {
                     val chIdx = chaptersChrono.indexOfFirst { ch -> ch.any { it.dayIndex == cand.dayIndex && it.sceneGroupId == cand.sceneGroupId } }
                         .coerceIn(0, numChapters - 1)
                     chosenByChapter[chIdx].add(cand)
                     chosenSoFar.add(cand)
-                    if (isPersonShot(cand)) pickedPeopleCnt++ else pickedSceneryCnt++
+                    if (p) pickedPeopleCnt++ else pickedSceneryCnt++
                 }
             }
         }
-        // Pass 1D-2: Final safety fill if still short
+        // Pass 1D-2: Relax sibling cap first (still honoring people quota!), then final safety fill if truly short
         if (pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
             for ((chIdx, cand) in allRemaining) {
                 if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
-                tryAddClip(chIdx, cand, enforceQuota = false)
+                tryAddClip(chIdx, cand, enforceQuota = true, enforceSiblingCap = false)
+            }
+        }
+        if (pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
+            val hardPeopleCeiling = (wantPeople + max(2, (wantTotal * 0.12f).roundToInt())).coerceAtMost(wantTotal)
+            for ((chIdx, cand) in allRemaining) {
+                if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+                if (isPersonShot(cand) && pickedPeopleCnt >= hardPeopleCeiling && peopleBias < 0.70f) continue
+                tryAddClip(chIdx, cand, enforceQuota = false, enforceSiblingCap = false)
             }
         }
 
@@ -474,10 +518,11 @@ object ChapterStoryPlanner {
                     streak++
                     if (streak >= 3 && !c.mustInclude) {
                         val sameChapterOnly = (hookStyle == HookStyle.CHRONOLOGICAL || hookStyle == HookStyle.VISUAL) && orderBias < 0.70f
-                        // 1. Try local swap (+1..+3) strictly inside the SAME chapter (zero cross-chapter teleportation!)
-                        val localSwapIdx = (i + 1..min(finalOrdered.lastIndex, i + 3)).firstOrNull { j ->
+                        // 1. Try local swap (+1..+5) strictly inside the SAME chapter (or adjacent same-day stop when streak >= 3!)
+                        val localSwapIdx = (i + 1..min(finalOrdered.lastIndex, i + 5)).firstOrNull { j ->
                             val cand = finalOrdered[j]
-                            val chapterOk = !sameChapterOnly || cand.sceneGroupId == c.sceneGroupId
+                            val chapterOk = !sameChapterOnly || cand.sceneGroupId == c.sceneGroupId ||
+                                (streak >= 3 && cand.dayIndex == c.dayIndex && abs(cand.sceneGroupId - c.sceneGroupId) <= 1)
                             chapterOk && !(isPersonShot(cand) && cand.shotScale == ShotScale.CLOSE_UP)
                         }
                         if (localSwapIdx != null) {
@@ -613,16 +658,20 @@ object ChapterStoryPlanner {
     ) {
         if (list.size < 4 || peopleBias >= 0.85f) return
         val last = list.last()
-        val badCloser = last.hasPeople && last.shotScale == ShotScale.CLOSE_UP && last.motionScore > 0.42f
+        val badCloser = last.personBehaviorTag == "MASK_WALK" || last.isAwkwardExpr ||
+            (last.isTruePersonShot() && last.shotScale == ShotScale.CLOSE_UP && last.storyRole != "OUTRO" && !last.faceExpressionLabel.contains("笑"))
         if (!badCloser) return
-        val tailStart = max(1, list.size - 4)
+        val tailStart = max(1, list.size - 5)
         val bestTail = (tailStart until list.lastIndex)
             .filter { idx ->
                 val c = list[idx]
                 (!sameChapterOnly || (c.dayIndex == last.dayIndex && c.sceneGroupId == last.sceneGroupId)) &&
-                    !c.hasPeople && (c.shotScale == ShotScale.WIDE || c.endsWithSettle)
+                    !c.isTruePersonShot() && (c.storyRole == "OUTRO" || c.shotScale == ShotScale.WIDE || c.endsWithSettle)
             }
-            .maxByOrNull { editorialScore(list[it], theme) }
+            .maxByOrNull { idx ->
+                val c = list[idx]
+                editorialScore(c, theme) + (if (c.storyRole == "OUTRO") 0.35f else 0f)
+            }
         if (bestTail != null) {
             val tmp = list[list.lastIndex]
             list[list.lastIndex] = list[bestTail]

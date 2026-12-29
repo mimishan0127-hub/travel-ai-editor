@@ -1,6 +1,7 @@
 package com.travelaieditor.nativeapp
 
 import android.net.Uri
+import com.travelaieditor.nativeapp.engine.AnalysisCacheStore
 import com.travelaieditor.nativeapp.engine.BeatCutPlannerV7
 import com.travelaieditor.nativeapp.engine.MusicAnalyzerV7
 import com.travelaieditor.nativeapp.engine.SelfReviewEngineV7
@@ -14,9 +15,11 @@ import com.travelaieditor.nativeapp.model.MusicalCutCue
 import com.travelaieditor.nativeapp.model.PacingDensity
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.SubjectType
 import com.travelaieditor.nativeapp.model.TimelineClip
 import com.travelaieditor.nativeapp.model.TimelineDoc
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito
@@ -1145,5 +1148,218 @@ class V7EngineVerificationTest {
         val dim = bb.int
         assertEquals("MobileCLIP2 v13 bank must contain 192 scene+critic concepts!", 192, nConcepts)
         assertEquals(512, dim)
+    }
+
+    // ==================== v14.0 6-Stage × 10-Axis Full-Spectrum Verification Suite ====================
+
+    @Test
+    fun testV14_OcrRejectsMixedHangulNoiseAndDetectsPrivacyAndRegion() {
+        // Bug 3 Fix: mixed Latin+Digit+Hangul "B8월을" MUST be rejected!
+        assertEquals("", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("B8월을"))
+        assertEquals("명동거리", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("명동거리"))
+        // 720p OCR Script-to-Region Consensus
+        assertEquals("JP", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.detectRegionFromOcr("ラーメン一蘭"))
+        assertEquals("JP", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.detectRegionFromOcr("伏見稲荷大社"))
+        assertEquals("KR", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.detectRegionFromOcr("명동거리"))
+        // 3,000-Scenario Privacy Guard
+        assertTrue(com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.isPrivacySensitiveOcr("P<TWNCHEN<<YUMING<<<<<<<<<"))
+        assertTrue(com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.isPrivacySensitiveOcr("4532-1234-5678-9012"))
+        assertFalse(com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.isPrivacySensitiveOcr("京都祇園抹茶"))
+    }
+
+    @Test
+    fun testV14_ZeroGpsRegionMutualExclusionSuppressesSeoulInJapanTrip() {
+        val jpAdj = com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite.regionPriorAdjustment("日本京都傳統商店街", "JP")
+        val krAdj = com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite.regionPriorAdjustment("首爾明洞弘大潮流街區", "JP")
+        assertTrue("Japan concept must be boosted when locked to JP", jpAdj > 0f)
+        assertTrue("Seoul concept must be strongly suppressed when locked to JP", krAdj <= -0.08f)
+    }
+
+    @Test
+    fun testV14_Stage2PerDayAndTripRegionConsensusSupportsMultiCountryTrips() {
+        val day1Ms = 1769904000000L // 2026-02-01
+        val day4Ms = day1Ms + 3L * 24L * 3600L * 1000L
+        val profiles = listOf(
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoFullScanProfile(
+                uri = dummyUri, displayName = "d1_1.mp4", fingerprint = "f1", durationSec = 10f, width = 1920, height = 1080,
+                capturedAtMs = day1Ms, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "DJI",
+                captureHourOfDay = 10, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
+                hdOcrSignText = "ラーメン一蘭", hdOcrRegion = "JP", frames = emptyList(), candidateWindows = emptyList()
+            ),
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoFullScanProfile(
+                uri = dummyUri, displayName = "d1_2.mp4", fingerprint = "f2", durationSec = 10f, width = 1920, height = 1080,
+                capturedAtMs = day1Ms + 60_000L, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "DJI",
+                captureHourOfDay = 11, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
+                hdOcrSignText = "伏見稲荷大社", hdOcrRegion = "JP", frames = emptyList(), candidateWindows = emptyList()
+            ),
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoFullScanProfile(
+                uri = dummyUri, displayName = "d4_1.mp4", fingerprint = "f3", durationSec = 10f, width = 1920, height = 1080,
+                capturedAtMs = day4Ms, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "DJI",
+                captureHourOfDay = 14, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
+                hdOcrSignText = "명동거리", hdOcrRegion = "KR", frames = emptyList(), candidateWindows = emptyList()
+            )
+        )
+        val world = com.travelaieditor.nativeapp.engine.MediaAnalyzer.stage2BuildWorldConsensus(profiles)
+        assertEquals("Trip-wide majority region should be JP", "JP", world.tripRegionCode)
+        val fmt = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+        assertEquals("Day 1 must resolve to JP", "JP", world.regionForDay(fmt.format(java.util.Date(day1Ms))).first)
+        assertEquals("Day 4 with Hangul signs must independently resolve to KR!", "KR", world.regionForDay(fmt.format(java.util.Date(day4Ms))).first)
+    }
+
+    @Test
+    fun testV14_Stage5MissedFishDetectorRescuesUncapturedSecondaryPeak() {
+        val sigA = List(18) { if (it < 6) 0.16f else 0f }
+        val sigB = List(18) { if (it >= 12) 0.16f else 0f }
+        val frames = listOf(
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoScanFrame(2.0f, 0.80f, 0.2f, 0.5f, false, sigA),
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoScanFrame(8.0f, 0.76f, 0.2f, 0.5f, false, sigB)
+        )
+        val prof = com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoFullScanProfile(
+            uri = dummyUri, displayName = "long.mp4", fingerprint = "flong", durationSec = 15f, width = 1920, height = 1080,
+            capturedAtMs = 0L, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "",
+            captureHourOfDay = 12, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
+            hdOcrSignText = "", hdOcrRegion = "", frames = frames, candidateWindows = listOf(0.6f to 3.8f)
+        )
+        val existing = listOf(
+            SelectClip(
+                id = "s1", videoId = "v1", uri = dummyUri, displayName = "long.mp4", sourceDurationSec = 15f,
+                inSec = 0.6f, outSec = 3.8f, peakSec = 2.0f, colorTag = ColorTag.BLUE, rollType = "B",
+                qualityScore = 0.8f, colorSig = sigA, summary = "s1"
+            )
+        )
+        val missed = com.travelaieditor.nativeapp.engine.MediaAnalyzer.findMissedFishWindows(prof, existing)
+        assertTrue("Stage 5 must rescue uncaptured secondary peak at 8.0s!", missed.isNotEmpty())
+        assertTrue("Rescued window must cover 8.0s!", 8.0f in missed.first().first..missed.first().second)
+    }
+
+    @Test
+    fun testV14_Axis8SiblingClusterAndStepProgressionImmunity() {
+        val twinSig = List(64) { if (it == 0) 1f else 0f }
+        val stepA = SelectClip(
+            id = "cook1", videoId = "vc1", uri = dummyUri, displayName = "c1", sourceDurationSec = 6f,
+            inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, colorTag = ColorTag.GREEN, rollType = "B",
+            qualityScore = 0.8f, subjectType = SubjectType.FOOD_SHOP, hasActionPose = true,
+            semanticSig = twinSig, summary = "cook1"
+        )
+        val stepB = stepA.copy(id = "cook2", videoId = "vc2", displayName = "c2", summary = "cook2")
+        val clustered = com.travelaieditor.nativeapp.engine.MediaAnalyzer.assignSiblingAndUniqueness(listOf(stepA, stepB))
+        assertTrue("Cooking/food action steps must be tagged isStepProgression=true!", clustered.all { it.isStepProgression })
+        // Verify SelfReviewEngineV7 grants step-progression immunity from DUP!
+        val tcA = TimelineClip(selectId = "cook1", videoId = "vc1", uri = dummyUri, displayName = "c1", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, siblingGroupId = clustered[0].siblingGroupId, semanticSig = twinSig, isStepProgression = true)
+        val tcB = TimelineClip(selectId = "cook2", videoId = "vc2", uri = dummyUri, displayName = "c2", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, siblingGroupId = clustered[1].siblingGroupId, semanticSig = twinSig, isStepProgression = true)
+        assertFalse("Step-progression food/craft clips must be immune to adjacent DUP penalty!", SelfReviewEngineV7.isAdjacentDup(tcA, tcB))
+    }
+
+    @Test
+    fun testV14_Bug5ScalpelFixesCrossVideoSemanticTwinDuplicate() {
+        val kamoSig = List(64) { if (it == 3) 1f else 0f }
+        val templeSig = List(64) { if (it == 9) 1f else 0f }
+        val shrineSig = List(64) { if (it == 15) 1f else 0f }
+        val clips = listOf(
+            TimelineClip(selectId = "a1", videoId = "va1", uri = dummyUri, displayName = "kamo1", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.WIDE, aestheticScore = 0.82f, semanticSig = kamoSig, siblingGroupId = 7),
+            TimelineClip(selectId = "a2", videoId = "va2", uri = dummyUri, displayName = "kamo2", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.WIDE, aestheticScore = 0.72f, semanticSig = kamoSig, siblingGroupId = 7),
+            TimelineClip(selectId = "a3", videoId = "va3", uri = dummyUri, displayName = "end", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.MEDIUM, aestheticScore = 0.80f, semanticSig = templeSig, siblingGroupId = 8)
+        )
+        val bench = listOf(
+            SelectClip(
+                id = "fresh_shrine", videoId = "vfresh", uri = dummyUri, displayName = "shrine",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2,
+                colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.MEDIUM,
+                qualityScore = 0.85f, highlightScore = 0.85f, aestheticScore = 0.85f,
+                semanticSig = shrineSig, siblingGroupId = 9, summary = "shrine"
+            )
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 9),
+            allSelects = bench,
+            musicList = emptyList(),
+            targetSec = 9f,
+            maxRounds = 10
+        )
+        assertEquals("Bug 5 Fix: Scalpel must resolve cross-video semantic twin DUP (#23-#24 Kamo River)!", 0, out.report.adjSemanticDupCount)
+    }
+
+    @Test
+    fun testV14_Bug6ActLabelsAlwaysMonotonicAfterSelfReview() {
+        val clips = (1..6).map { i ->
+            TimelineClip(
+                selectId = "s$i", videoId = "v$i", uri = dummyUri, displayName = "c$i",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 2.5f, dayIndex = 1, sceneGroupId = i,
+                shotScale = if (i % 2 == 0) ShotScale.WIDE else ShotScale.MEDIUM,
+                actLabel = if (i == 4) "第4幕 呼吸沉澱" else if (i == 5) "第3幕 副歌高潮" else "第1幕 啟程"
+            )
+        }
+        val fixed = SelfReviewEngineV7.recomputeMonotonicActLabels(TimelineDoc(clips = clips, targetDurationSec = 15))
+        fun actNum(lbl: String): Int = when {
+            lbl.contains("第1幕") -> 1
+            lbl.contains("第2幕") -> 2
+            lbl.contains("第3幕") -> 3
+            lbl.contains("第4幕") -> 4
+            else -> 0
+        }
+        for (i in 1 until fixed.clips.size) {
+            assertTrue(
+                "Bug 6 Fix: Act labels must NEVER regress (${fixed.clips[i - 1].actLabel} -> ${fixed.clips[i].actLabel})!",
+                actNum(fixed.clips[i].actLabel) >= actNum(fixed.clips[i - 1].actLabel)
+            )
+        }
+    }
+
+    @Test
+    fun testV14_Bug4PeopleQuotaEnforcedOnLongTwoMinuteEdit() {
+        // Simulate 20 scenery slices (10 unique videos x 2 slices) + 25 walking selfie videos, target 30% people across 24 clips!
+        val t0 = 1769904000000L
+        val pool = mutableListOf<SelectClip>()
+        for (i in 1..10) {
+            pool.add(
+                SelectClip(
+                    id = "sc_${i}_a", videoId = "vsc_$i", uri = dummyUri, displayName = "sc_$i",
+                    sourceDurationSec = 15f, inSec = 0.5f, outSec = 3.5f, peakSec = 2f,
+                    capturedAtMs = t0 + i * 60_000L, dayIndex = 1, sceneGroupId = (i + 1) / 2,
+                    colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE,
+                    qualityScore = 0.82f, highlightScore = 0.82f, aestheticScore = 0.82f,
+                    hasPeople = false, subjectType = SubjectType.ARCHITECTURE_LANDMARK, summary = "sc_a"
+                )
+            )
+            pool.add(
+                SelectClip(
+                    id = "sc_${i}_b", videoId = "vsc_$i", uri = dummyUri, displayName = "sc_$i",
+                    sourceDurationSec = 15f, inSec = 8.0f, outSec = 11.0f, peakSec = 9.5f,
+                    capturedAtMs = t0 + i * 60_000L + 5000L, dayIndex = 1, sceneGroupId = (i + 1) / 2,
+                    colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.MEDIUM,
+                    qualityScore = 0.80f, highlightScore = 0.80f, aestheticScore = 0.80f,
+                    hasPeople = false, subjectType = SubjectType.NATURE_SCENERY, summary = "sc_b"
+                )
+            )
+        }
+        for (i in 1..25) {
+            pool.add(
+                SelectClip(
+                    id = "selfie_$i", videoId = "vself_$i", uri = dummyUri, displayName = "selfie_$i",
+                    sourceDurationSec = 8f, inSec = 0.5f, outSec = 3.5f, peakSec = 2f,
+                    capturedAtMs = t0 + i * 25_000L, dayIndex = 1, sceneGroupId = ((i % 5) + 1),
+                    colorTag = ColorTag.YELLOW, rollType = "A", shotScale = ShotScale.CLOSE_UP,
+                    qualityScore = 0.78f, highlightScore = 0.78f, aestheticScore = 0.78f,
+                    hasPeople = true, faceAreaRatio = 0.12f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST,
+                    personBehaviorTag = "MASK_WALK", subjectType = SubjectType.PEOPLE_INTERACTION,
+                    siblingGroupId = 99, summary = "selfie"
+                )
+            )
+        }
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = pool,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.30f,
+            targetClipCount = 24,
+            highlightOrderBias = 0.20f
+        )
+        val actualPeoplePct = plan.orderedClips.count { it.isTruePersonShot() } * 100f / plan.orderedClips.size
+        assertTrue("Bug 4 Fix: Target 30% people must stay <= 42% (not 63%!), got ${actualPeoplePct.toInt()}%", actualPeoplePct <= 42f)
+    }
+
+    @Test
+    fun testV14_CacheSchemaVersionBumpedTo15For10AxisDna() {
+        assertEquals("v14.0 must bump CACHE_SCHEMA_VERSION to 15 to purge legacy v13 caches!", 15, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
     }
 }

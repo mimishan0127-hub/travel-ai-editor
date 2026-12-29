@@ -250,9 +250,11 @@ object SelfReviewEngineV7 {
 
         val climaxWeakCount = clips.count { (it.actLabel.contains("高潮") || it.matchedCueTier.startsWith("S_CLIMAX")) && it.aestheticScore < 0.65f }
         val climaxPen = min(4.0f, climaxWeakCount * 2.0f)
+        val lastClip = clips.lastOrNull()
+        val outroPen = if (!isMvOrHighPeople && lastClip != null && (lastClip.personBehaviorTag == "MASK_WALK" || lastClip.isAwkwardExpr)) 3.5f else 0f
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen)
             .roundToInt().coerceIn(0, 100)
 
         val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6"
@@ -418,6 +420,14 @@ object SelfReviewEngineV7 {
                         candidates.add(Triple("$bPrefix${climaxUp.first}", "處方[副歌升級]高潮點換上皇冠主鏡", climaxUp.second))
                     }
                 }
+
+                // Candidate Q (v16.1): Outro Cinematic Polish (RX_OUTRO_POLISH — replaces masked walking selfie closer with scenic closer!)
+                if (DirectorRx.RX_OUTRO_POLISH in prescriptions) {
+                    val outroFixed = mutatePolishOutro(baseDoc, allSelects, taboo)
+                    if (outroFixed != null) {
+                        candidates.add(Triple("$bPrefix${outroFixed.first}", "處方[結尾精修]換上餘韻遠景收尾", outroFixed.second))
+                    }
+                }
             }
 
             var improved = false
@@ -439,19 +449,21 @@ object SelfReviewEngineV7 {
                     taboo.add(key)
                     continue
                 }
-                // v12.0 Compound Mutation: re-align beats via DP for swaps/reorders, but DO NOT overwrite Candidate H (trim_) breathing trims!
+                // v16.1 Compound Mutation: re-align beats via DP (supports BOTH music & Diegetic No-Music Rhythm!),
+                // while preserving Candidate H (trim_) breathing trims!
                 val rawKey = key.removePrefix("b2_")
-                val candDoc = if (!rawKey.startsWith("dp_") && !rawKey.startsWith("trim_") && (bestDoc.musicPlan.musicItem != null || bestDoc.musicPlan.segments.isNotEmpty())) {
+                val candDoc = if (!rawKey.startsWith("dp_") && !rawKey.startsWith("trim_")) {
                     val reDp = BeatCutPlannerV7.planGlobalBeatCuts(rawCandDoc, musicList, targetSec, learnedCutOffsetSec)
                     if (reDp.alignedCuts > 0) reDp.timeline else rawCandDoc
                 } else rawCandDoc
 
                 val (cScore, cReport) = evaluateDiagnostics(candDoc, musicList, targetSec, learnedCutOffsetSec)
-                // v14.4 Continuous Gradient Tie-Breaker: escapes flat dupScore==0 plateaus when adjDup drops 5->4->3->2->1->0!
+                // v16.1 Multi-Dim Continuous Gradient Tie-Breaker: accepts dup/whiplash/climax/outro prescription wins even on integer ties!
                 val cTie = -cReport.adjSemanticDupCount * 100 + cReport.scaleVarietyPct * 2 + cReport.breathingContrastPct
                 val wTie = -winnerReport.adjSemanticDupCount * 100 + winnerReport.scaleVarietyPct * 2 + winnerReport.breathingContrastPct
+                val isRxTieWin = rawKey.startsWith("whiplash_") || rawKey.startsWith("climax_") || rawKey.startsWith("outro_")
                 val strictlyBetter = (cScore > winnerScore) ||
-                    (cScore == winnerScore && cReport.adjSemanticDupCount < winnerReport.adjSemanticDupCount && cTie > wTie)
+                    (cScore == winnerScore && (cReport.adjSemanticDupCount < winnerReport.adjSemanticDupCount || isRxTieWin) && cTie >= wTie)
                 if (strictlyBetter) {
                     winnerScore = cScore
                     winnerReport = cReport
@@ -476,7 +488,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_") || wkRaw.startsWith("outro_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -887,6 +899,58 @@ object SelfReviewEngineV7 {
             val key = "climax_${old.clipId}_${benchHero.id}"
             val mut = clips.toMutableList()
             mut[targetIdx] = replaceClipWithSelect(old, benchHero)
+            return key to doc.copy(clips = mut)
+        }
+        return null
+    }
+
+    /**
+     * v16.1 Candidate Q (RX_OUTRO_POLISH):
+     * Replaces a masked walking selfie / awkward closer with a scenic/wide/back-view closer from the same final chapter
+     * (via unused bench or same-chapter tail swap) while strictly preserving chronological order!
+     */
+    private fun mutatePolishOutro(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 3) return null
+        val lastIdx = clips.lastIndex
+        val last = clips[lastIdx]
+        if (isHardLocked(last)) return null
+        val usedVids = clips.map { it.videoId }.toSet()
+
+        // 1. Try unused scenic closer in the SAME final chapter
+        val benchCloser = allSelects
+            .filter {
+                !it.excluded && it.videoId !in usedVids && !it.isTruePersonShot() &&
+                    !it.isAwkwardExpr && !ChapterStoryPlanner.isTransitBroll(it) &&
+                    it.dayIndex == last.dayIndex && it.sceneGroupId == last.sceneGroupId &&
+                    "outro_rep_${last.clipId}_${it.id}" !in taboo
+            }
+            .sortedByDescending { it.aestheticScore + (if (it.shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE) 0.15f else 0f) }
+            .firstOrNull()
+        if (benchCloser != null) {
+            val key = "outro_rep_${last.clipId}_${benchCloser.id}"
+            val mut = clips.toMutableList()
+            mut[lastIdx] = replaceClipWithSelect(last, benchCloser)
+            return key to doc.copy(clips = mut)
+        }
+
+        // 2. Swap with a scenic shot inside the SAME final chapter
+        val swapIdx = (max(1, lastIdx - 4) until lastIdx).lastOrNull { j ->
+            val cand = clips[j]
+            !isHardLocked(cand) && !cand.isTruePersonShot() &&
+                cand.dayIndex == last.dayIndex && cand.sceneGroupId == last.sceneGroupId &&
+                "outro_swap_${last.clipId}_${cand.clipId}" !in taboo
+        }
+        if (swapIdx != null) {
+            val cand = clips[swapIdx]
+            val key = "outro_swap_${last.clipId}_${cand.clipId}"
+            val mut = clips.toMutableList()
+            mut[lastIdx] = cand
+            mut[swapIdx] = last
             return key to doc.copy(clips = mut)
         }
         return null

@@ -401,7 +401,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v16.0 雙腦協作×20大進化閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v16.1 雙腦處方簽×零缺陷閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

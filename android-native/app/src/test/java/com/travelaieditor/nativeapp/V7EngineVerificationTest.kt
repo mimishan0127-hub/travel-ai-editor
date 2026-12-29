@@ -1857,4 +1857,26 @@ class V7EngineVerificationTest {
         val out = SelfReviewEngineV7.runClosedLoopReview(doc, bench, emptyList(), 10f, maxRounds = 8)
         assertTrue("Co-Loop must execute RX_CLIMAX_UPGRADE and swap in crown_hero!", out.timeline.clips.any { it.videoId == "vcrown" })
     }
+
+    @Test
+    fun testV161_CandidateQOutroPolishReplacesMaskedSelfieCloserWithScenicCloser() {
+        val clips = listOf(
+            TimelineClip(selectId = "o0", videoId = "vo0", uri = dummyUri, displayName = "open.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, aestheticScore = 0.84f, coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f),
+            TimelineClip(selectId = "o1", videoId = "vo1", uri = dummyUri, displayName = "mid.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3.6f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.MEDIUM, aestheticScore = 0.82f, coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f),
+            TimelineClip(selectId = "o2", videoId = "vo2", uri = dummyUri, displayName = "mask_closer.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.CLOSE_UP, hasPeople = true, faceAreaRatio = 0.14f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, personBehaviorTag = "MASK_WALK", aestheticScore = 0.72f, coreStartSec = 0.5f, coreEndSec = 2f, actionHoldEndSec = 2f)
+        )
+        val bench = listOf(
+            SelectClip(
+                id = "scenic_outro", videoId = "voutro", uri = dummyUri, displayName = "kamogawa_outro.mp4",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 3.2f, dayIndex = 1, sceneGroupId = 2,
+                colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE,
+                hasPeople = false, qualityScore = 0.86f, highlightScore = 0.88f, aestheticScore = 0.88f, summary = "outro"
+            )
+        )
+        val doc = TimelineDoc(clips = clips, targetDurationSec = 10, peopleFocusBias = 0.40f)
+        val (_, rep) = SelfReviewEngineV7.evaluateDiagnostics(doc, emptyList(), 10f)
+        assertTrue("Director must prescribe RX_OUTRO_POLISH for MASK_WALK closer!", SelfReviewEngineV7.DirectorRx.RX_OUTRO_POLISH in SelfReviewEngineV7.diagnosePrescriptions(doc, rep))
+        val out = SelfReviewEngineV7.runClosedLoopReview(doc, bench, emptyList(), 10f, maxRounds = 8)
+        assertEquals("v16.1 Candidate Q must replace MASK_WALK closer with scenic_outro!", "voutro", out.timeline.clips.last().videoId)
+    }
 }

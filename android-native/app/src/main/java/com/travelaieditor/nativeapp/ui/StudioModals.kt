@@ -1747,9 +1747,8 @@ fun FullSequencePreviewDialog(
                     val cropShiftY = safePrevPanY * previewStageSize.height * effAnimScale
 
                     Box(modifier = Modifier.fillMaxSize().onSizeChanged { previewStageSize = it }) {
-                        // v15.1 Zero-Black-Flash Underlay: shows incoming clip's cached thumbnail behind transparent-shutter PlayerView
-                        // so the 60-120ms keyframe seek NEVER flashes solid black!
-                        activeClip?.thumbnail?.let { bmp ->
+                        // v16.1 Zero-Black-Flash Underlay with recycled-bitmap safety guard!
+                        activeClip?.thumbnail?.takeIf { !it.isRecycled }?.let { bmp ->
                             Image(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = null,

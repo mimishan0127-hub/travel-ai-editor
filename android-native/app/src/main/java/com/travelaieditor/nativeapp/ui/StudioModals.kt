@@ -1747,11 +1747,31 @@ fun FullSequencePreviewDialog(
                     val cropShiftY = safePrevPanY * previewStageSize.height * effAnimScale
 
                     Box(modifier = Modifier.fillMaxSize().onSizeChanged { previewStageSize = it }) {
+                        // v15.1 Zero-Black-Flash Underlay: shows incoming clip's cached thumbnail behind transparent-shutter PlayerView
+                        // so the 60-120ms keyframe seek NEVER flashes solid black!
+                        activeClip?.thumbnail?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer(
+                                        scaleX = effAnimScale,
+                                        scaleY = effAnimScale,
+                                        translationX = cropShiftX + transShiftX,
+                                        translationY = cropShiftY + transShiftY
+                                    )
+                            )
+                        }
                         AndroidView(
                             factory = { ctx ->
                                 PlayerView(ctx).apply {
                                     player = videoPlayer
                                     useController = false
+                                    // v15.1 Eliminate black shutter flash on clip seek!
+                                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                    setKeepContentOnPlayerReset(true)
                                     // v11.0 Center-Crop Full-Screen Fill: 9:16 <-> 16:9 preview matches export 100% with ZERO black bars!
                                     resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 }

@@ -143,20 +143,31 @@ object ChapterStoryPlanner {
     }
 
     /**
-     * v15.0 3-Tier Editorial Asset Classification (Hero / Transit / Reserve Vault):
-     * Identifies transitional B-roll (crosswalk, road, traffic, stairs, corridor, walking transition)
-     * so BeatCutPlannerV7 & SelfReviewEngineV7 strictly cap it at 1.2s..2.2s instead of 5.7s!
+     * v15.1 Smart Empty-Road Transit Classifier (Nuanced Crosswalk / Street Rule!):
+     * Exempts ANY dynamic/cinematic street shot that features:
+     *  - Protagonist people or group interaction (isPersonShot / isGroupHero)
+     *  - Animal hero crossing (isAnimalHero — e.g. Nara deer, street cat!)
+     *  - High-aesthetic / timelapse / golden-hour / night traffic light-trails (TIMELAPSE, emotionalEnergy >= 0.65, or strong aesthetic!)
+     * Only genuinely empty/plain roads, corridors, stairs, or blank waiting crosswalks are capped at <= 2.25s!
      */
     fun isTransitBroll(
         storyRole: String,
         subjectType: SubjectType,
         clipTopSummary: String,
         subClusterTag: String,
-        isPersonShot: Boolean
+        isPersonShot: Boolean,
+        isAnimalHero: Boolean = false,
+        isGroupHero: Boolean = false,
+        captureGrammar: String = "STANDARD",
+        lightingMood: LightingMood = LightingMood.DAYLIGHT,
+        emotionalEnergy: Float = 0.5f,
+        aestheticScore: Float = 0.6f
     ): Boolean {
-        if (isPersonShot) return false
+        if (isPersonShot || isAnimalHero || isGroupHero) return false
+        if (captureGrammar == "TIMELAPSE" || emotionalEnergy >= 0.65f) return false
+        if ((lightingMood == LightingMood.GOLDEN_HOUR || lightingMood == LightingMood.NIGHT) && aestheticScore >= 0.68f) return false
         if (storyRole == "CHAPTER_BRIDGE") return true
-        if (subjectType == SubjectType.TRANSPORT_RIDE) return true
+        if (subjectType == SubjectType.TRANSPORT_RIDE && aestheticScore < 0.72f) return true
         val txt = "$clipTopSummary $subClusterTag"
         val transitKeywords = listOf(
             "斑馬線", "十字路口", "馬路", "車流", "人行道", "街頭移動", "走廊", "走道",
@@ -165,11 +176,41 @@ object ChapterStoryPlanner {
         return transitKeywords.any { txt.contains(it) }
     }
 
-    fun isTransitBroll(c: SelectClip): Boolean =
-        isTransitBroll(c.storyRole, c.subjectType, c.clipTopSummary, c.subClusterTag, c.isTruePersonShot())
+    fun isTransitBroll(c: SelectClip): Boolean = isTransitBroll(
+        c.storyRole, c.subjectType, c.clipTopSummary, c.subClusterTag, c.isTruePersonShot(),
+        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy, c.aestheticScore
+    )
 
-    fun isTransitBroll(c: com.travelaieditor.nativeapp.model.TimelineClip): Boolean =
-        isTransitBroll(c.storyRole, c.subjectType, c.clipTopSummary, "", c.isTruePersonShot())
+    fun isTransitBroll(c: com.travelaieditor.nativeapp.model.TimelineClip): Boolean = isTransitBroll(
+        c.storyRole, c.subjectType, c.clipTopSummary, "", c.isTruePersonShot(),
+        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy, c.aestheticScore
+    )
+
+    /**
+     * v15.1 5-Tier Editorial Priority Pyramid (T1 Crown Hero .. T5 Reserve Vault) driven by 10-Axis DNA:
+     * 1 = Crown Hero (NIMA Top-25% / REVEAL_ARC / Animal / Group / Laughter / Red Tag, zero defects)
+     * 2 = Core Feature (highlight >= 0.68, clean non-transit)
+     * 3 = Solid Support (highlight >= 0.56, clean non-transit)
+     * 4 = Ambient / Transit (empty transit B-roll or secondary highlight >= 0.48)
+     * 5 = Reserve Vault (usable clean fallback footage for 3-5 min long edits & extreme ratios!)
+     */
+    fun editorialTierOf(c: SelectClip, nimaP75: Float = 5.0f): Int {
+        val isTransit = isTransitBroll(c)
+        val hasSoftFlaw = c.personBehaviorTag == "MASK_WALK" || c.isAwkwardExpr || c.faceExpressionLabel.contains("閉眼")
+        return when {
+            c.mustInclude -> 1
+            !isTransit && !hasSoftFlaw && (
+                c.colorTag == ColorTag.RED ||
+                    (c.nimaScore10 > 0f && c.nimaScore10 >= nimaP75) ||
+                    c.trajectoryType == "REVEAL_ARC" ||
+                    c.isGroupHero || c.isAnimalHero || c.audioSceneTag == "laughter"
+                ) -> 1
+            !isTransit && !hasSoftFlaw && c.highlightScore >= 0.68f -> 2
+            !isTransit && c.highlightScore >= 0.56f -> 3
+            isTransit || c.highlightScore >= 0.48f -> 4
+            else -> 5
+        }
+    }
 
     /**
      * v15.0 Spatial Background Continuity Check:
@@ -340,10 +381,24 @@ object ChapterStoryPlanner {
         val matchingOrientCount = usable.count { isOrientationMatch(it) }
         val orientBonus = if (matchingOrientCount >= (wantTotal * 0.50f).roundToInt().coerceAtLeast(2)) 0.36f else 0.14f
 
-        // v9.2 True Pool-Wide Material Substitution for "🎲 變奏":
-        // Penalizes previously-used videoIds so variation pulls 35%-50%+ genuinely fresh bench clips instead of shuffling the same 21!
+        // v15.1 5-Tier Client-Intent Waterfall Scoring:
+        // Strictly prioritizes T1 -> T2 -> T3 of the user's primary intent (scenery vs people) BEFORE T4/T5 Reserve Vault,
+        // and strongly prefers T1 Crown highlights for the secondary-intent quota!
         fun seededScore(c: SelectClip): Float {
             var base = editorialScore(c, theme, nimaP75)
+            val tier = editorialTierOf(c, nimaP75)
+            val isP = isPersonShot(c)
+            val isPrimaryIntent = (peopleBias <= 0.42f && !isP) || (peopleBias >= 0.58f && isP)
+            base += when (tier) {
+                1 -> if (isPrimaryIntent) 0.28f else 0.22f
+                2 -> if (isPrimaryIntent) 0.16f else 0.08f
+                3 -> if (isPrimaryIntent) 0.06f else 0.0f
+                4 -> -0.08f
+                else -> -0.16f // T5 Reserve Vault only steps in when T1-T4 are exhausted!
+            }
+            if (!isPrimaryIntent && c.personBehaviorTag == "MASK_WALK") {
+                base -= 0.18f // Never waste scarce secondary people quota on masked walking selfies when T1 smiles exist!
+            }
             if (isOrientationMatch(c)) base += orientBonus
             if (variationSeed > 0) {
                 if (!c.mustInclude && c.videoId in previousVideoIds) {

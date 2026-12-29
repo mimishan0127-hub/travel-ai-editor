@@ -187,7 +187,7 @@ object SelfReviewEngineV7 {
                 bgWhiplashCount++
             }
         }
-        val whiplashPen = min(9.0f, bgWhiplashCount * 2.5f)
+        val whiplashPen = min(8.0f, bgWhiplashCount * 2.5f)
         // v15.0 Fair Supply-Aware & Short-Song Duration Target Guard:
         val availMusicSec = when {
             doc.musicPlan.segments.isNotEmpty() -> doc.musicPlan.segments.sumOf { it.playDurationSec.toDouble() }.toFloat()
@@ -346,6 +346,12 @@ object SelfReviewEngineV7 {
                 if (transitTrimmed != null) {
                     candidates.add(Triple("$bPrefix${transitTrimmed.first}", "過場瘦身並延展正片黃金大景", transitTrimmed.second))
                 }
+
+                // Candidate O (v15.1): Person Background Whiplash Breaker (fixes Person(Bg A)->Person(Bg B) jumps like #2->#3 & #5->#6!)
+                val whiplashFixed = mutateBreakPersonBackgroundWhiplash(baseDoc, allSelects, taboo)
+                if (whiplashFixed != null) {
+                    candidates.add(Triple("$bPrefix${whiplashFixed.first}", "修復人物跨背景跳接(穿插定場空景)", whiplashFixed.second))
+                }
             }
 
             var improved = false
@@ -404,7 +410,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -702,6 +708,75 @@ object SelfReviewEngineV7 {
         val key = "transitflex_${mut.hashCode()}"
         if (key in taboo) return null
         return key to doc.copy(clips = mut)
+    }
+
+    /**
+     * v15.1 Candidate O: Person Background Whiplash Breaker!
+     * Detects adjacent Person(Bg A) -> Person(Bg B) across different scenes/lighting and repairs it by:
+     * 1) Swapping the 2nd person clip with a same-chapter or adjacent-same-day scenery shot, OR
+     * 2) Replacing the weaker person clip with a chronological-safe unused establishing scenery shot!
+     */
+    private fun mutateBreakPersonBackgroundWhiplash(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4 || doc.peopleFocusBias >= 0.85f) return null
+        val usedVideoIds = clips.map { it.videoId }.toSet()
+        val unusedScenery = allSelects
+            .filter { !it.excluded && !it.isTruePersonShot() && it.videoId !in usedVideoIds && !it.isAwkwardExpr }
+            .sortedByDescending { it.highlightScore * 0.6f + it.aestheticScore * 0.4f }
+
+        for (i in 1 until clips.size) {
+            val prev = clips[i - 1]
+            val cur = clips[i]
+            if (isHardLocked(cur)) continue
+            val isWhiplash = ChapterStoryPlanner.isPersonBackgroundWhiplash(
+                prev.isTruePersonShot(), cur.isTruePersonShot(),
+                prev.sceneGroupId, cur.sceneGroupId,
+                prev.lightingMood, cur.lightingMood,
+                prev.semanticSig, cur.semanticSig
+            )
+            if (!isWhiplash) continue
+
+            // Strategy 1: Swap cur with a non-person establishing shot inside the SAME (dayIndex, sceneGroupId)
+            val swapIdx = (i + 1 until clips.size).firstOrNull { j ->
+                val cand = clips[j]
+                !isHardLocked(cand) &&
+                    !cand.isTruePersonShot() &&
+                    cand.dayIndex == cur.dayIndex &&
+                    cand.sceneGroupId == cur.sceneGroupId &&
+                    "whiplash_swap_${cur.clipId}_${cand.clipId}" !in taboo
+            }
+            if (swapIdx != null) {
+                val cand = clips[swapIdx]
+                val key = "whiplash_swap_${cur.clipId}_${cand.clipId}"
+                val mut = clips.toMutableList()
+                mut[i] = cand
+                mut[swapIdx] = cur
+                return key to doc.copy(clips = mut)
+            }
+
+            // Strategy 2: Replace cur with an unused establishing scenery clip from the SAME chapter range
+            val next = clips.getOrNull(i + 1)
+            val loDay = min(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
+            val hiDay = max(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
+            val loGrp = min(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+            val hiGrp = max(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+            val rep = unusedScenery.firstOrNull { cand ->
+                "whiplash_rep_${cur.clipId}_${cand.id}" !in taboo &&
+                    cand.dayIndex in loDay..hiDay &&
+                    cand.sceneGroupId in loGrp..hiGrp
+            }
+            if (rep != null) {
+                val key = "whiplash_rep_${cur.clipId}_${rep.id}"
+                val mut = clips.toMutableList()
+                mut[i] = replaceClipWithSelect(cur, rep)
+                return key to doc.copy(clips = mut)
+            }
+        }
+        return null
     }
 
     /** v14.0 Unified 10-Axis Swap Helper: replaces a TimelineClip with a bench SelectClip while copying 100% of 10-Axis DNA fields! */

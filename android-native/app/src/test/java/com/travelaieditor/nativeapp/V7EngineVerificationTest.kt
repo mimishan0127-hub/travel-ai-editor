@@ -1708,4 +1708,56 @@ class V7EngineVerificationTest {
             )
         )
     }
+
+    @Test
+    fun testV151_FiveTierPyramidGradingAndAnimalCrosswalkExemption() {
+        val crownHero = SelectClip(
+            id = "t1", videoId = "v1", uri = dummyUri, displayName = "torii.mp4", sourceDurationSec = 8f,
+            inSec = 0f, outSec = 3f, colorTag = ColorTag.RED, rollType = "B",
+            qualityScore = 0.85f, highlightScore = 0.88f, aestheticScore = 0.86f, nimaScore10 = 6.2f, summary = "t1"
+        )
+        val emptyRoad = SelectClip(
+            id = "t4", videoId = "v2", uri = dummyUri, displayName = "road.mp4", sourceDurationSec = 8f,
+            inSec = 0f, outSec = 3f, colorTag = ColorTag.GREEN, rollType = "B",
+            qualityScore = 0.65f, highlightScore = 0.62f, aestheticScore = 0.58f, clipTopSummary = "斑馬線十字路口空馬路(70%)", summary = "t4"
+        )
+        val deerCrossing = emptyRoad.copy(id = "deer", isAnimalHero = true, clipTopSummary = "奈良小鹿斑馬線過馬路(80%)")
+        val nightTraffic = emptyRoad.copy(id = "tl", captureGrammar = "TIMELAPSE", lightingMood = com.travelaieditor.nativeapp.model.LightingMood.NIGHT, aestheticScore = 0.78f)
+        val reserve = SelectClip(
+            id = "t5", videoId = "v5", uri = dummyUri, displayName = "res.mp4", sourceDurationSec = 8f,
+            inSec = 0f, outSec = 3f, colorTag = ColorTag.GREEN, rollType = "B",
+            qualityScore = 0.50f, highlightScore = 0.44f, aestheticScore = 0.46f, summary = "t5"
+        )
+        assertEquals("Crown Hero must be Tier 1!", 1, com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.editorialTierOf(crownHero, 5.5f))
+        assertEquals("Empty crosswalk must be Tier 4 Transit!", 4, com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.editorialTierOf(emptyRoad, 5.5f))
+        assertEquals("Low-score usable clip must be Tier 5 Reserve Vault!", 5, com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.editorialTierOf(reserve, 5.5f))
+        assertTrue("Empty road must be classified as Transit B-roll!", com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.isTransitBroll(emptyRoad))
+        assertFalse("Animal crossing street MUST be exempt from empty-road Transit cap!", com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.isTransitBroll(deerCrossing))
+        assertFalse("Timelapse night traffic MUST be exempt from empty-road Transit cap!", com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.isTransitBroll(nightTraffic))
+    }
+
+    @Test
+    fun testV151_CandidateOWhiplashBreakerRepairsPersonBackgroundJump() {
+        val clips = listOf(
+            TimelineClip(selectId = "s0", videoId = "v0", uri = dummyUri, displayName = "est0", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, hasPeople = false, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f),
+            TimelineClip(selectId = "s1", videoId = "v1", uri = dummyUri, displayName = "p_indoor", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.CLOSE_UP, hasPeople = true, faceAreaRatio = 0.14f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, lightingMood = com.travelaieditor.nativeapp.model.LightingMood.INDOOR_WARM, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f),
+            TimelineClip(selectId = "s2", videoId = "v2", uri = dummyUri, displayName = "p_outdoor", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.CLOSE_UP, hasPeople = true, faceAreaRatio = 0.14f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, lightingMood = com.travelaieditor.nativeapp.model.LightingMood.DAYLIGHT, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f),
+            TimelineClip(selectId = "s3", videoId = "v3", uri = dummyUri, displayName = "est2", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.WIDE, hasPeople = false, lightingMood = com.travelaieditor.nativeapp.model.LightingMood.DAYLIGHT, coreStartSec = 0.5f, coreEndSec = 2.0f, actionHoldEndSec = 2.0f)
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 12, peopleFocusBias = 0.50f),
+            allSelects = emptyList(),
+            musicList = emptyList(),
+            targetSec = 12f,
+            maxRounds = 8
+        )
+        // Candidate O should swap s2 (outdoor person in group 2) with s3 (outdoor establishing wide in group 2), eliminating the whiplash!
+        val stillHasWhiplash = (1 until out.timeline.clips.size).any { i ->
+            val a = out.timeline.clips[i - 1]; val b = out.timeline.clips[i]
+            com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.isPersonBackgroundWhiplash(
+                a.isTruePersonShot(), b.isTruePersonShot(), a.sceneGroupId, b.sceneGroupId, a.lightingMood, b.lightingMood, a.semanticSig, b.semanticSig
+            )
+        }
+        assertFalse("v15.1 Candidate O must repair Person(Indoor G1)->Person(Outdoor G2) whiplash by promoting G2 establishing shot!", stillHasWhiplash)
+    }
 }

@@ -344,6 +344,33 @@ object DraftStore {
                     put("faceExpressionLabel", s.faceExpressionLabel)
                     put("nimaScore10", s.nimaScore10.toDouble())
                     put("sourceAspectRatio", s.sourceAspectRatio.toDouble())
+                    // v14.0 Full 10-Axis DNA + v12/v13 metadata persistence across app restarts!
+                    put("captureFps", s.captureFps.toDouble())
+                    put("isHdr10Bit", s.isHdr10Bit)
+                    put("geoSpotName", s.geoSpotName)
+                    put("clipCriticNote", s.clipCriticNote)
+                    if (s.secondarySubject != null) put("secondarySubject", s.secondarySubject.name)
+                    put("personBehaviorTag", s.personBehaviorTag)
+                    put("isGroupHero", s.isGroupHero)
+                    put("isAnimalHero", s.isAnimalHero)
+                    put("regionCode", s.regionCode)
+                    put("regionSource", s.regionSource)
+                    put("emotionalEnergy", s.emotionalEnergy.toDouble())
+                    put("moodTone", s.moodTone)
+                    put("storyRole", s.storyRole)
+                    put("trajectoryType", s.trajectoryType)
+                    put("minReadabilitySec", s.minReadabilitySec.toDouble())
+                    put("isAwkwardExpr", s.isAwkwardExpr)
+                    put("privacyCaution", s.privacyCaution)
+                    put("audioCutFitness", s.audioCutFitness)
+                    put("nativeAudioPriority", s.nativeAudioPriority)
+                    put("windClippedNoise", s.windClippedNoise)
+                    put("siblingGroupId", s.siblingGroupId)
+                    put("tripUniqueness", s.tripUniqueness.toDouble())
+                    put("isStepProgression", s.isStepProgression)
+                    put("envProfile", s.envProfile)
+                    put("captureGrammar", s.captureGrammar)
+                    put("rescuedInStage56", s.rescuedInStage56)
                 })
             }
             root.put("selects", sArr)
@@ -788,7 +815,33 @@ object DraftStore {
                         clipTopSummary = o.optString("clipTopSummary", ""),
                         faceExpressionLabel = o.optString("faceExpressionLabel", ""),
                         nimaScore10 = o.optDouble("nimaScore10", 0.0).toFloat(),
-                        sourceAspectRatio = o.optDouble("sourceAspectRatio", 1.777).toFloat()
+                        sourceAspectRatio = o.optDouble("sourceAspectRatio", 1.777).toFloat(),
+                        captureFps = o.optDouble("captureFps", 30.0).toFloat(),
+                        isHdr10Bit = o.optBoolean("isHdr10Bit", false),
+                        geoSpotName = o.optString("geoSpotName", ""),
+                        clipCriticNote = o.optString("clipCriticNote", ""),
+                        secondarySubject = if (o.has("secondarySubject")) runCatching { SubjectType.valueOf(o.optString("secondarySubject")) }.getOrNull() else null,
+                        personBehaviorTag = o.optString("personBehaviorTag", "NONE"),
+                        isGroupHero = o.optBoolean("isGroupHero", false),
+                        isAnimalHero = o.optBoolean("isAnimalHero", false),
+                        regionCode = o.optString("regionCode", "AUTO"),
+                        regionSource = o.optString("regionSource", ""),
+                        emotionalEnergy = o.optDouble("emotionalEnergy", 0.50).toFloat(),
+                        moodTone = o.optString("moodTone", "CASUAL_FILLER"),
+                        storyRole = o.optString("storyRole", "EXPERIENCE"),
+                        trajectoryType = o.optString("trajectoryType", "STATIC_HOLD"),
+                        minReadabilitySec = o.optDouble("minReadabilitySec", 1.4).toFloat(),
+                        isAwkwardExpr = o.optBoolean("isAwkwardExpr", false),
+                        privacyCaution = o.optBoolean("privacyCaution", false),
+                        audioCutFitness = o.optString("audioCutFitness", "A_GROOVE"),
+                        nativeAudioPriority = o.optBoolean("nativeAudioPriority", false),
+                        windClippedNoise = o.optBoolean("windClippedNoise", false),
+                        siblingGroupId = o.optInt("siblingGroupId", 0),
+                        tripUniqueness = o.optDouble("tripUniqueness", 0.80).toFloat(),
+                        isStepProgression = o.optBoolean("isStepProgression", false),
+                        envProfile = o.optString("envProfile", "CLEAR"),
+                        captureGrammar = o.optString("captureGrammar", "NORMAL"),
+                        rescuedInStage56 = o.optBoolean("rescuedInStage56", false)
                     )
                 )
             }

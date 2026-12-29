@@ -486,20 +486,47 @@ object SelfReviewEngineV7 {
         return null
     }
 
+    /** v14.0 Unified 10-Axis Swap Helper: replaces a TimelineClip with a bench SelectClip while copying 100% of 10-Axis DNA fields! */
+    private fun replaceClipWithSelect(old: TimelineClip, rep: SelectClip): TimelineClip = old.copy(
+        selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
+        sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
+        stableInSec = rep.stableInSec, stableOutSec = rep.stableOutSec, colorTag = rep.colorTag,
+        rollType = rep.rollType, shotScale = rep.shotScale, lightingMood = rep.lightingMood,
+        hasPeople = rep.hasPeople, hasSpeech = rep.hasSpeech, personRole = rep.personRole,
+        subjectType = rep.subjectType, aestheticScore = rep.aestheticScore,
+        motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
+        peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
+        actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId, dayIndex = rep.dayIndex,
+        clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
+        nimaScore10 = rep.nimaScore10, headYawDeg = rep.headYawDeg,
+        subjectTopY = rep.subjectTopY, isBacklitDarkSubject = rep.isBacklitDarkSubject,
+        faceAreaRatio = rep.faceAreaRatio, personBehaviorTag = rep.personBehaviorTag,
+        isGroupHero = rep.isGroupHero, isAnimalHero = rep.isAnimalHero,
+        emotionalEnergy = rep.emotionalEnergy, storyRole = rep.storyRole,
+        trajectoryType = rep.trajectoryType, minReadabilitySec = rep.minReadabilitySec,
+        isAwkwardExpr = rep.isAwkwardExpr, audioCutFitness = rep.audioCutFitness,
+        nativeAudioPriority = rep.nativeAudioPriority, windClippedNoise = rep.windClippedNoise,
+        siblingGroupId = rep.siblingGroupId, tripUniqueness = rep.tripUniqueness,
+        isStepProgression = rep.isStepProgression, envProfile = rep.envProfile,
+        captureGrammar = rep.captureGrammar,
+        exposure = if (rep.isBacklitDarkSubject && rep.envProfile != "SILHOUETTE_ART") 0.08f else 0f,
+        thumbnail = rep.thumbnail
+    )
+
     private fun mutateSwapWeakOrDuplicate(doc: TimelineDoc, allSelects: List<SelectClip>, taboo: Set<String>): Pair<String, TimelineDoc>? {
         val clips = doc.clips
         if (clips.size < 3 || allSelects.isEmpty()) return null
         val usedVideoIds = clips.map { it.videoId }.toSet()
-        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") }
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr }
             .sortedByDescending { it.highlightScore + it.aestheticScore * 0.4f }
         if (unused.isEmpty()) return null
 
-        // Find worst soft clip (v10.2 Closed-Eyes Hunter FIRST, then adjacent duplicate, else lowest aestheticScore)
-        var targetIdx = clips.indices.firstOrNull { !isHardLocked(clips[it]) && clips[it].faceExpressionLabel.contains("閉眼") } ?: -1
+        // Find worst soft clip (Closed-Eyes/Awkward FIRST, then unified isAdjacentDup, else lowest aestheticScore)
+        var targetIdx = clips.indices.firstOrNull { !isHardLocked(clips[it]) && (clips[it].faceExpressionLabel.contains("閉眼") || clips[it].isAwkwardExpr) } ?: -1
         if (targetIdx < 0) {
             for (i in 1 until clips.size) {
                 if (isHardLocked(clips[i])) continue
-                if (clips[i].videoId == clips[i - 1].videoId || l1Dist(clips[i].semanticSig, clips[i - 1].semanticSig) < 0.18f) {
+                if (isAdjacentDup(clips[i - 1], clips[i])) {
                     targetIdx = i
                     break
                 }
@@ -510,102 +537,54 @@ object SelfReviewEngineV7 {
                 .minByOrNull { clips[it].aestheticScore } ?: return null
         }
         val old = clips[targetIdx]
-        // v9.0 Chapter Coherence Protection: prefer a replacement from the SAME sceneGroupId so we never teleport!
+        val strictChrono = doc.highlightOrderBias < 0.70f && doc.hookStyle != com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER
         val replacement = unused.firstOrNull { cand ->
             val key = "swap_${old.clipId}_${cand.id}"
-            key !in taboo && cand.sceneGroupId == old.sceneGroupId && cand.aestheticScore >= old.aestheticScore + 0.03f
-        } ?: unused.firstOrNull { cand ->
-            val key = "swap_${old.clipId}_${cand.id}"
-            key !in taboo && cand.aestheticScore >= old.aestheticScore + 0.08f
-        } ?: return null
+            key !in taboo && cand.dayIndex == old.dayIndex && cand.sceneGroupId == old.sceneGroupId && cand.aestheticScore >= old.aestheticScore + 0.03f
+        } ?: if (!strictChrono) {
+            unused.firstOrNull { cand ->
+                val key = "swap_${old.clipId}_${cand.id}"
+                key !in taboo && cand.aestheticScore >= old.aestheticScore + 0.08f
+            }
+        } else null
+        if (replacement == null) return null
 
         val key = "swap_${old.clipId}_${replacement.id}"
-        val newClip = old.copy(
-            selectId = replacement.id,
-            videoId = replacement.videoId,
-            uri = replacement.uri,
-            displayName = replacement.displayName,
-            sourceDurationSec = replacement.sourceDurationSec,
-            inSec = replacement.inSec,
-            outSec = replacement.outSec,
-            stableInSec = replacement.stableInSec,
-            stableOutSec = replacement.stableOutSec,
-            colorTag = replacement.colorTag,
-            rollType = replacement.rollType,
-            shotScale = replacement.shotScale,
-            lightingMood = replacement.lightingMood,
-            aestheticScore = replacement.aestheticScore,
-            motionScore = replacement.motionScore,
-            colorTemp = replacement.colorTemp,
-            semanticSig = replacement.semanticSig,
-            peakSec = replacement.peakSec,
-            coreStartSec = replacement.coreStartSec,
-            coreEndSec = replacement.coreEndSec,
-            actionHoldEndSec = replacement.actionHoldEndSec,
-            clipTopSummary = replacement.clipTopSummary,
-            faceExpressionLabel = replacement.faceExpressionLabel,
-            nimaScore10 = replacement.nimaScore10,
-            thumbnail = replacement.thumbnail
-        )
         val mut = clips.toMutableList()
-        mut[targetIdx] = newClip
+        mut[targetIdx] = replaceClipWithSelect(old, replacement)
         return key to doc.copy(clips = mut)
     }
 
     /**
-     * v9.1 Candidate E: Detects >=3 consecutive person CLOSE_UP clips and swaps the weakest middle one
-     * with an unused non-person WIDE/MEDIUM establishing clip to restore cinema pacing!
+     * v14.0 Candidate E: Detects >=3 consecutive person CLOSE_UP clips using unified isTruePersonShot()
+     * and swaps the weakest middle one with an unused non-person establishing clip while preserving 10-Axis DNA!
      */
     private fun mutateBreakSelfieStreak(doc: TimelineDoc, allSelects: List<SelectClip>, taboo: Set<String>): Pair<String, TimelineDoc>? {
         val clips = doc.clips
         if (clips.size < 4 || doc.peopleFocusBias >= 0.85f) return null
         val usedVideoIds = clips.map { it.videoId }.toSet()
         val unusedScenery = allSelects
-            .filter { !it.excluded && !it.hasPeople && it.videoId !in usedVideoIds }
+            .filter { !it.excluded && !it.isTruePersonShot() && it.videoId !in usedVideoIds }
             .sortedByDescending { it.highlightScore + it.aestheticScore * 0.4f }
         if (unusedScenery.isEmpty()) return null
 
+        val strictChrono = doc.highlightOrderBias < 0.70f && doc.hookStyle != com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER
         var streak = 0
         for (i in clips.indices) {
             val c = clips[i]
-            val isSelfieClose = c.hasPeople && c.shotScale == com.travelaieditor.nativeapp.model.ShotScale.CLOSE_UP
+            val isSelfieClose = c.isTruePersonShot() && c.shotScale == com.travelaieditor.nativeapp.model.ShotScale.CLOSE_UP
             if (isSelfieClose) {
                 streak++
                 if (streak >= 3 && !isHardLocked(c)) {
                     val rep = unusedScenery.firstOrNull { cand ->
-                        "streak_${c.clipId}_${cand.id}" !in taboo && abs(cand.sceneGroupId - c.sceneGroupId) <= 1
-                    } ?: unusedScenery.firstOrNull { cand ->
-                        "streak_${c.clipId}_${cand.id}" !in taboo
-                    } ?: return null
+                        "streak_${c.clipId}_${cand.id}" !in taboo && cand.dayIndex == c.dayIndex && abs(cand.sceneGroupId - c.sceneGroupId) <= 1
+                    } ?: if (!strictChrono) {
+                        unusedScenery.firstOrNull { cand -> "streak_${c.clipId}_${cand.id}" !in taboo }
+                    } else null
+                    if (rep == null) return null
                     val key = "streak_${c.clipId}_${rep.id}"
-                    val newClip = c.copy(
-                        selectId = rep.id,
-                        videoId = rep.videoId,
-                        uri = rep.uri,
-                        displayName = rep.displayName,
-                        sourceDurationSec = rep.sourceDurationSec,
-                        inSec = rep.inSec,
-                        outSec = rep.outSec,
-                        stableInSec = rep.stableInSec,
-                        stableOutSec = rep.stableOutSec,
-                        colorTag = rep.colorTag,
-                        rollType = rep.rollType,
-                        shotScale = rep.shotScale,
-                        lightingMood = rep.lightingMood,
-                        hasPeople = rep.hasPeople,
-                        personRole = rep.personRole,
-                        aestheticScore = rep.aestheticScore,
-                        motionScore = rep.motionScore,
-                        colorTemp = rep.colorTemp,
-                        semanticSig = rep.semanticSig,
-                        peakSec = rep.peakSec,
-                        coreStartSec = rep.coreStartSec,
-                        coreEndSec = rep.coreEndSec,
-                        actionHoldEndSec = rep.actionHoldEndSec,
-                        thumbnail = rep.thumbnail
-                    )
                     val mut = clips.toMutableList()
-                    mut[i] = newClip
+                    mut[i] = replaceClipWithSelect(c, rep)
                     return key to doc.copy(clips = mut)
                 }
             } else {
@@ -660,35 +639,8 @@ object SelfReviewEngineV7 {
         if (rep == null) return null
 
         val key = "bench_${old.clipId}_${rep.id}"
-        val newClip = old.copy(
-            selectId = rep.id,
-            videoId = rep.videoId,
-            uri = rep.uri,
-            displayName = rep.displayName,
-            sourceDurationSec = rep.sourceDurationSec,
-            inSec = rep.inSec,
-            outSec = rep.outSec,
-            stableInSec = rep.stableInSec,
-            stableOutSec = rep.stableOutSec,
-            colorTag = rep.colorTag,
-            rollType = rep.rollType,
-            shotScale = rep.shotScale,
-            lightingMood = rep.lightingMood,
-            hasPeople = rep.hasPeople,
-            personRole = rep.personRole,
-            aestheticScore = rep.aestheticScore,
-            motionScore = rep.motionScore,
-            colorTemp = rep.colorTemp,
-            semanticSig = rep.semanticSig,
-            peakSec = rep.peakSec,
-            coreStartSec = rep.coreStartSec,
-            coreEndSec = rep.coreEndSec,
-            actionHoldEndSec = rep.actionHoldEndSec,
-            sceneGroupId = rep.sceneGroupId,
-            thumbnail = rep.thumbnail
-        )
         val mut = clips.toMutableList()
-        mut[targetIdx] = newClip
+        mut[targetIdx] = replaceClipWithSelect(old, rep)
         return key to doc.copy(clips = mut)
     }
 
@@ -814,18 +766,7 @@ object SelfReviewEngineV7 {
             if (repIdx >= 0) {
                 val rep = unused.removeAt(repIdx)
                 usedVideoIds.add(rep.videoId)
-                mut[idx] = old.copy(
-                    selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
-                    sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
-                    stableInSec = rep.stableInSec, stableOutSec = rep.stableOutSec, colorTag = rep.colorTag,
-                    rollType = rep.rollType, shotScale = rep.shotScale, lightingMood = rep.lightingMood,
-                    hasPeople = rep.hasPeople, personRole = rep.personRole, aestheticScore = rep.aestheticScore,
-                    motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
-                    peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
-                    actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId,
-                    clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
-                    nimaScore10 = rep.nimaScore10, thumbnail = rep.thumbnail
-                )
+                mut[idx] = replaceClipWithSelect(old, rep)
                 keys.add("${old.clipId}_${rep.id}")
                 replaced++
             }
@@ -915,28 +856,7 @@ object SelfReviewEngineV7 {
         if (rep != null) {
             val key = "scalpel_${old.clipId}_${rep.id}"
             val mut = clips.toMutableList()
-            mut[faultIdx] = old.copy(
-                selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
-                sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
-                stableInSec = rep.stableInSec, stableOutSec = rep.stableOutSec, colorTag = rep.colorTag,
-                rollType = rep.rollType, shotScale = rep.shotScale, lightingMood = rep.lightingMood,
-                hasPeople = rep.hasPeople, personRole = rep.personRole, aestheticScore = rep.aestheticScore,
-                motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
-                peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
-                actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId, dayIndex = rep.dayIndex,
-                clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
-                nimaScore10 = rep.nimaScore10, headYawDeg = rep.headYawDeg,
-                subjectTopY = rep.subjectTopY, isBacklitDarkSubject = rep.isBacklitDarkSubject,
-                faceAreaRatio = rep.faceAreaRatio, personBehaviorTag = rep.personBehaviorTag,
-                isGroupHero = rep.isGroupHero, isAnimalHero = rep.isAnimalHero,
-                emotionalEnergy = rep.emotionalEnergy, storyRole = rep.storyRole,
-                trajectoryType = rep.trajectoryType, minReadabilitySec = rep.minReadabilitySec,
-                isAwkwardExpr = rep.isAwkwardExpr, audioCutFitness = rep.audioCutFitness,
-                nativeAudioPriority = rep.nativeAudioPriority, windClippedNoise = rep.windClippedNoise,
-                siblingGroupId = rep.siblingGroupId, tripUniqueness = rep.tripUniqueness,
-                isStepProgression = rep.isStepProgression, envProfile = rep.envProfile,
-                captureGrammar = rep.captureGrammar, thumbnail = rep.thumbnail
-            )
+            mut[faultIdx] = replaceClipWithSelect(old, rep)
             return Triple(key, faultReason, doc.copy(clips = mut))
         }
 

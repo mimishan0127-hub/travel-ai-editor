@@ -123,7 +123,7 @@ object VideoExporter {
             )
         )
         // 2. Burn-in Reels multi-layer text overlays + optional opening title (v13.0 Face/Pose-Aware Safe Title Zone!)
-        val firstClipHighHead = doc.clips.firstOrNull()?.let { it.hasPeople && it.subjectTopY in 0.01f..0.27f } == true
+        val firstClipHighHead = doc.clips.firstOrNull()?.let { it.isTruePersonShot() && it.subjectTopY in 0.01f..0.27f } == true
         val safeOpeningTitleY = if (firstClipHighHead) 78f else 14f
         val effectiveOverlays = if (cleanNoText) emptyList() else buildList {
             addAll(doc.overlays)

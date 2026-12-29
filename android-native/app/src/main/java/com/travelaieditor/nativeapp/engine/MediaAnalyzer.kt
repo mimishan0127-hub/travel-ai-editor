@@ -535,10 +535,11 @@ object MediaAnalyzer {
             val safeTail = if (durSec >= 5.0f) (durSec - 0.65f) else durSec
             val usableSpan = max(1.2f, safeTail - safeHead)
 
-            // v13.0 Semantic Shot-Boundary Slicing for Long Takes (>= 12s):
-            // Scans coarse 160px anchors across the take so multi-angle DJI shots (e.g. storefront -> interior -> food)
-            // split at TRUE visual/semantic transition points instead of blind equal-width intervals!
-            val sliceWindows: List<Pair<Float, Float>>? = if (durSec >= 12f && sliceCount >= 3) {
+            // v14.0 Only run fallback shot-boundary scan if Stage 1 0.5s 512px heatmap wasn't already provided!
+            val sliceWindows: List<Pair<Float, Float>>? = if (explicitWindows == null &&
+                preScannedProfile?.candidateWindows.isNullOrEmpty() &&
+                durSec >= 12f && sliceCount >= 3
+            ) {
                 val nAnchors = min(14, max(6, (durSec / 2.2f).toInt()))
                 val anchorTimes = FloatArray(nAnchors) { a -> safeHead + usableSpan * ((a + 0.5f) / nAnchors) }
                 val anchorSigs = Array(nAnchors) { a ->

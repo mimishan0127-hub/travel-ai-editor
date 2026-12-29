@@ -187,8 +187,8 @@ object ChapterStoryPlanner {
             if (isLowClipSemantic) s -= 0.18f
         }
 
-        // High-Value vs Low-Value People Grading (v10.0 enhanced with Face Landmarker 52-Blendshape!)
-        val isProtagonist = clip.hasPeople && clip.personRole != PersonRole.PASSERBY
+        // High-Value vs Low-Value People Grading (v14.0 Unified isTruePersonShot!)
+        val isProtagonist = clip.isTruePersonShot() && clip.personRole != PersonRole.PASSERBY
         if (isProtagonist) {
             val centered = clip.focusX in 0.25f..0.75f
             val genuineSmile = clip.faceExpressionLabel.contains("微笑") || clip.faceExpressionLabel.contains("大笑")
@@ -248,7 +248,6 @@ object ChapterStoryPlanner {
         val peopleBias = peopleFocusBias.coerceIn(0f, 1f)
         val orderBias = highlightOrderBias.coerceIn(0f, 1f)
         val wantPeople = (wantTotal * peopleBias).roundToInt().coerceIn(0, wantTotal)
-        val wantScenery = (wantTotal - wantPeople).coerceAtLeast(0)
 
         // v14.0 Unified Single Source of Truth for People Quota (shared identically with UI & SelfReviewEngineV7!)
         fun isPersonShot(c: SelectClip): Boolean = c.isTruePersonShot()
@@ -613,8 +612,8 @@ object ChapterStoryPlanner {
                         when {
                             c.shotScale == ShotScale.WIDE || c.detectedSignText.isNotBlank() -> 0
                             c.subjectType == SubjectType.SHOP_CAFE && c.shotScale != ShotScale.CLOSE_UP -> 1
-                            c.subjectType == SubjectType.FOOD_SHOP && !c.hasPeople -> 2
-                            c.hasPeople && c.faceExpressionLabel.contains("笑") -> 3
+                            c.subjectType == SubjectType.FOOD_SHOP && !c.isTruePersonShot() -> 2
+                            c.isTruePersonShot() && c.faceExpressionLabel.contains("笑") -> 3
                             else -> 2
                         }
                     }.thenByDescending(scoreFn)
@@ -622,8 +621,8 @@ object ChapterStoryPlanner {
             }
             ContentTheme.FRIENDS_HANGOUT, ContentTheme.EVENT_RECORD -> {
                 val wides = clips.filter { it.shotScale == ShotScale.WIDE }.sortedByDescending(scoreFn).toMutableList()
-                val interactions = clips.filter { it.shotScale != ShotScale.WIDE && (it.hasPeople || it.audioSceneTag == "laughter") }.sortedByDescending(scoreFn).toMutableList()
-                val brolls = clips.filter { it.shotScale != ShotScale.WIDE && !it.hasPeople && it.audioSceneTag != "laughter" }.sortedByDescending(scoreFn).toMutableList()
+                val interactions = clips.filter { it.shotScale != ShotScale.WIDE && (it.isTruePersonShot() || it.audioSceneTag == "laughter") }.sortedByDescending(scoreFn).toMutableList()
+                val brolls = clips.filter { it.shotScale != ShotScale.WIDE && !it.isTruePersonShot() && it.audioSceneTag != "laughter" }.sortedByDescending(scoreFn).toMutableList()
                 val seq = mutableListOf<SelectClip>()
                 if (wides.isNotEmpty()) seq.add(wides.removeAt(0))
                 while (interactions.isNotEmpty() || brolls.isNotEmpty() || wides.isNotEmpty()) {

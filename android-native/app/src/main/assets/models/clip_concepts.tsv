@@ -1,10 +1,18 @@
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	日本朱紅鳥居與神社
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	千本鳥居隧道步道
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	稻荷神社狐狸石雕與鳥居
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	神社朱紅樓門與參拜大殿
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	清水寺木造舞台與古寺山景
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	金閣寺金色樓閣與鏡湖倒影
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	日式木造古寺屋簷
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	五重塔與日式寺院庭園
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	神社抽籤與繪馬祈福
-⛩️ 神社古寺	ARCHITECTURE_LANDMARK	神社御守攤位與手水舍
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	神社御守販賣所與祈福授與所
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	神社手水舍竹杓淨手
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	神社石燈籠與石階參道
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	巨型大鳥居與大道廣場
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	泰國金頂佛寺建築
+⛩️ 神社古寺	ARCHITECTURE_LANDMARK	曼谷鄭王廟白塔雕花
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	越南傳統古廟與香火
 ⛩️ 神社古寺	ARCHITECTURE_LANDMARK	台灣傳統廟宇紅燈籠
 🏯 城堡宮殿	ARCHITECTURE_LANDMARK	日本天守閣白牆城堡
@@ -14,32 +22,45 @@
 🏛️ 歷史建築	ARCHITECTURE_LANDMARK	歐美哥德教堂與圓頂
 🏛️ 歷史建築	ARCHITECTURE_LANDMARK	現代美術館與展覽廳
 🏛️ 歷史建築	ARCHITECTURE_LANDMARK	歷史廣場與紀念碑
+🏛️ 歷史建築	ARCHITECTURE_LANDMARK	紅磚古蹟與歷史洋樓
 🗼 地標高塔	ARCHITECTURE_LANDMARK	東京鐵塔與晴空塔地標
+🗼 地標高塔	ARCHITECTURE_LANDMARK	大阪通天閣與新世界鐵塔
 🗼 地標高塔	ARCHITECTURE_LANDMARK	摩天高樓展望台天際線
 🗼 地標高塔	ARCHITECTURE_LANDMARK	跨海大橋與吊橋壯景
 🗼 地標高塔	ARCHITECTURE_LANDMARK	巨型摩天輪地標
+🏮 城市街景	ARCHITECTURE_LANDMARK	日本商店街入口鐵牌樓
 🏮 城市街景	ARCHITECTURE_LANDMARK	日本商店街與拱廊
+🏮 城市街景	ARCHITECTURE_LANDMARK	大阪新世界串炸招牌街
 🏮 城市街景	ARCHITECTURE_LANDMARK	京都古都老街町家
+🏮 城市街景	ARCHITECTURE_LANDMARK	二年坂三年坂石板坡道
 🏮 城市街景	ARCHITECTURE_LANDMARK	城市斑馬線與十字路口
+🏮 城市街景	ARCHITECTURE_LANDMARK	日本寧靜住宅巷弄與電線桿
 🏮 城市街景	ARCHITECTURE_LANDMARK	香港霓虹招牌街道
 🏮 城市街景	ARCHITECTURE_LANDMARK	首爾明洞弘大潮流街區
+🏮 城市街景	ARCHITECTURE_LANDMARK	釜山甘川洞彩色山城
+🏮 城市街景	ARCHITECTURE_LANDMARK	台灣九份老街山城紅燈籠
+🏮 城市街景	ARCHITECTURE_LANDMARK	曼谷街頭嘟嘟車與霓虹
+🏮 城市街景	ARCHITECTURE_LANDMARK	會安古鎮黃牆燈籠街
 🏮 城市街景	ARCHITECTURE_LANDMARK	歐美石板路與露天咖啡座
-🏮 城市街景	ARCHITECTURE_LANDMARK	河內老城區街景
+🏮 城市街景	ARCHITECTURE_LANDMARK	美國時代廣場與百老匯大道
 🌃 夜景燈火	ARCHITECTURE_LANDMARK	璀璨城市夜景天際線
 🌃 夜景燈火	ARCHITECTURE_LANDMARK	香港維多利亞港夜景
 🌃 夜景燈火	ARCHITECTURE_LANDMARK	河岸夜景與燈火倒影
 🌃 夜景燈火	ARCHITECTURE_LANDMARK	夜間點燈老街與紅燈籠
-🌃 夜景燈火	ARCHITECTURE_LANDMARK	大阪道頓堀霓虹夜景
+🌃 夜景燈火	ARCHITECTURE_LANDMARK	大阪道頓堀固力果霓虹夜景
 🌃 夜景燈火	AMBIENT_BROLL	夢幻夜景焦外光斑
 🌇 黃金夕陽	AMBIENT_BROLL	金色夕陽晚霞天空
 🌊 河岸水景	NATURE_WATER	京都鴨川河岸與跳石
+🌊 河岸水景	NATURE_WATER	河畔步道與陽光水面波光
 🌊 河岸水景	NATURE_WATER	城市河流與拱橋水景
+🌊 河岸水景	NATURE_WATER	嵐山渡月橋與桂川水景
 🌊 河岸水景	NATURE_WATER	高山湖泊與森林倒影
 🌊 河岸水景	NATURE_WATER	壯麗瀑布與清澈溪流
 🌊 河岸水景	NATURE_WATER	下龍灣與海上石灰岩
 🌊 海岸沙灘	NATURE_WATER	蔚藍海灘與白色海浪
 🌊 海岸沙灘	NATURE_WATER	海岸懸崖與礁岩海景
 🌊 海岸沙灘	NATURE_WATER	海港碼頭與夕陽海面
+🌊 海岸沙灘	NATURE_WATER	鎌倉江之電海岸平交道
 🏔️ 山岳壯景	NATURE_SCENERY	富士山雪頂壯景
 🏔️ 山岳壯景	NATURE_SCENERY	阿爾卑斯雪山與纜車景
 🏔️ 山岳壯景	NATURE_SCENERY	翠綠山谷與高原展望
@@ -47,6 +68,7 @@
 🌸 森林花景	NATURE_SCENERY	櫻花盛開粉紅大道
 🌸 森林花景	NATURE_SCENERY	楓紅秋葉日式庭園
 🌸 森林花景	NATURE_SCENERY	京都嵐山竹林小徑
+🌸 森林花景	NATURE_SCENERY	日式枯山水苔庭與石景
 🌸 森林花景	NATURE_SCENERY	銀杏金黃大道與公園
 🌸 森林花景	NATURE_SCENERY	繽紛花海與植物園
 🏔️ 山岳壯景	NATURE_SCENERY	銀白雪景與冬季街道
@@ -55,26 +77,36 @@
 🍜 麵食湯品	FOOD_SHOP	越南河粉與香料湯麵
 🍜 麵食湯品	FOOD_SHOP	日式烏龍麵與天婦羅
 🍜 麵食湯品	FOOD_SHOP	韓式部隊鍋與熱湯料理
+🍜 麵食湯品	FOOD_SHOP	台灣牛肉麵與小籠包
 🍣 壽司海鮮	FOOD_SHOP	握壽司與生魚片拼盤
 🍣 壽司海鮮	FOOD_SHOP	海鮮丼飯與海膽鮭魚卵
+🍣 壽司海鮮	FOOD_SHOP	現烤海鮮螃蟹扇貝攤位
 🥩 燒肉主餐	FOOD_SHOP	炭火燒肉與和牛烤盤
+🥩 燒肉主餐	FOOD_SHOP	大阪串炸與章魚燒大阪燒
 🥩 燒肉主餐	FOOD_SHOP	韓式烤五花肉與小菜
 🥩 燒肉主餐	FOOD_SHOP	港式飲茶點心蒸籠
 🥩 燒肉主餐	FOOD_SHOP	泰式炒河粉與酸辣料理
 🥩 燒肉主餐	FOOD_SHOP	西式牛排漢堡與披薩
 🥩 燒肉主餐	FOOD_SHOP	炸豬排定食與咖哩飯
+🥩 燒肉主餐	FOOD_SHOP	新幹線鐵路便當精緻料理
 🍰 甜點午茶	FOOD_SHOP	京都抹茶聖代與和菓子
 🍰 甜點午茶	FOOD_SHOP	法式蛋糕可頌與早午餐
 🍰 甜點午茶	FOOD_SHOP	手拿霜淇淋與街頭甜品
+🍰 甜點午茶	FOOD_SHOP	手拿珍珠奶茶與特調飲品
 ☕ 咖啡館	SHOP_CAFE	手沖咖啡與拿鐵拉花
 ☕ 咖啡館	SHOP_CAFE	質感咖啡廳與酒吧內裝
-☕ 咖啡館	SHOP_CAFE	日式居酒屋與精釀啤酒
+☕ 咖啡館	SHOP_CAFE	日式居酒屋與生啤酒串燒
+☕ 咖啡館	SHOP_CAFE	餐廳門口菜單立牌與暖簾
 🛍️ 市集探店	SHOP_CAFE	戶外手作市集與白色帳篷
 🛍️ 市集探店	SHOP_CAFE	熱鬧夜市小吃攤位
 🛍️ 市集探店	SHOP_CAFE	傳統魚市場與錦市場
+🛍️ 市集探店	SHOP_CAFE	日本超商零食飲料採買
+🛍️ 市集探店	SHOP_CAFE	藥妝店與伴手禮購物籃
 🛍️ 市集探店	SHOP_CAFE	質感選物店與精品百貨
 🛍️ 市集探店	SHOP_CAFE	文青書店與潮牌店面
-🎁 文創小物	CRAFT_SOUVENIR	日本達摩不倒翁與招財貓
+🎁 文創小物	CRAFT_SOUVENIR	日本達摩不倒翁與勝尾寺達摩陣
+🎁 文創小物	CRAFT_SOUVENIR	神社精緻御守手拿特寫
+🎁 文創小物	CRAFT_SOUVENIR	御朱印帳書法印章特寫
 🎁 文創小物	CRAFT_SOUVENIR	手作陶瓷器皿與工藝品
 🎁 文創小物	CRAFT_SOUVENIR	手部蓋旅遊紀念章動作
 🎁 文創小物	CRAFT_SOUVENIR	手拿伴手禮與開箱展示
@@ -82,31 +114,40 @@
 🎁 文創小物	CRAFT_SOUVENIR	手繪明信片與旅遊手帳
 🎁 文創小物	CRAFT_SOUVENIR	茶道點茶與抹茶手刷
 🎁 文創小物	CRAFT_SOUVENIR	和服腰帶與傳統布織細節
+🎁 文創小物	CRAFT_SOUVENIR	拍立得合照手拿紀念瞬間
+🎁 文創小物	CRAFT_SOUVENIR	登機證護照手拿出發特寫
 🥰 主角互動	PEOPLE_INTERACTION	主角開心微笑看鏡頭
 🥰 主角互動	PEOPLE_INTERACTION	情侶與好友甜蜜合照
 🥰 主角互動	PEOPLE_INTERACTION	多人團體歡樂大合照
 🥰 主角互動	PEOPLE_INTERACTION	餐桌舉杯乾杯大笑
 🥰 主角互動	PEOPLE_INTERACTION	品嚐美食滿足微笑
 🥰 主角互動	PEOPLE_INTERACTION	身穿和服韓服旅遊美照
+🥰 主角互動	PEOPLE_INTERACTION	旅人背影走進千本鳥居神社
 🥰 主角互動	PEOPLE_INTERACTION	旅人背影走進壯麗風景
+🥰 主角互動	PEOPLE_INTERACTION	旅人駐足遠眺河岸山海
+🥰 主角互動	PEOPLE_INTERACTION	神社雙手合十虔誠參拜
 🥰 主角互動	PEOPLE_INTERACTION	手牽手漫步街頭
 🥰 主角互動	PEOPLE_INTERACTION	回眸一笑電影感特寫
 🥰 主角互動	PEOPLE_INTERACTION	開心揮手比耶互動
+🥰 主角互動	PEOPLE_INTERACTION	驚喜張嘴讚嘆可愛表情
 🥰 主角互動	PEOPLE_INTERACTION	咖啡廳窗邊文青側拍
 🥰 主角互動	PEOPLE_INTERACTION	海邊夕陽剪影人物
 🥰 主角互動	PEOPLE_INTERACTION	邊走邊拍生活自拍
 🥰 主角互動	PEOPLE_INTERACTION	低頭看手機或面無表情走路
 🚃 電車鐵道	TRANSPORT_RIDE	日本電車與新幹線月台
+🚃 電車鐵道	TRANSPORT_RIDE	電車車廂內景與車窗陽光
 🚃 電車鐵道	TRANSPORT_RIDE	電車車窗外流動風景
 🚃 電車鐵道	TRANSPORT_RIDE	香港叮叮車與復古電車
 🚡 纜車航程	TRANSPORT_RIDE	飛機窗景與雲海機翼
 🚡 纜車航程	TRANSPORT_RIDE	空中纜車與高空俯瞰
 🚡 纜車航程	TRANSPORT_RIDE	觀光遊船與渡輪航行
-🚡 纜車航程	TRANSPORT_RIDE	機場大廳與出發登機
+🚡 纜車航程	TRANSPORT_RIDE	機場大廳與行李箱出發
 🎡 活動體驗	ACTIVITY_EVENT	璀璨煙火與夜空慶典
 🎡 活動體驗	ACTIVITY_EVENT	熱鬧祭典神轎與遊行
 🎡 活動體驗	ACTIVITY_EVENT	演唱會舞台與燈光海
-🎡 活動體驗	ACTIVITY_EVENT	主題樂園城堡與遊樂設施
+🎡 活動體驗	ACTIVITY_EVENT	主題樂園遊樂設施與花車
+🎡 活動體驗	ACTIVITY_EVENT	水族館蔚藍巨型水槽
+🎡 活動體驗	ACTIVITY_EVENT	沉浸式光影藝術展teamLab
 🎡 活動體驗	ACTIVITY_EVENT	戶外露營營火與帳篷
 🎡 活動體驗	ACTIVITY_EVENT	滑雪場雪道與冬季運動
 🏨 住宿空間	HOTEL_STAY	質感飯店房間與落地窗景
@@ -114,7 +155,38 @@
 🏨 住宿空間	HOTEL_STAY	無邊際泳池與度假村
 🐾 活體萌寵	ANIMAL_PET	奈良公園活體小鹿互動
 🐾 活體萌寵	ANIMAL_PET	可愛活體貓咪與狗狗
+🐾 活體萌寵	ANIMAL_PET	水豚柴犬動物咖啡廳互動
 ⚠️ 無效淘汰	NO_SUBJECT_DEFECT	晃動模糊失焦廢片
-⚠️ 無效淘汰	NO_SUBJECT_DEFECT	空柏油路地板無主體
+⚠️ 無效淘汰	NO_SUBJECT_DEFECT	空柏油路地板與球鞋無主體
 ⚠️ 無效淘汰	NO_SUBJECT_DEFECT	全黑遮擋或口袋誤拍
-⚠️ 無效淘汰	NO_SUBJECT_DEFECT	雜亂路人背影遮擋鏡頭
+⚠️ 無效淘汰	NO_SUBJECT_DEFECT	雜亂路人後腦勺擋滿鏡頭
+⚠️ 無效淘汰	NO_SUBJECT_DEFECT	空白牆壁天花板無內容廢片
+⚠️ 無效淘汰	NO_SUBJECT_DEFECT	過曝死白刺眼廢片
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	電影級黃金逆光輪廓
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	極致對稱建築延伸構圖
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	奶油散景淺景深特寫
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	清透日系雜誌空氣感色調
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	色澤誘人美食高光特寫
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	鏡面水面倒影對稱美學
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	前景框架窺視層次構圖
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	真摯感染力燦爛笑容瞬間
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	電影故事感旅人背影遠景
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	冷暖撞色霓虹藍調夜景
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	高對比光影斑駁樹影美學
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	壯闊高空俯瞰大景視野
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	細膩職人手作動態特寫
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	鮮明朱紅與藍天色彩對比
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	浪漫飄雪或櫻吹雪氛圍
+AESTHETIC_POS	AESTHETIC_CRITIC_POS	穩定流暢電影雲台橫移感
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	誤拍地板柏油路與鞋頭
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	路人黑外套背影擋死主體
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	嚴重手震殘影模糊不清
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	鏡頭被手指包包遮住全黑
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	凌亂吃剩餐桌衛生紙垃圾
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	嚴重歪斜失衡尷尬切頭構圖
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	慘白過曝毫無細節天空牆面
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	陰暗混濁噪點雜訊室內角落
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	無意義晃過空白水泥牆柱
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	臉部眨眼半閉歪嘴尷尬瞬間
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	擁擠雜亂後腦勺人頭海無焦點
+AESTHETIC_NEG	AESTHETIC_CRITIC_NEG	低頭滑手機呆滯無神自拍

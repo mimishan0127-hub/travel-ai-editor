@@ -213,7 +213,8 @@ data class MusicItem(
     val lufsCurve: List<Float> = emptyList(),          // Per-0.25s short-term LUFS perceptual loudness (0..1)
     val cutCues: List<MusicalCutCue> = emptyList(),    // Graded S/A/B/C cut cues with ±0.02s precision!
     val sections: List<MusicSection> = emptyList(),    // Intro / Verse / Pre-Chorus / Chorus / Bridge / Outro
-    val analysisVersion: Int = 7
+    val musicGenreHint: String = "",                   // v13.0 YAMNet BGM genre ("vocal_pop" | "acoustic" | "rock_drum" | "edm_beat")
+    val analysisVersion: Int = 13
 )
 
 enum class ShotScale(val label: String) {
@@ -309,7 +310,13 @@ data class SelectClip(
     val isSilentTimelapse: Boolean = false,
     val geoSpotName: String = "",
     val albumBucketName: String = "",
-    val captureHourOfDay: Int = -1
+    val captureHourOfDay: Int = -1,
+    // v13.0 13-Engine 100% Full-Chain Synergy fields
+    val subjectTopY: Float = 0.25f,
+    val isBacklitDarkSubject: Boolean = false,
+    val hasBackViewPose: Boolean = false,
+    val clipAestheticDelta: Float = 0f,
+    val clipCriticNote: String = ""
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
 }
@@ -386,6 +393,10 @@ data class TimelineClip(
     val captureFps: Float = 30f,
     val isHdr10Bit: Boolean = false,
     val geoSpotName: String = "",
+    // v13.0 Eye-Line Continuity + Title Safe Zone + Backlit Exposure Boost
+    val headYawDeg: Float = 0f,
+    val subjectTopY: Float = 0.25f,
+    val isBacklitDarkSubject: Boolean = false,
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)

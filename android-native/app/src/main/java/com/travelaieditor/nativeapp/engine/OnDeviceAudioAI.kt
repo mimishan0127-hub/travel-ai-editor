@@ -9,11 +9,12 @@ import kotlin.math.sqrt
 
 data class AudioSceneResult(
     val hasSpeech: Boolean = false,
-    val audioSceneTag: String = "clean", // clean | wind_noise | laughter | nature | speech
+    val audioSceneTag: String = "clean", // clean | wind_noise | laughter | nature | speech | temple_bell | train_rail
     val displayLabel: String = "",
     val lufsNormGain: Float = 1.0f,      // Auto -14 LUFS broadcast loudness normalization multiplier (0.40..1.40)
     val deadLeadingSec: Float = 0f,      // Leading dead-silence seconds before speech starts (for auto-trim!)
-    val exclamationSec: Float = -1f      // v7.0 Full-duration peak vocal exclamation / laughter timestamp!
+    val exclamationSec: Float = -1f,     // v7.0 Full-duration peak vocal exclamation / laughter timestamp!
+    val speechAtTail: Boolean = false    // v13.0 Silero VAD sentence-end protection flag!
 )
 
 /**
@@ -194,24 +195,30 @@ object OnDeviceAudioAI {
             val stdChunk = sqrt(chunkEnergies.map { (it - meanChunk) * (it - meanChunk) }.average().toFloat())
             val modIndex = stdChunk / meanChunk
 
-            // v8.0 Fuse Real On-Device YAMNet (521 classes) + Silero VAD ONNX neural predictions!
+            // v13.0 Fuse Multi-Window YAMNet (80+ travel classes) + 16-Window Continuous Silero VAD Scan!
             val pcmSlice = if (pcm16kIdx >= 3200) pcm16k.copyOf(pcm16kIdx) else FloatArray(0)
             val yamnet = if (pcmSlice.size >= 3200) OnDeviceNeuralSuite.classifyAudioYamnet(context, pcmSlice, 16000) else OnDeviceNeuralSuite.YamnetResult()
-            val vadProb = if (pcmSlice.size >= 1024) OnDeviceNeuralSuite.estimateSpeechProbVad(context, pcmSlice.copyOfRange(pcmSlice.size / 3, pcmSlice.size / 3 + 512)) else null
+            val vadScan = if (pcmSlice.size >= 1024) OnDeviceNeuralSuite.scanContinuousSpeechVad(context, pcmSlice) else OnDeviceNeuralSuite.VadScanResult()
 
             if (yamnet.hasWind || (rms >= 0.085f && lowRatio >= 0.72f && zcr < 0.06f)) {
-                return AudioSceneResult(false, "wind_noise", "💨風切降噪", 0.08f, deadLeading, -1f)
+                return AudioSceneResult(false, "wind_noise", "💨風切降噪", 0.08f, deadLeading, -1f, false)
             }
-            if (yamnet.hasLaughter || (rms >= 0.055f && midRatio >= 0.34f && modIndex >= 0.68f && highRatio >= 0.14f)) {
-                return AudioSceneResult(true, "laughter", "😄歡笑聲(YAMNet)", lufsGain, deadLeading, exclamationSec)
+            if (yamnet.hasLaughter || yamnet.hasApplauseCheer || (rms >= 0.055f && midRatio >= 0.34f && modIndex >= 0.68f && highRatio >= 0.14f)) {
+                return AudioSceneResult(true, "laughter", "😄歡笑歡呼(YAMNet)", lufsGain, deadLeading, exclamationSec, vadScan.speechAtTail)
             }
-            if (yamnet.hasSpeech || (vadProb != null && vadProb >= 0.55f) || (rms >= 0.032f && midRatio >= 0.36f && modIndex in 0.38f..0.78f)) {
-                return AudioSceneResult(true, "speech", "🗣️人聲(VAD)", lufsGain, deadLeading, exclamationSec)
+            if (yamnet.hasSpeech || vadScan.maxProb >= 0.54f || vadScan.activeRatio >= 0.25f || (rms >= 0.032f && midRatio >= 0.36f && modIndex in 0.38f..0.78f)) {
+                return AudioSceneResult(true, "speech", "🗣️人聲(連續VAD)", lufsGain, deadLeading, exclamationSec, vadScan.speechAtTail)
+            }
+            if (yamnet.hasTempleBell) {
+                return AudioSceneResult(false, "temple_bell", "🔔古寺鐘聲(YAMNet)", lufsGain, deadLeading, -1f, false)
+            }
+            if (yamnet.hasTrainRail) {
+                return AudioSceneResult(false, "train_rail", "🚃鐵道環境音(YAMNet)", lufsGain, deadLeading, -1f, false)
             }
             if (yamnet.hasNature || (rms >= 0.025f && modIndex <= 0.34f && highRatio >= 0.16f)) {
-                return AudioSceneResult(false, "nature", "🌊自然環境音(YAMNet)", lufsGain, deadLeading, -1f)
+                return AudioSceneResult(false, "nature", "🌊自然環境音(YAMNet)", lufsGain, deadLeading, -1f, false)
             }
-            AudioSceneResult(false, "clean", "", lufsGain, deadLeading, exclamationSec)
+            AudioSceneResult(false, "clean", "", lufsGain, deadLeading, exclamationSec, false)
         } catch (_: Exception) {
             AudioSceneResult()
         } finally {

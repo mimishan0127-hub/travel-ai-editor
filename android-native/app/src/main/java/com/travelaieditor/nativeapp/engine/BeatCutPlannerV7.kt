@@ -29,6 +29,17 @@ import kotlin.math.roundToInt
  */
 object BeatCutPlannerV7 {
 
+    /**
+     * v13.0 Shared Transition Visual-Peak Compensation (Bug D2 Fix):
+     * Both BeatCutPlannerV7 AND SelfReviewEngineV7 use this exact formula so non-hard-cut
+     * transitions align their perceived midpoint to the beat with 0ms disagreement!
+     */
+    fun transitionPeakCompensationSec(nextClip: TimelineClip?, isNotLast: Boolean): Float {
+        return if (nextClip != null && nextClip.transitionIn != "hard_cut" && isNotLast) {
+            (nextClip.transitionDurSec * 0.35f).coerceIn(0f, 0.35f)
+        } else 0f
+    }
+
     data class PlannedResult(
         val timeline: TimelineDoc,
         val alignedCuts: Int,
@@ -116,43 +127,49 @@ object BeatCutPlannerV7 {
         val vocal4Hz = primary?.vocalCurve ?: emptyList()
         val musicOff = doc.musicPlan.startOffsetSec
 
-        // Mode-specific cue weight table (makes all 4 BeatCutModes unmistakably distinct!)
+        // v13.0 Complete Mode-Specific Cue Weight Table (Bug D1 Fix: wires vocal_surge & vocal_gap across ALL 4 modes!)
         fun cueReward(cue: MusicalCutCue): Float {
             val kind = cue.kind
             return when (doc.beatCutMode) {
                 BeatCutMode.SMOOTH -> when {
                     kind == "user_anchor" -> 8.0f
-                    kind == "drop" || kind.startsWith("section_") -> 5.5f
-                    kind == "phrase" || kind == "vocal_phrase" -> 4.8f
+                    kind == "vocal_surge" || kind == "vocal_climax" -> 6.2f
+                    kind == "drop" || kind.startsWith("section_") -> 5.8f
+                    kind == "phrase" || kind == "vocal_phrase" -> 5.0f
+                    kind == "vocal_gap" -> 4.6f
+                    kind == "dynamic_shift" -> 3.8f
                     kind == "downbeat" -> 2.8f
-                    kind == "dynamic_shift" -> 3.6f
                     else -> -1.5f // Smooth mode discourages choppy sub-beat/snare cuts!
                 }
                 BeatCutMode.DRUM_HITS -> when {
                     kind == "user_anchor" -> 8.0f
-                    kind == "drop" -> 5.2f
+                    kind == "vocal_surge" -> 5.8f
+                    kind == "drop" -> 5.4f
                     kind == "downbeat" -> 4.6f
-                    kind == "beat" || kind == "snare" -> 3.4f * cue.strength
-                    kind == "stutter_return" || kind == "dynamic_shift" -> 3.8f
+                    kind == "stutter_return" || kind == "dynamic_shift" || kind == "vocal_climax" -> 4.2f
+                    kind == "beat" || kind == "snare" -> 3.5f * cue.strength
+                    kind == "vocal_gap" -> 3.0f
                     else -> 1.0f
                 }
                 BeatCutMode.DYNAMIC_STUTTER -> when {
-                    // Fixes legacy Bug E: automatic stutters, dynamic shifts & vocal climaxes get MAXIMUM priority!
                     kind == "user_anchor" -> 8.5f
                     kind == "stutter_return" -> 7.8f
+                    kind == "vocal_surge" -> 7.5f // Singer belts out / sudden vocal power jump!
                     kind == "dynamic_shift" -> 7.2f
-                    kind == "vocal_climax" -> 6.8f
-                    kind == "drop" || kind.startsWith("section_") -> 6.5f
-                    kind == "vocal_phrase" -> 4.2f
+                    kind == "vocal_climax" -> 7.0f
+                    kind == "drop" || kind.startsWith("section_") -> 6.6f
+                    kind == "vocal_gap" -> 4.8f
+                    kind == "vocal_phrase" -> 4.4f
                     kind == "downbeat" -> 2.6f
                     else -> 0.5f
                 }
                 BeatCutMode.RAPID_BURST -> when {
                     kind == "user_anchor" -> 8.0f
                     kind == "subbeat" -> 6.2f
-                    kind == "drop" || kind == "stutter_return" -> 5.5f
+                    kind == "vocal_surge" || kind == "drop" || kind == "stutter_return" -> 5.8f
                     kind == "beat" || kind == "snare" -> 4.0f * cue.strength
                     kind == "downbeat" -> 4.2f
+                    kind == "vocal_gap" -> 2.6f
                     else -> 2.0f
                 }
             }
@@ -237,18 +254,26 @@ object BeatCutPlannerV7 {
             val idealSpan = if (isLast) {
                 max(2.6f, baseClipDur * 1.15f).coerceIn(minDurs[i], maxDurs[i])
             } else {
-                // Match clip energy to music tension if available
+                // v13.0 Dual-Layer Section-Aware Beat Grid (Verse Breathing x Chorus Compression!) + Music Tension!
                 val expectedT = (i.toFloat() / n) * targetSec
+                val songSec = expectedT + musicOff
                 val tCurve = primary?.tensionCurve ?: emptyList()
-                val songSecIdx = (expectedT + musicOff).roundToInt()
+                val songSecIdx = songSec.roundToInt()
                 val musicTension = if (tCurve.isNotEmpty()) tCurve[songSecIdx.coerceIn(0, tCurve.lastIndex)] else 0.5f
-                val tensionMul = when {
+                val activeSecLabel = primary?.sections?.firstOrNull { songSec in it.startSec..it.endSec }?.label?.lowercase() ?: ""
+                val sectionMul = when {
                     !doc.autoDynamicPacing -> 1.0f
-                    musicTension >= 0.70f -> 0.78f
-                    musicTension <= 0.34f -> 1.28f
+                    activeSecLabel.contains("chorus") || activeSecLabel.contains("drop") -> 0.82f
+                    activeSecLabel.contains("intro") || activeSecLabel.contains("bridge") || activeSecLabel.contains("outro") -> 1.20f
                     else -> 1.0f
                 }
-                (baseClipDur * tensionMul).coerceIn(minDurs[i], maxDurs[i])
+                val tensionMul = when {
+                    !doc.autoDynamicPacing -> 1.0f
+                    musicTension >= 0.70f -> 0.82f
+                    musicTension <= 0.34f -> 1.22f
+                    else -> 1.0f
+                }
+                (baseClipDur * ((sectionMul + tensionMul) * 0.5f)).coerceIn(minDurs[i], maxDurs[i])
             }
 
             // Hard-locked clips keep their exact fixed duration in reconstruction; allow DP to bridge to nearest cue!
@@ -331,9 +356,7 @@ object BeatCutPlannerV7 {
             // Transition peak compensation: if the NEXT clip enters with a dissolve/whip/slide,
             // trim this clip slightly earlier by 0.35 * transDur so visual peak hits the beat!
             val nextTrans = clips.getOrNull(i + 1)
-            val transComp = if (nextTrans != null && nextTrans.transitionIn != "hard_cut" && i < n - 1) {
-                (nextTrans.transitionDurSec * 0.35f).coerceIn(0f, 0.35f)
-            } else 0f
+            val transComp = transitionPeakCompensationSec(nextTrans, i < n - 1)
 
             val rawTargetEnd = (cue.timeSec + personalOff - transComp).coerceAtLeast(runningTime + minDurs[i])
             // Frame quantization to exact export FPS

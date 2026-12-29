@@ -11,6 +11,8 @@ import com.google.mediapipe.tasks.vision.core.RunningMode as VisionRunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.imageembedder.ImageEmbedder
+import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenter
+import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import org.tensorflow.lite.Interpreter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -36,7 +38,35 @@ object OnDeviceNeuralSuite {
         val hasSpeech: Boolean = false,
         val hasNature: Boolean = false,
         val hasWind: Boolean = false,
-        val hasCrowdOrFood: Boolean = false
+        val hasCrowdOrFood: Boolean = false,
+        val hasApplauseCheer: Boolean = false,
+        val hasTempleBell: Boolean = false,
+        val hasTrainRail: Boolean = false,
+        val musicGenreHint: String = "" // "acoustic" | "rock_drum" | "edm_beat" | "vocal_pop"
+    )
+
+    data class VadScanResult(
+        val meanProb: Float = 0f,
+        val maxProb: Float = 0f,
+        val activeRatio: Float = 0f,
+        val speechAtTail: Boolean = false
+    )
+
+    data class PoseActionResult(
+        val hasBodyPose: Boolean = false,
+        val bodyCenterX: Float = 0.5f,
+        val bodyCenterY: Float = 0.5f,
+        val bodyTopY: Float = 0.2f,
+        val isRaisedArmsOrAction: Boolean = false,
+        val isBackViewLikely: Boolean = false
+    )
+
+    data class SubjectSegmentResult(
+        val usedSegmenter: Boolean = false,
+        val subjectAreaRatio: Float = 0f,
+        val subjectCenterX: Float = 0.5f,
+        val subjectTopY: Float = 0.25f,
+        val isBacklitDarkSubject: Boolean = false
     )
 
     data class HandActionResult(
@@ -49,7 +79,10 @@ object OnDeviceNeuralSuite {
     data class DepthOnnxResult(
         val shallowDepthScore: Float = 0.5f,
         val isForegroundWipe: Boolean = false,
-        val usedOnnxModel: Boolean = false
+        val usedOnnxModel: Boolean = false,
+        val depthFocusX: Float = 0.5f,
+        val depthFocusY: Float = 0.5f,
+        val nearAreaRatio: Float = 0.25f
     )
 
     data class FaceExpressionResult(
@@ -59,7 +92,11 @@ object OnDeviceNeuralSuite {
         val mouthOpenScore: Float = 0f,
         val isGenuineSmile: Boolean = false,
         val isEyesClosed: Boolean = false,
-        val expressionLabel: String = ""
+        val expressionLabel: String = "",
+        val headYawDeg: Float = 0f,
+        val faceTopY: Float = 0.22f,
+        val faceCenterX: Float = 0.5f,
+        val isWowSurprise: Boolean = false
     )
 
     data class ClipConceptEntry(
@@ -75,19 +112,25 @@ object OnDeviceNeuralSuite {
         val topDescZh: String = "",
         val topConfidence: Float = 0f,
         val top3Summary: String = "",
-        val usedClipModel: Boolean = false
+        val usedClipModel: Boolean = false,
+        val aestheticNetDelta: Float = 0f, // Positive aesthetic cosine - Negative defect cosine
+        val criticNote: String = "",
+        val clipSig64: List<Float> = emptyList()
     )
 
     data class NimaAestheticResult(
         val meanScore10: Float = 5.5f,
         val normalizedScore: Float = 0.55f,
-        val usedNimaModel: Boolean = false
+        val usedNimaModel: Boolean = false,
+        val dramaSpread: Float = 1.4f
     )
 
     @Volatile private var yamnetInterpreter: Interpreter? = null
     @Volatile private var nimaInterpreter: Interpreter? = null
     @Volatile private var faceLandmarker: FaceLandmarker? = null
     @Volatile private var handLandmarker: HandLandmarker? = null
+    @Volatile private var poseLandmarker: PoseLandmarker? = null
+    @Volatile private var imageSegmenter: ImageSegmenter? = null
     @Volatile private var imageEmbedder: ImageEmbedder? = null
     @Volatile private var ortEnv: OrtEnvironment? = null
     @Volatile private var sileroSession: OrtSession? = null
@@ -129,55 +172,83 @@ object OnDeviceNeuralSuite {
         val t0 = System.currentTimeMillis()
         val interp = getYamnet(context) ?: return YamnetResult()
         return try {
-            // YAMNet expects 15600-sample (0.975s @ 16kHz) float32 waveform window
+            // v13.0 Multi-Window YAMNet Scan (evaluates up to 3 windows across Start/Middle/Tail of buffer!)
             val winSize = 15600
-            val input = FloatArray(winSize)
-            val copyLen = min(winSize, pcmFloat16k.size)
-            System.arraycopy(pcmFloat16k, 0, input, 0, copyLen)
-
             val outShape = interp.getOutputTensor(0).shape()
             val numClasses = outShape.lastOrNull()?.coerceAtLeast(1) ?: 521
             val numFrames = if (outShape.size >= 2) outShape[0].coerceAtLeast(1) else 1
-            val scores = Array(numFrames) { FloatArray(numClasses) }
-            synchronized(interp) {
-                if (interp.getInputTensor(0).shape().size == 1) {
-                    interp.run(input, scores)
-                } else {
-                    interp.run(arrayOf(input), scores)
-                }
-            }
-            // Average across output frames
             val avg = FloatArray(numClasses)
-            for (f in 0 until numFrames) {
-                for (c in 0 until numClasses) avg[c] += scores[f][c] / numFrames
+            val offsets = when {
+                pcmFloat16k.size >= winSize * 3 -> listOf(0, pcmFloat16k.size / 2 - winSize / 2, pcmFloat16k.size - winSize)
+                pcmFloat16k.size >= winSize * 2 -> listOf(0, pcmFloat16k.size - winSize)
+                else -> listOf(0)
+            }
+            val input = FloatArray(winSize)
+            val scores = Array(numFrames) { FloatArray(numClasses) }
+            for (off in offsets) {
+                input.fill(0f)
+                val copyLen = min(winSize, pcmFloat16k.size - off)
+                if (copyLen > 0) System.arraycopy(pcmFloat16k, off, input, 0, copyLen)
+                synchronized(interp) {
+                    if (interp.getInputTensor(0).shape().size == 1) {
+                        interp.run(input, scores)
+                    } else {
+                        interp.run(arrayOf(input), scores)
+                    }
+                }
+                val scale = 1f / (numFrames * offsets.size)
+                for (f in 0 until numFrames) {
+                    for (c in 0 until numClasses) avg[c] += scores[f][c] * scale
+                }
             }
 
             fun maxIdx(vararg idxs: Int): Float = idxs.filter { it in avg.indices }.maxOfOrNull { avg[it] } ?: 0f
             val speechScore = maxIdx(0, 1, 2, 3)
             val laughScore = maxIdx(13, 14, 15, 16, 17, 18, 63, 64)
-            val crowdFoodScore = maxIdx(65, 66, 67, 358, 359, 360, 361)
-            val natureScore = maxIdx(106, 107, 284, 285, 286, 287, 288, 289, 290, 291)
+            val applauseScore = maxIdx(56, 57, 58, 59, 60, 61, 62)
+            val crowdFoodScore = maxIdx(65, 66, 67, 358, 359, 360, 361, 369, 370)
+            val natureScore = maxIdx(106, 107, 283, 284, 285, 286, 287, 288, 289, 290, 291)
             val windScore = maxIdx(280, 281, 282)
+            val templeBellScore = maxIdx(194, 195, 196, 197, 198, 199, 200)
+            val trainRailScore = maxIdx(325, 326, 327, 328, 329, 330)
             val musicScore = maxIdx(132, 133, 134, 137)
+            val singingScore = maxIdx(24, 25, 26, 27, 135, 136)
+            val acousticScore = maxIdx(138, 139, 140, 148, 149, 150)
+            val drumRockScore = maxIdx(156, 157, 158, 159, 160, 212, 213)
+            val edmScore = maxIdx(180, 181, 247, 248, 249, 250)
+
+            val genreHint = when {
+                edmScore >= 0.14f && edmScore >= acousticScore -> "edm_beat"
+                drumRockScore >= 0.15f && drumRockScore > acousticScore -> "rock_drum"
+                singingScore >= 0.14f -> "vocal_pop"
+                acousticScore >= 0.12f -> "acoustic"
+                else -> ""
+            }
 
             val top = listOf(
                 "speech" to speechScore,
                 "laughter" to laughScore,
+                "applause" to applauseScore,
                 "crowd_food" to crowdFoodScore,
                 "nature_water" to natureScore,
+                "temple_bell" to templeBellScore,
+                "train_rail" to trainRailScore,
                 "wind" to windScore,
                 "music" to musicScore
             ).filter { it.second >= 0.08f }.sortedByDescending { it.second }.take(4)
 
-            val hasLaughter = laughScore >= 0.16f
-            val hasSpeech = speechScore >= 0.22f
-            val hasNature = natureScore >= 0.18f
+            val hasLaughter = laughScore >= 0.15f || applauseScore >= 0.22f
+            val hasSpeech = speechScore >= 0.21f
+            val hasNature = natureScore >= 0.17f
             val hasWind = windScore >= 0.28f
-            val hasCrowdFood = crowdFoodScore >= 0.16f
+            val hasCrowdFood = crowdFoodScore >= 0.15f
+            val hasApplause = applauseScore >= 0.18f
+            val hasBell = templeBellScore >= 0.15f
+            val hasTrain = trainRailScore >= 0.18f
 
             val hint = top.take(2).joinToString(", ") { "${it.first}(${(it.second * 100).toInt()}%)" }.ifBlank { "clean" }
             AiRuntimeTelemetry.recordSuccess("yamnet", System.currentTimeMillis() - t0, hint)
-            YamnetResult(top, hasLaughter, hasSpeech, hasNature, hasWind, hasCrowdFood)
+            YamnetResult(top, hasLaughter, hasSpeech, hasNature, hasWind, hasCrowdFood, hasApplause, hasBell, hasTrain, genreHint)
         } catch (e: Exception) {
             AiRuntimeTelemetry.recordError("yamnet", e.message ?: "tflite infer error")
             YamnetResult()
@@ -351,6 +422,39 @@ object OnDeviceNeuralSuite {
         }
     }
 
+    /**
+     * v13.0 Multi-Window Silero VAD Full-Clip Speech & Tail-Boundary Scanner (Bug D7 Fix):
+     * Scans up to 16 evenly-spaced 512-sample windows across the full 16kHz buffer in ~10ms
+     * so we detect speech anywhere in the clip AND protect active end-of-sentence dialogue!
+     */
+    fun scanContinuousSpeechVad(context: Context, pcm16k: FloatArray): VadScanResult {
+        if (pcm16k.size < 512) return VadScanResult()
+        val numWins = min(16, pcm16k.size / 512).coerceAtLeast(1)
+        val stride = max(512, (pcm16k.size - 512) / max(1, numWins - 1))
+        var sum = 0f
+        var maxP = 0f
+        var active = 0
+        var tailActive = false
+        val win = FloatArray(512)
+        for (w in 0 until numWins) {
+            val start = (w * stride).coerceAtMost(pcm16k.size - 512)
+            System.arraycopy(pcm16k, start, win, 0, 512)
+            val p = estimateSpeechProbVad(context, win) ?: 0f
+            sum += p
+            if (p > maxP) maxP = p
+            if (p >= 0.48f) {
+                active++
+                if (w >= numWins - 2) tailActive = true
+            }
+        }
+        return VadScanResult(
+            meanProb = sum / numWins,
+            maxProb = maxP,
+            activeRatio = active.toFloat() / numWins,
+            speechAtTail = tailActive
+        )
+    }
+
     // ==================== 5. Depth Anything V2 Small (ONNX Runtime, Optional Bundled) ====================
     @Synchronized
     private fun getDepthSession(context: Context): OrtSession? {
@@ -412,6 +516,7 @@ object OnDeviceNeuralSuite {
                     var cSum = 0f; var cCnt = 0
                     var bSum = 0f; var bCnt = 0
                     var nearCnt = 0
+                    var fgWeightSum = 0f; var fgWeightedX = 0f; var fgWeightedY = 0f
                     val yLo = (side * 0.30f).toInt()
                     val yHi = (side * 0.70f).toInt()
                     for (y in 0 until side) {
@@ -419,7 +524,13 @@ object OnDeviceNeuralSuite {
                             val idx = y * side + x
                             if (idx >= flat.size) break
                             val norm = (flat[idx] - minD) / range
-                            if (norm >= 0.80f) nearCnt++
+                            if (norm >= 0.72f) {
+                                if (norm >= 0.80f) nearCnt++
+                                val w = norm - 0.65f
+                                fgWeightSum += w
+                                fgWeightedX += (x.toFloat() / side) * w
+                                fgWeightedY += (y.toFloat() / side) * w
+                            }
                             if (y in yLo..yHi) {
                                 if (x in (side * 0.32f).toInt()..(side * 0.68f).toInt()) {
                                     cSum += norm; cCnt++
@@ -432,9 +543,12 @@ object OnDeviceNeuralSuite {
                     val cAvg = if (cCnt > 0) cSum / cCnt else 0.5f
                     val bAvg = if (bCnt > 0) bSum / bCnt else 0.5f
                     val shallow = (0.45f + (cAvg - bAvg) * 1.15f).coerceIn(0.12f, 0.96f)
-                    val fgWipe = (nearCnt.toFloat() / flat.size) >= 0.70f
-                    AiRuntimeTelemetry.recordSuccess("depth", System.currentTimeMillis() - t0, "中帶景深 ${(shallow * 100).toInt()}%")
-                    DepthOnnxResult(shallow, fgWipe, true)
+                    val nearRatio = nearCnt.toFloat() / flat.size.coerceAtLeast(1)
+                    val fgWipe = nearRatio >= 0.70f
+                    val dFx = if (fgWeightSum > 1e-3f) (fgWeightedX / fgWeightSum).coerceIn(0.15f, 0.85f) else 0.5f
+                    val dFy = if (fgWeightSum > 1e-3f) (fgWeightedY / fgWeightSum).coerceIn(0.15f, 0.85f) else 0.5f
+                    AiRuntimeTelemetry.recordSuccess("depth", System.currentTimeMillis() - t0, "景深 ${(shallow * 100).toInt()}% · 重心X=${"%.2f".format(dFx)}")
+                    DepthOnnxResult(shallow, fgWipe, true, dFx, dFy, nearRatio)
                 }
             }
             tensor.close()
@@ -496,29 +610,50 @@ object OnDeviceNeuralSuite {
                 AiRuntimeTelemetry.recordSuccess("face_expr", System.currentTimeMillis() - t0, "無人臉微表情")
                 return FaceExpressionResult(hasFace = false)
             }
-            var bestSmile = 0f; var maxBlink = 0f; var maxJaw = 0f; var maxCheek = 0f
+            var bestSmile = 0f; var maxBlink = 0f; var maxJaw = 0f; var maxCheek = 0f; var maxBrowUp = 0f
             blendOpt.get().forEach { cats ->
                 val map = cats.associate { it.categoryName() to it.score() }
                 val sm = ((map["mouthSmileLeft"] ?: 0f) + (map["mouthSmileRight"] ?: 0f)) * 0.5f
                 val bl = ((map["eyeBlinkLeft"] ?: 0f) + (map["eyeBlinkRight"] ?: 0f)) * 0.5f
                 val jw = map["jawOpen"] ?: 0f
                 val ck = ((map["cheekSquintLeft"] ?: 0f) + (map["cheekSquintRight"] ?: 0f)) * 0.5f
+                val br = map["browInnerUp"] ?: 0f
                 if (sm > bestSmile) bestSmile = sm
                 if (bl > maxBlink) maxBlink = bl
                 if (jw > maxJaw) maxJaw = jw
                 if (ck > maxCheek) maxCheek = ck
+                if (br > maxBrowUp) maxBrowUp = br
+            }
+            // v13.0 Extract real 3D Head Pose Yaw + Face Top/Center for Eye-Line Match & Title Safe Zone!
+            var yawDeg = 0f
+            var faceTopY = 0.22f
+            var faceCenterX = 0.5f
+            val lms = res.faceLandmarks()
+            if (lms.isNotEmpty() && lms[0].size > 454) {
+                val face0 = lms[0]
+                val nose = face0[1]
+                val leftCheek = face0[234]
+                val rightCheek = face0[454]
+                val forehead = face0[10]
+                val span = (rightCheek.x() - leftCheek.x()).coerceAtLeast(0.04f)
+                val noseRel = ((nose.x() - leftCheek.x()) / span) - 0.5f
+                yawDeg = (noseRel * 110f).coerceIn(-55f, 55f)
+                faceTopY = forehead.y().coerceIn(0.02f, 0.85f)
+                faceCenterX = nose.x().coerceIn(0.10f, 0.90f)
             }
             val genuineSmile = bestSmile >= 0.38f || (bestSmile >= 0.25f && maxCheek >= 0.25f)
+            val wowSurprise = maxJaw >= 0.38f && maxBrowUp >= 0.28f && !genuineSmile
             val eyesClosed = maxBlink >= 0.62f && !genuineSmile
             val label = when {
                 bestSmile >= 0.62f -> "😄 開懷大笑"
                 genuineSmile -> "😊 真誠微笑"
+                wowSurprise -> "🤩 驚喜讚嘆"
                 eyesClosed -> "😑 閉眼避開"
                 maxJaw >= 0.45f -> "😮 說話張嘴"
                 else -> "🙂 自然神態"
             }
-            AiRuntimeTelemetry.recordSuccess("face_expr", System.currentTimeMillis() - t0, "$label (笑${(bestSmile * 100).toInt()}%)")
-            FaceExpressionResult(true, bestSmile, maxBlink, maxJaw, genuineSmile, eyesClosed, label)
+            AiRuntimeTelemetry.recordSuccess("face_expr", System.currentTimeMillis() - t0, "$label · Yaw=${yawDeg.toInt()}°")
+            FaceExpressionResult(true, bestSmile, maxBlink, maxJaw, genuineSmile, eyesClosed, label, yawDeg, faceTopY, faceCenterX, wowSurprise)
         } catch (e: Exception) {
             AiRuntimeTelemetry.recordError("face_expr", e.message ?: "infer error")
             FaceExpressionResult()
@@ -640,10 +775,15 @@ object OnDeviceNeuralSuite {
             val invNorm = 1f / sqrt(normSq.coerceAtLeast(1e-6f))
             for (i in emb.indices) emb[i] *= invNorm
 
-            // v12.1 Non-Diluting Multi-Frame Consensus: take max(peakDot, fusedDot) so a crystal-clear
-            // Golden Peak frame (e.g. Kamo River stepping stones) is NEVER diluted by walking pre/post frames!
+            // v13.0 Separate Scene Bank (164 concepts) from Cinematography Aesthetic Positive (16) & Negative (12) Critic!
             val pEmb = peakEmb ?: emb
-            val scored = bank.map { entry ->
+            var bestPosCritic = -1f
+            var bestPosDesc = ""
+            var bestNegCritic = -1f
+            var bestNegDesc = ""
+            val sceneScored = ArrayList<Pair<ClipConceptEntry, Float>>(bank.size)
+
+            for (entry in bank) {
                 var dotFused = 0f
                 var dotPeak = 0f
                 val d = min(emb.size, entry.vec.size)
@@ -652,21 +792,54 @@ object OnDeviceNeuralSuite {
                     dotPeak += pEmb[k] * entry.vec[k]
                 }
                 var dot = max(dotPeak, dotFused)
-                if (geoPriorHint.isNotBlank()) {
-                    val desc = entry.descZh + entry.subTag
-                    val matchPrior = when (geoPriorHint) {
-                        "SHRINE_TEMPLE" -> desc.contains("神社") || desc.contains("鳥居") || desc.contains("寺") || desc.contains("古都") || desc.contains("廟") || desc.contains("宮")
-                        "WATER_RIVER" -> desc.contains("鴨川") || desc.contains("河") || desc.contains("湖") || desc.contains("海") || desc.contains("水")
-                        "FOOD_MARKET" -> desc.contains("美食") || desc.contains("市場") || desc.contains("夜市") || desc.contains("小吃") || desc.contains("商店街") || desc.contains("料理")
-                        "NATURE_MOUNTAIN" -> desc.contains("山") || desc.contains("森林") || desc.contains("竹林") || desc.contains("自然")
-                        else -> false
+                when (entry.subjectName) {
+                    "AESTHETIC_CRITIC_POS" -> {
+                        if (dot > bestPosCritic) { bestPosCritic = dot; bestPosDesc = entry.descZh }
                     }
-                    if (matchPrior) dot += 0.042f
+                    "AESTHETIC_CRITIC_NEG" -> {
+                        if (dot > bestNegCritic) { bestNegCritic = dot; bestNegDesc = entry.descZh }
+                    }
+                    else -> {
+                        if (geoPriorHint.isNotBlank()) {
+                            val desc = entry.descZh + entry.subTag
+                            val matchPrior = when (geoPriorHint) {
+                                "SHRINE_TEMPLE" -> desc.contains("神社") || desc.contains("鳥居") || desc.contains("寺") || desc.contains("古都") || desc.contains("廟") || desc.contains("宮")
+                                "WATER_RIVER" -> desc.contains("鴨川") || desc.contains("河") || desc.contains("湖") || desc.contains("海") || desc.contains("水")
+                                "FOOD_MARKET" -> desc.contains("美食") || desc.contains("市場") || desc.contains("夜市") || desc.contains("小吃") || desc.contains("商店街") || desc.contains("料理")
+                                "NATURE_MOUNTAIN" -> desc.contains("山") || desc.contains("森林") || desc.contains("竹林") || desc.contains("自然")
+                                else -> false
+                            }
+                            if (matchPrior) dot += 0.042f
+                        }
+                        sceneScored.add(entry to dot)
+                    }
                 }
-                entry to dot
-            }.sortedByDescending { it.second }
+            }
+            sceneScored.sortByDescending { it.second }
 
-            val top3 = scored.take(3)
+            val netDelta = if (bestPosCritic > -0.5f && bestNegCritic > -0.5f) (bestPosCritic - bestNegCritic) else 0f
+            val criticNote = if (netDelta >= -0.01f) "✨$bestPosDesc" else "⚠️$bestNegDesc"
+            AiRuntimeTelemetry.recordSuccess("clip_critic", max(1L, (System.currentTimeMillis() - t0) / 4), "$criticNote (${"%.2f".format(netDelta)})")
+
+            // Compact 64-dim L2-normalized CLIP world-knowledge signature for cross-clip narrative matching!
+            val clip64 = run {
+                val outDims = 64
+                val bkt = max(1, emb.size / outDims)
+                val arr = FloatArray(outDims)
+                var ns = 1e-6f
+                for (i in 0 until outDims) {
+                    var s = 0f
+                    val st = i * bkt
+                    val en = min(emb.size, st + bkt)
+                    for (k in st until en) s += emb[k]
+                    val v = s / max(1, en - st)
+                    arr[i] = v; ns += v * v
+                }
+                val inv = 1f / sqrt(ns)
+                List(outDims) { i -> arr[i] * inv }
+            }
+
+            val top3 = sceneScored.take(3)
             val best = top3.firstOrNull() ?: return ClipZeroShotResult()
             val conf = ((best.second - 0.16f) / 0.18f).coerceIn(0.10f, 0.99f)
             val summary = top3.joinToString(" · ") { (e, s) ->
@@ -674,7 +847,7 @@ object OnDeviceNeuralSuite {
                 "${e.descZh}(${pct}%)"
             }
             AiRuntimeTelemetry.recordSuccess("mobileclip", System.currentTimeMillis() - t0, "${best.first.descZh} (${(conf * 100).toInt()}%)")
-            ClipZeroShotResult(best.first.subTag, best.first.subjectName, best.first.descZh, conf, summary, true)
+            ClipZeroShotResult(best.first.subTag, best.first.subjectName, best.first.descZh, conf, summary, true, netDelta, criticNote, clip64)
         } catch (e: Exception) {
             AiRuntimeTelemetry.recordError("mobileclip", e.message ?: "clip infer error")
             ClipZeroShotResult()
@@ -691,7 +864,10 @@ object OnDeviceNeuralSuite {
             val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
             buf.put(bytes)
             buf.rewind()
-            val opts = Interpreter.Options().apply { setNumThreads(2) }
+            val opts = Interpreter.Options().apply {
+                setNumThreads(4)
+                setUseXNNPACK(true)
+            }
             nimaInterpreter = Interpreter(buf, opts)
             nimaInterpreter
         } catch (e: Exception) {
@@ -725,12 +901,155 @@ object OnDeviceNeuralSuite {
             }
             var mean10 = 0f
             for (i in 0 until 10) mean10 += (i + 1) * outArr[0][i]
+            var variance = 0f
+            for (i in 0 until 10) {
+                val diff = (i + 1) - mean10
+                variance += diff * diff * outArr[0][i]
+            }
+            val dramaSpread = sqrt(variance.coerceAtLeast(0f))
             val norm = ((mean10 - 3.6f) / 3.4f).coerceIn(0.15f, 0.99f)
             AiRuntimeTelemetry.recordSuccess("nima", System.currentTimeMillis() - t0, "電影美學 ${"%.2f".format(mean10)}/10")
-            NimaAestheticResult(mean10, norm, true)
+            NimaAestheticResult(mean10, norm, true, dramaSpread)
         } catch (e: Exception) {
             AiRuntimeTelemetry.recordError("nima", e.message ?: "nima infer error")
             NimaAestheticResult()
+        }
+    }
+
+    // ==================== 9. v13.0 MediaPipe Pose Landmarker Lite (33-Point Full-Body & Back-View Skeleton!) ====================
+    @Synchronized
+    private fun getPoseLandmarker(context: Context): PoseLandmarker? {
+        if (poseLandmarker != null) return poseLandmarker
+        if (!assetExists(context, "models/pose_landmarker_lite.task")) return null
+        return try {
+            val opts = PoseLandmarker.PoseLandmarkerOptions.builder()
+                .setBaseOptions(BaseOptions.builder().setModelAssetPath("models/pose_landmarker_lite.task").build())
+                .setRunningMode(VisionRunningMode.IMAGE)
+                .setNumPoses(2)
+                .setMinPoseDetectionConfidence(0.45f)
+                .build()
+            poseLandmarker = PoseLandmarker.createFromOptions(context.applicationContext, opts)
+            poseLandmarker
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("pose", e.message ?: "pose init failed")
+            null
+        }
+    }
+
+    fun detectPoseAction(context: Context, bmp: Bitmap): PoseActionResult {
+        if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return PoseActionResult()
+        val t0 = System.currentTimeMillis()
+        val pl = getPoseLandmarker(context) ?: return PoseActionResult()
+        return try {
+            val mpImg = BitmapImageBuilder(bmp).build()
+            val res = pl.detect(mpImg)
+            val poses = res.landmarks()
+            if (poses.isEmpty() || poses[0].size < 25) {
+                AiRuntimeTelemetry.recordSuccess("pose", System.currentTimeMillis() - t0, "無全身骨架")
+                return PoseActionResult(false)
+            }
+            val p0 = poses[0]
+            val nose = p0[0]
+            val lShoulder = p0[11]; val rShoulder = p0[12]
+            val lWrist = p0[15]; val rWrist = p0[16]
+            val lHip = p0[23]; val rHip = p0[24]
+            val cx = ((lShoulder.x() + rShoulder.x() + lHip.x() + rHip.x()) * 0.25f).coerceIn(0.08f, 0.92f)
+            val cy = ((lShoulder.y() + rShoulder.y() + lHip.y() + rHip.y()) * 0.25f).coerceIn(0.08f, 0.92f)
+            val topY = minOf(nose.y(), lShoulder.y(), rShoulder.y()).coerceIn(0.02f, 0.85f)
+            val shoulderY = (lShoulder.y() + rShoulder.y()) * 0.5f
+            val raisedArms = lWrist.y() < shoulderY + 0.04f || rWrist.y() < shoulderY + 0.04f
+            // Back-view heuristic: in MediaPipe Pose, left_shoulder.x < right_shoulder.x when seen from behind!
+            val isBackView = lShoulder.x() < rShoulder.x()
+            val tag = when {
+                raisedArms -> "舉手/互動骨架"
+                isBackView -> "旅人背影骨架"
+                else -> "正面全身骨架"
+            }
+            AiRuntimeTelemetry.recordSuccess("pose", System.currentTimeMillis() - t0, "$tag (X=${"%.2f".format(cx)})")
+            PoseActionResult(true, cx, cy, topY, raisedArms, isBackView)
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("pose", e.message ?: "pose infer error")
+            PoseActionResult()
+        }
+    }
+
+    // ==================== 10. v13.0 MediaPipe Subject Segmenter (Foreground Mask & Backlit Auto-Exposure!) ====================
+    @Synchronized
+    private fun getImageSegmenter(context: Context): ImageSegmenter? {
+        if (imageSegmenter != null) return imageSegmenter
+        if (!assetExists(context, "models/selfie_segmenter.tflite")) return null
+        return try {
+            val opts = ImageSegmenter.ImageSegmenterOptions.builder()
+                .setBaseOptions(BaseOptions.builder().setModelAssetPath("models/selfie_segmenter.tflite").build())
+                .setRunningMode(VisionRunningMode.IMAGE)
+                .setOutputConfidenceMasks(true)
+                .setOutputCategoryMask(false)
+                .build()
+            imageSegmenter = ImageSegmenter.createFromOptions(context.applicationContext, opts)
+            imageSegmenter
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("segmenter", e.message ?: "segmenter init failed")
+            null
+        }
+    }
+
+    fun segmentForegroundSubject(context: Context, bmp: Bitmap): SubjectSegmentResult {
+        if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return SubjectSegmentResult()
+        val t0 = System.currentTimeMillis()
+        val seg = getImageSegmenter(context) ?: return SubjectSegmentResult()
+        return try {
+            val mpImg = BitmapImageBuilder(bmp).build()
+            val res = seg.segment(mpImg)
+            val masksOpt = res.confidenceMasks()
+            if (!masksOpt.isPresent || masksOpt.get().isEmpty()) {
+                return SubjectSegmentResult()
+            }
+            // Selfie segmenter outputs either 1 fg mask or [bg, fg]; pick the last mask as foreground
+            val fgImg = masksOpt.get().last()
+            val mw = fgImg.width.coerceAtLeast(1)
+            val mh = fgImg.height.coerceAtLeast(1)
+            val fb = com.google.mediapipe.framework.image.ByteBufferExtractor.extract(fgImg).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            var fgCnt = 0; var totalCnt = 0
+            var fgLumaSum = 0f; var bgLumaSum = 0f; var bgCnt = 0
+            var sumX = 0f; var minY = 1f
+            val step = max(1, min(mw, mh) / 48)
+            for (y in 0 until mh step step) {
+                val by = ((y.toFloat() / mh) * (bmp.height - 1)).toInt().coerceIn(0, bmp.height - 1)
+                for (x in 0 until mw step step) {
+                    val idx = y * mw + x
+                    if (idx >= fb.limit()) break
+                    val conf = fb.get(idx)
+                    val bx = ((x.toFloat() / mw) * (bmp.width - 1)).toInt().coerceIn(0, bmp.width - 1)
+                    val px = bmp.getPixel(bx, by)
+                    val luma = (((px shr 16) and 0xFF) * 0.299f + ((px shr 8) and 0xFF) * 0.587f + (px and 0xFF) * 0.114f) / 255f
+                    totalCnt++
+                    if (conf >= 0.52f) {
+                        fgCnt++
+                        fgLumaSum += luma
+                        sumX += x.toFloat() / mw
+                        val ny = y.toFloat() / mh
+                        if (ny < minY) minY = ny
+                    } else {
+                        bgCnt++
+                        bgLumaSum += luma
+                    }
+                }
+            }
+            val areaRatio = if (totalCnt > 0) (fgCnt.toFloat() / totalCnt).coerceIn(0f, 1f) else 0f
+            val fgLuma = if (fgCnt > 4) fgLumaSum / fgCnt else 0.5f
+            val bgLuma = if (bgCnt > 4) bgLumaSum / bgCnt else 0.5f
+            val backlit = areaRatio >= 0.06f && fgLuma < 0.36f && (bgLuma - fgLuma) >= 0.20f
+            val cx = if (fgCnt > 4) (sumX / fgCnt).coerceIn(0.10f, 0.90f) else 0.5f
+            val topY = if (fgCnt > 4) minY.coerceIn(0.02f, 0.88f) else 0.25f
+            AiRuntimeTelemetry.recordSuccess(
+                "segmenter",
+                System.currentTimeMillis() - t0,
+                "主體佔比 ${(areaRatio * 100).toInt()}%${if (backlit) "·逆光補亮" else ""}"
+            )
+            SubjectSegmentResult(true, areaRatio, cx, topY, backlit)
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordError("segmenter", e.message ?: "segmenter infer error")
+            SubjectSegmentResult()
         }
     }
 
@@ -741,6 +1060,8 @@ object OnDeviceNeuralSuite {
         runCatching { nimaInterpreter?.close() }; nimaInterpreter = null
         runCatching { faceLandmarker?.close() }; faceLandmarker = null
         runCatching { handLandmarker?.close() }; handLandmarker = null
+        runCatching { poseLandmarker?.close() }; poseLandmarker = null
+        runCatching { imageSegmenter?.close() }; imageSegmenter = null
         runCatching { imageEmbedder?.close() }; imageEmbedder = null
         runCatching { sileroSession?.close() }; sileroSession = null
         runCatching { depthSession?.close() }; depthSession = null

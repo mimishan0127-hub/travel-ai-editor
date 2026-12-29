@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 13
+    const val CACHE_SCHEMA_VERSION = 14
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -122,6 +122,7 @@ object AnalysisCacheStore {
                 }
                 put("startSuggestions", sugArr)
                 put("moodLabel", m.moodLabel)
+                put("musicGenreHint", m.musicGenreHint)
             }
             file.writeText(obj.toString())
         } catch (_: Exception) {}
@@ -211,6 +212,7 @@ object AnalysisCacheStore {
                 lufsCurve = fList("lufsCurve"),
                 cutCues = cutCues,
                 sections = sections,
+                musicGenreHint = o.optString("musicGenreHint", ""),
                 analysisVersion = CACHE_SCHEMA_VERSION
             )
         } catch (_: Exception) {
@@ -305,6 +307,12 @@ object AnalysisCacheStore {
                         put("geoSpotName", s.geoSpotName)
                         put("albumBucketName", s.albumBucketName)
                         put("captureHourOfDay", s.captureHourOfDay)
+                        put("headYawDeg", s.headYawDeg.toDouble())
+                        put("subjectTopY", s.subjectTopY.toDouble())
+                        put("isBacklitDarkSubject", s.isBacklitDarkSubject)
+                        put("hasBackViewPose", s.hasBackViewPose)
+                        put("clipAestheticDelta", s.clipAestheticDelta.toDouble())
+                        put("clipCriticNote", s.clipCriticNote)
                     })
                 }
                 put("slices", arr)
@@ -424,7 +432,13 @@ object AnalysisCacheStore {
                     isSilentTimelapse = o.optBoolean("isSilentTimelapse", false),
                     geoSpotName = o.optString("geoSpotName", ""),
                     albumBucketName = o.optString("albumBucketName", ""),
-                    captureHourOfDay = o.optInt("captureHourOfDay", -1)
+                    captureHourOfDay = o.optInt("captureHourOfDay", -1),
+                    headYawDeg = o.optDouble("headYawDeg", 0.0).toFloat(),
+                    subjectTopY = o.optDouble("subjectTopY", 0.25).toFloat(),
+                    isBacklitDarkSubject = o.optBoolean("isBacklitDarkSubject", false),
+                    hasBackViewPose = o.optBoolean("hasBackViewPose", false),
+                    clipAestheticDelta = o.optDouble("clipAestheticDelta", 0.0).toFloat(),
+                    clipCriticNote = o.optString("clipCriticNote", "")
                 )
             }
             video to slices

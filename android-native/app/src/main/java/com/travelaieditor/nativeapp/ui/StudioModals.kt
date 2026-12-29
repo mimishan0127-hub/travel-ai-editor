@@ -839,7 +839,7 @@ fun SelectPeekBottomSheet(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("🔬 v12.0 AI 辨識透視卡", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text("🔬 v13.0 AI 辨識透視卡（13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                 Text(
                     "📍 章節：Day ${select.dayIndex} · 第 ${select.sceneGroupId} 站${if (select.geoSpotName.isNotBlank()) "（${select.geoSpotName}）" else ""} ｜ 主大類：${select.subjectType.icon}${select.subjectType.label} ｜ 子類：${select.subClusterTag.ifBlank { "未細分" }}",
                     fontSize = 10.sp,
@@ -855,6 +855,18 @@ fun SelectPeekBottomSheet(
                 Text("🎞️ 影片規格：${metaParts.joinToString(" · ")}", fontSize = 10.sp, color = BlueAccent)
                 if (select.clipTopSummary.isNotBlank()) {
                     Text("🧠 MobileCLIP2 全球語意：${select.clipTopSummary}", fontSize = 10.sp, color = Color(0xFFC084FC))
+                }
+                if (select.clipCriticNote.isNotBlank()) {
+                    val poseExtra = buildList {
+                        if (select.hasBackViewPose) add("🚶旅人背影骨架")
+                        if (select.isBacklitDarkSubject) add("☀️逆光智慧補亮")
+                        if (kotlin.math.abs(select.headYawDeg) >= 10f) add("視線Yaw ${select.headYawDeg.toInt()}°")
+                    }.joinToString(" · ")
+                    Text(
+                        "🎬 攝影指導：${select.clipCriticNote}${if (poseExtra.isNotBlank()) " ｜ $poseExtra" else ""}",
+                        fontSize = 10.sp,
+                        color = AmberAccent
+                    )
                 }
                 Text(
                     "👁️ ML Kit 標籤：${select.rawLabels.take(6).joinToString(" · ").ifBlank { "無原始標籤" }}",
@@ -1241,7 +1253,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v12.0 離線 AI 引擎狀態（10 引擎）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v13.0 離線 AI 引擎狀態（13 引擎 100% 協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()

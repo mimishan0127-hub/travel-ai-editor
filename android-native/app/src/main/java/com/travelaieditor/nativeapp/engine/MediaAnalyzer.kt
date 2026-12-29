@@ -173,12 +173,53 @@ object MediaAnalyzer {
             val safeTail = if (durSec >= 5.0f) (durSec - 0.65f) else durSec
             val usableSpan = max(1.2f, safeTail - safeHead)
 
-            for (i in 0 until sliceCount) {
+            // v13.0 Semantic Shot-Boundary Slicing for Long Takes (>= 12s):
+            // Scans coarse 160px anchors across the take so multi-angle DJI shots (e.g. storefront -> interior -> food)
+            // split at TRUE visual/semantic transition points instead of blind equal-width intervals!
+            val sliceWindows: List<Pair<Float, Float>>? = if (durSec >= 12f && sliceCount >= 3) {
+                val nAnchors = min(14, max(6, (durSec / 2.2f).toInt()))
+                val anchorTimes = FloatArray(nAnchors) { a -> safeHead + usableSpan * ((a + 0.5f) / nAnchors) }
+                val anchorSigs = Array(nAnchors) { a ->
+                    val b = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                        mmr.getScaledFrameAtTime((anchorTimes[a] * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 128, 128)
+                    } else null
+                    val sig = b?.let { evaluateFrameQuality(it).colorSig } ?: emptyList()
+                    b?.recycle()
+                    sig
+                }
+                val jumps = mutableListOf<Pair<Float, Float>>() // (boundaryTimeSec, jumpStrength)
+                for (a in 1 until nAnchors) {
+                    if (anchorSigs[a].isNotEmpty() && anchorSigs[a - 1].isNotEmpty()) {
+                        val d = l1Distance(anchorSigs[a], anchorSigs[a - 1])
+                        if (d >= 0.24f) {
+                            jumps.add(((anchorTimes[a - 1] + anchorTimes[a]) * 0.5f) to d)
+                        }
+                    }
+                }
+                val splitPts = jumps.sortedByDescending { it.second }.take(sliceCount - 1).map { it.first }.sorted()
+                if (splitPts.isNotEmpty()) {
+                    val bounds = listOf(safeHead) + splitPts + listOf(safeTail)
+                    bounds.zipWithNext().mapNotNull { (s, e) ->
+                        val span = e - s
+                        if (span < 1.6f) null
+                        else if (span <= 5.2f) s to e
+                        else {
+                            val mid = (s + e) * 0.5f
+                            (mid - 2.3f).coerceAtLeast(s) to (mid + 2.3f).coerceAtMost(e)
+                        }
+                    }.takeIf { it.isNotEmpty() }
+                } else null
+            } else null
+
+            val effectiveWindows: List<Pair<Float, Float>> = sliceWindows ?: List(sliceCount) { i ->
                 val centerFrac = (i + 0.5f) / sliceCount
                 val centerSec = (safeHead + usableSpan * centerFrac).coerceIn(safeHead, max(safeHead, safeTail - 0.4f))
                 val sliceLen = min(4.8f, max(2.2f, usableSpan / sliceCount * 0.80f))
-                val inSec = max(safeHead, centerSec - sliceLen * 0.5f)
-                val outSec = min(safeTail, inSec + sliceLen)
+                val inS = max(safeHead, centerSec - sliceLen * 0.5f)
+                inS to min(safeTail, inS + sliceLen)
+            }
+
+            for ((inSec, outSec) in effectiveWindows) {
 
                 // v11.2 Hardware-Scaled Frame Extraction (API 27+): decodes directly to 320px in hardware instead of 4K->CPU downscale!
                 // 2.5x-3.5x faster AND eliminates blurry 160px->260px upscaling before MobileCLIP2 / Face / NIMA / Depth!
@@ -239,6 +280,8 @@ object MediaAnalyzer {
 
                 var bestProbeIdx = 3
                 var bestProbeAppeal = -99f
+                var runnerUpProbeIdx = -1
+                var runnerUpAppeal = -99f
                 for (p in probeFracs.indices) {
                     val localMot = when (p) {
                         0 -> pairMots[0]
@@ -247,8 +290,27 @@ object MediaAnalyzer {
                     }
                     val app = momentAppeal(probeMetrics[p], localMot)
                     if (app > bestProbeAppeal) {
+                        runnerUpAppeal = bestProbeAppeal
+                        runnerUpProbeIdx = bestProbeIdx
                         bestProbeAppeal = app
                         bestProbeIdx = p
+                    } else if (app > runnerUpAppeal && abs(p - bestProbeIdx) >= 2) {
+                        runnerUpAppeal = app
+                        runnerUpProbeIdx = p
+                    }
+                }
+                // v13.0 NIMA-Guided Golden Peak Tie-Breaker (Bug D8 Fix):
+                // Let NIMA directly judge between top-2 candidate moments when both are crisp!
+                if (runnerUpProbeIdx in probeFracs.indices && (bestProbeAppeal - runnerUpAppeal) <= 0.10f) {
+                    val b1 = probeBmps[bestProbeIdx]
+                    val b2 = probeBmps[runnerUpProbeIdx]
+                    if (b1 != null && b2 != null) {
+                        val n1 = OnDeviceNeuralSuite.scoreNimaAesthetic(context, b1)
+                        val n2 = OnDeviceNeuralSuite.scoreNimaAesthetic(context, b2)
+                        if (n2.usedNimaModel && n2.meanScore10 > n1.meanScore10 + 0.22f) {
+                            bestProbeIdx = runnerUpProbeIdx
+                            bestProbeAppeal = runnerUpAppeal + 0.04f
+                        }
                     }
                 }
 
@@ -440,8 +502,10 @@ object MediaAnalyzer {
                 val skipHeavyNeural = truePocketOrBlown
                 val neuralEmb = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.extractNeuralEmbedding(context, it) } ?: emptyList()) else emptyList()
                 val handRes = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.detectHandAction(context, it) } ?: OnDeviceNeuralSuite.HandActionResult()) else OnDeviceNeuralSuite.HandActionResult()
+                val poseRes = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.detectPoseAction(context, it) } ?: OnDeviceNeuralSuite.PoseActionResult()) else OnDeviceNeuralSuite.PoseActionResult()
+                val segRes = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.segmentForegroundSubject(context, it) } ?: OnDeviceNeuralSuite.SubjectSegmentResult()) else OnDeviceNeuralSuite.SubjectSegmentResult()
                 val depthOnnx = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.estimateDepthOnnx(context, it) } ?: OnDeviceNeuralSuite.DepthOnnxResult()) else OnDeviceNeuralSuite.DepthOnnxResult()
-                val faceExpr = if (!skipHeavyNeural && (vision.faceCount > 0 || realHasPeople)) {
+                val faceExpr = if (!skipHeavyNeural && (vision.faceCount > 0 || realHasPeople || poseRes.hasBodyPose)) {
                     peakThumb?.let { OnDeviceNeuralSuite.detectFaceExpression(context, it) } ?: OnDeviceNeuralSuite.FaceExpressionResult()
                 } else OnDeviceNeuralSuite.FaceExpressionResult()
                 val geoPrior = OfflineGeoLocator.geoPriorHint(geoSpotName)
@@ -454,8 +518,12 @@ object MediaAnalyzer {
                 val nimaRes = if (!skipHeavyNeural) (peakThumb?.let { OnDeviceNeuralSuite.scoreNimaAesthetic(context, it) } ?: OnDeviceNeuralSuite.NimaAestheticResult()) else OnDeviceNeuralSuite.NimaAestheticResult()
 
                 val effShallowDepth = if (depthOnnx.usedOnnxModel) depthOnnx.shallowDepthScore else depthComp.shallowDepthScore
-                val effHasAction = vision.hasActionPose || handRes.handCount > 0 || faceExpr.isGenuineSmile
-                val effAesthetic = if (nimaRes.usedNimaModel) (nimaRes.normalizedScore * 0.65f + vision.aestheticScore * 0.35f) else vision.aestheticScore
+                val effHasAction = vision.hasActionPose || handRes.handCount > 0 || faceExpr.isGenuineSmile || faceExpr.isWowSurprise || poseRes.isRaisedArmsOrAction
+                val criticBonus = (clipZeroShot.aestheticNetDelta * 0.65f).coerceIn(-0.14f, 0.14f)
+                val effAesthetic = (
+                    (if (nimaRes.usedNimaModel) (nimaRes.normalizedScore * 0.62f + vision.aestheticScore * 0.38f) else vision.aestheticScore) +
+                        criticBonus
+                    ).coerceIn(0.12f, 0.99f)
 
                 // v12.1 MobileCLIP2-S0 Zero-Shot Rescue + Urban Street Arch Veto:
                 // 1. If CLIP top-1 says "主題樂園城堡" on a city street sign arch (ML Kit has Skyscraper/Road/Building AND top-3 has 商店街/街區),
@@ -531,18 +599,56 @@ object MediaAnalyzer {
                         exprBonus
                     ).coerceIn(0.12f, 0.99f)
 
-                // v8.1 Calibrated Shot-Scale Classifier: prevents wide outdoor streets/temples from turning into CLOSE_UP!
+                // v13.0 Clean Boundary Guard (protects spoken sentence endings via Silero VAD + nudges away from blinks!)
+                val cleanInSec = if (faceExpr.isEyesClosed && (safeStableOut - (trimmedInSec + 0.18f)) >= 1.4f) {
+                    trimmedInSec + 0.18f
+                } else trimmedInSec
+                val cleanOutSec = if (audioScene.speechAtTail && safeStableOut + 0.28f <= safeTail) {
+                    (safeStableOut + 0.28f).coerceAtMost(safeTail)
+                } else safeStableOut
+
+                // v13.0 3-Tier 9:16 Smart Auto-Reframe Focus (Face -> Hand-held Food/Craft -> Full-Body/Back-View Pose -> Segmenter -> Depth V2 3D Centroid!)
+                val smartFocusX = when {
+                    faceExpr.hasFace -> faceExpr.faceCenterX
+                    vision.faceCount > 0 -> vision.focusX
+                    handRes.handCount > 0 -> handRes.centerX
+                    poseRes.hasBodyPose -> poseRes.bodyCenterX
+                    segRes.usedSegmenter && segRes.subjectAreaRatio >= 0.06f -> segRes.subjectCenterX
+                    depthOnnx.usedOnnxModel -> depthOnnx.depthFocusX
+                    else -> vision.focusX
+                }
+                val smartFocusY = when {
+                    handRes.handCount > 0 && !faceExpr.hasFace -> handRes.centerY
+                    poseRes.hasBodyPose -> poseRes.bodyCenterY
+                    depthOnnx.usedOnnxModel -> depthOnnx.depthFocusY
+                    else -> vision.focusY
+                }
+                val smartTopY = when {
+                    faceExpr.hasFace -> faceExpr.faceTopY
+                    poseRes.hasBodyPose -> poseRes.bodyTopY
+                    segRes.usedSegmenter && segRes.subjectAreaRatio >= 0.06f -> segRes.subjectTopY
+                    else -> 0.35f
+                }
+                val realHasPeopleOrBackPose = finalHasPeople || (poseRes.hasBodyPose && !isMemoryLocked)
+
+                // v13.0 Segmenter + Depth + Face Calibrated Shot-Scale Classifier:
                 val refinedScale = when {
-                    // True CLOSE_UP requires either a large foreground face, active close-up hand, or very strong subject pop
-                    vision.faceAreaRatio >= 0.08f -> ShotScale.CLOSE_UP
-                    handRes.handCount > 0 && effShallowDepth >= 0.62f -> ShotScale.CLOSE_UP
-                    effShallowDepth >= 0.78f && metrics.centerPop >= 0.60f -> ShotScale.CLOSE_UP
-                    // True WIDE establishing shot: no close-up face/hand and flat/deep horizon depth
-                    !finalHasPeople && vision.faceAreaRatio < 0.02f && handRes.handCount == 0 && effShallowDepth <= 0.54f -> ShotScale.WIDE
+                    vision.faceAreaRatio >= 0.075f -> ShotScale.CLOSE_UP
+                    handRes.handCount > 0 && (effShallowDepth >= 0.58f || segRes.subjectAreaRatio >= 0.22f) -> ShotScale.CLOSE_UP
+                    segRes.usedSegmenter && segRes.subjectAreaRatio >= 0.42f && effShallowDepth >= 0.62f -> ShotScale.CLOSE_UP
+                    !realHasPeopleOrBackPose && vision.faceAreaRatio < 0.02f && handRes.handCount == 0 &&
+                        (effShallowDepth <= 0.54f || (segRes.usedSegmenter && segRes.subjectAreaRatio <= 0.14f)) -> ShotScale.WIDE
+                    poseRes.hasBodyPose && poseRes.isBackViewLikely && segRes.subjectAreaRatio <= 0.24f -> ShotScale.WIDE
                     metrics.shotScale == ShotScale.CLOSE_UP && vision.faceAreaRatio < 0.04f && handRes.handCount == 0 && effShallowDepth < 0.68f -> ShotScale.MEDIUM
                     else -> metrics.shotScale
                 }
-                val finalSemanticSig = if (neuralEmb.isNotEmpty()) neuralEmb else vision.semanticSig
+                // Fuse MobileNetV3 structural signature with MobileCLIP2 world-knowledge 64D vector!
+                val finalSemanticSig = when {
+                    neuralEmb.size == 64 && clipZeroShot.clipSig64.size == 64 -> List(64) { k -> neuralEmb[k] * 0.55f + clipZeroShot.clipSig64[k] * 0.45f }
+                    clipZeroShot.clipSig64.isNotEmpty() -> clipZeroShot.clipSig64
+                    neuralEmb.isNotEmpty() -> neuralEmb
+                    else -> vision.semanticSig
+                }
 
                 rawSlices.add(
                     SelectClip(
@@ -550,10 +656,10 @@ object MediaAnalyzer {
                         uri = uri,
                         displayName = name,
                         sourceDurationSec = durSec,
-                        inSec = (trimmedInSec * 10f).toInt() / 10f,
-                        outSec = (safeStableOut * 10f).toInt() / 10f,
-                        stableInSec = (safeStableIn * 10f).toInt() / 10f,
-                        stableOutSec = (safeStableOut * 10f).toInt() / 10f,
+                        inSec = (cleanInSec * 10f).toInt() / 10f,
+                        outSec = (cleanOutSec * 10f).toInt() / 10f,
+                        stableInSec = (cleanInSec * 10f).toInt() / 10f,
+                        stableOutSec = (cleanOutSec * 10f).toInt() / 10f,
                         capturedAtMs = capturedAtMs,
                         gpsLat = gpsLat,
                         gpsLng = gpsLng,
@@ -574,14 +680,14 @@ object MediaAnalyzer {
                         subClusterTag = v10SubClusterInit,
                         isMemoryLocked = isMemoryLocked,
                         panX = panX,
-                        focusX = vision.focusX,
-                        focusY = vision.focusY,
+                        focusX = smartFocusX,
+                        focusY = smartFocusY,
                         focusStartX = focusStartX,
                         focusEndX = focusEndX,
                         colorTemp = metrics.warmth,
                         shotScale = refinedScale,
                         lightingMood = metrics.lightingMood,
-                        hasPeople = finalHasPeople,
+                        hasPeople = realHasPeopleOrBackPose,
                         hasSpeech = videoHasSpeech,
                         personRole = finalInitRole,
                         faceAreaRatio = vision.faceAreaRatio,
@@ -605,6 +711,7 @@ object MediaAnalyzer {
                         isBokeh = depthComp.isBokeh,
                         shallowDepthScore = effShallowDepth,
                         foregroundWipeSec = if (depthOnnx.isForegroundWipe) peakSec else -1f,
+                        headYawDeg = faceExpr.headYawDeg,
                         exclamationSec = exclInSlice,
                         visualLuminance = depthComp.visualLuminance,
                         clipTopSummary = clipZeroShot.top3Summary,
@@ -616,7 +723,12 @@ object MediaAnalyzer {
                         isSilentTimelapse = isSilentTimelapse,
                         geoSpotName = geoSpotName,
                         albumBucketName = albumBucketName,
-                        captureHourOfDay = captureHourOfDay
+                        captureHourOfDay = captureHourOfDay,
+                        subjectTopY = smartTopY,
+                        isBacklitDarkSubject = segRes.isBacklitDarkSubject,
+                        hasBackViewPose = poseRes.hasBodyPose && poseRes.isBackViewLikely,
+                        clipAestheticDelta = clipZeroShot.aestheticNetDelta,
+                        clipCriticNote = clipZeroShot.criticNote
                     )
                 )
             }

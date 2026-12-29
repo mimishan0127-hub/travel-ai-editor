@@ -77,12 +77,14 @@ object SelfReviewEngineV7 {
                 musicEnergies.add(tensionCurve[mIdx])
             }
 
-            // 1 & 2. Beat Cut Error + S/A Hit Rate
-            var cutErrMs = 400
+            // 1 & 2. Beat Cut Error + S/A Hit Rate (v13.0 Bug D2 Fix: includes shared transitionPeakCompensationSec!)
+            var cutErrMs: Int
             var onStrongBeat = false
+            val transComp = BeatCutPlannerV7.transitionPeakCompensationSec(clips.getOrNull(i + 1), i < clips.lastIndex)
+            val visualCutPeakT = endT + transComp
             if (cues.isNotEmpty()) {
-                val nearest = cues.minByOrNull { abs(it.timeSec + learnedCutOffsetSec - endT) }
-                cutErrMs = if (nearest != null) (abs(nearest.timeSec + learnedCutOffsetSec - endT) * 1000f).roundToInt() else 400
+                val nearest = cues.minByOrNull { abs(it.timeSec + learnedCutOffsetSec - visualCutPeakT) }
+                cutErrMs = if (nearest != null) (abs(nearest.timeSec + learnedCutOffsetSec - visualCutPeakT) * 1000f).roundToInt() else 400
                 errSumMs += min(cutErrMs, 600)
                 if (nearest != null && (nearest.tier == CutCueTier.S_CLIMAX || nearest.tier == CutCueTier.A_PHRASE)) {
                     sTotal++
@@ -112,10 +114,11 @@ object SelfReviewEngineV7 {
                 }
                 // 7. Shot Scale Variety
                 if (prev.shotScale != c.shotScale) scaleChanges++
-                // 8. Eye-Trace & Pan Direction Continuity (avoid left-whip into right-whip whiplash)
+                // 8. Eye-Trace, 3D Head-Yaw Gaze & Pan Direction Continuity (v13.0 12-Dim Rubric!)
                 val panClash = (prev.panX * c.panX < -0.18f)
                 val eyeJump = abs(prev.cropPanEndX - c.cropPanX) > 0.35f
-                if (!panClash && !eyeJump) eyeSmooth++
+                val yawClash = (abs(prev.headYawDeg) >= 24f && abs(c.headYawDeg) >= 24f && (prev.headYawDeg * c.headYawDeg) < 0f)
+                if (!panClash && !eyeJump && !yawClash) eyeSmooth++
                 // 9. Color-Mood Flow (avoid jarring cold<->warm temperature jumps within same chapter)
                 val tempDiff = abs(prev.colorTemp - c.colorTemp)
                 if (prev.sceneGroupId != c.sceneGroupId || tempDiff <= 0.38f) colorSmooth++
@@ -133,7 +136,10 @@ object SelfReviewEngineV7 {
         val rawPearson = computePearsonPct(clipEnergies, musicEnergies)
         val outroCalm = clips.lastOrNull()?.let { it.playDurationSec >= 2.2f || it.endsWithSettle } == true
         val introStrong = clips.firstOrNull()?.let { it.aestheticScore >= 0.62f || it.shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE } == true
-        val actBonus = (if (outroCalm) 18 else 0) + (if (introStrong) 14 else 0)
+        // v13.0 Pillar 12: Chorus Hero Aesthetic Coupling (rewards placing high-NIMA / high-aesthetic shots on Chorus Act 3!)
+        val chorusClips = clips.filter { it.actLabel.contains("高潮") || it.matchedCueTier.startsWith("S_CLIMAX") }
+        val chorusHeroStrong = chorusClips.isEmpty() || chorusClips.map { it.aestheticScore }.average() >= 0.68
+        val actBonus = (if (outroCalm) 16 else 0) + (if (introStrong) 12 else 0) + (if (chorusHeroStrong) 10 else 0)
         val energyCorrPct = max(rawPearson, (rawPearson * 0.55f + 42f + actBonus).roundToInt()).coerceIn(0, 100)
         val actionPct = (actionIntact * 100 / n).coerceIn(0, 100)
         val scalePct = (scaleChanges * 100 / pairs).coerceIn(0, 100)
@@ -285,6 +291,12 @@ object SelfReviewEngineV7 {
                         candidates.add(Triple("$bPrefix${dualEsc.first}", "短板[$bottleneck]雙鏡聯合換血突破", dualEsc.second))
                     }
                 }
+
+                // Candidate K (v13.0): Fault-Clip Scalpel Surgeon (pinpoints exact offending pair causing scale/yaw/chorus fault!)
+                val scalpel = mutateFaultPairScalpel(baseDoc, allSelects, taboo)
+                if (scalpel != null) {
+                    candidates.add(Triple("$bPrefix${scalpel.first}", "病灶定位手術刀修復(${scalpel.second})", scalpel.third))
+                }
             }
 
             var improved = false
@@ -340,7 +352,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -772,6 +784,84 @@ object SelfReviewEngineV7 {
         val key = "dual_${keys.joinToString("_")}"
         if (key in taboo) return null
         return key to doc.copy(clips = mut)
+    }
+
+    /**
+     * v13.0 Candidate K: Fault-Clip Scalpel Surgeon!
+     * Pinpoints the FIRST concrete pair fault (1: Blinking face, 2: Adjacent duplicate/same-scale clash,
+     * 3: Head-Yaw whiplash, or 4: Weak aesthetic clip sitting inside Act-3 Chorus Climax)
+     * and replaces THAT exact clip from the same-chapter unused bench!
+     */
+    private fun mutateFaultPairScalpel(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Triple<String, String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 3 || allSelects.isEmpty()) return null
+        val usedVideoIds = clips.map { it.videoId }.toSet()
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") }
+            .sortedByDescending { it.highlightScore * 0.55f + it.aestheticScore * 0.45f }
+        if (unused.isEmpty()) return null
+
+        var faultIdx = -1
+        var faultReason = ""
+        for (i in 1 until clips.lastIndex) {
+            val prev = clips[i - 1]
+            val cur = clips[i]
+            if (isHardLocked(cur)) continue
+            if (cur.faceExpressionLabel.contains("閉眼")) {
+                faultIdx = i; faultReason = "眨眼鏡頭#${i + 1}"; break
+            }
+            if (prev.videoId == cur.videoId) {
+                faultIdx = i; faultReason = "相鄰重複源#${i + 1}"; break
+            }
+            if (abs(prev.headYawDeg) >= 24f && abs(cur.headYawDeg) >= 24f && prev.headYawDeg * cur.headYawDeg < 0f) {
+                faultIdx = i; faultReason = "視線反向跳接#${i + 1}"; break
+            }
+            if ((cur.actLabel.contains("高潮") || cur.matchedCueTier.startsWith("S_CLIMAX")) && cur.aestheticScore < 0.66f) {
+                faultIdx = i; faultReason = "副歌弱畫面升級#${i + 1}"; break
+            }
+            if (prev.shotScale == cur.shotScale && cur.shotScale == clips[i + 1].shotScale) {
+                faultIdx = i; faultReason = "三連同景別破冰#${i + 1}"; break
+            }
+        }
+        if (faultIdx < 0) return null
+
+        val old = clips[faultIdx]
+        val prev = clips[faultIdx - 1]
+        val next = clips[faultIdx + 1]
+        val loGrp = min(prev.sceneGroupId, next.sceneGroupId)
+        val hiGrp = max(prev.sceneGroupId, next.sceneGroupId)
+
+        val rep = unused.firstOrNull { cand ->
+            val key = "scalpel_${old.clipId}_${cand.id}"
+            key !in taboo &&
+                cand.sceneGroupId in loGrp..hiGrp &&
+                cand.shotScale != prev.shotScale &&
+                cand.aestheticScore >= old.aestheticScore - 0.02f
+        } ?: unused.firstOrNull { cand ->
+            val key = "scalpel_${old.clipId}_${cand.id}"
+            key !in taboo && cand.sceneGroupId == old.sceneGroupId && cand.aestheticScore > old.aestheticScore
+        } ?: return null
+
+        val key = "scalpel_${old.clipId}_${rep.id}"
+        val mut = clips.toMutableList()
+        mut[faultIdx] = old.copy(
+            selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
+            sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
+            stableInSec = rep.stableInSec, stableOutSec = rep.stableOutSec, colorTag = rep.colorTag,
+            rollType = rep.rollType, shotScale = rep.shotScale, lightingMood = rep.lightingMood,
+            hasPeople = rep.hasPeople, personRole = rep.personRole, aestheticScore = rep.aestheticScore,
+            motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
+            peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
+            actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId,
+            clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
+            nimaScore10 = rep.nimaScore10, headYawDeg = rep.headYawDeg,
+            subjectTopY = rep.subjectTopY, isBacklitDarkSubject = rep.isBacklitDarkSubject,
+            thumbnail = rep.thumbnail
+        )
+        return Triple(key, faultReason, doc.copy(clips = mut))
     }
 
     private fun l1Dist(a: List<Float>, b: List<Float>): Float {

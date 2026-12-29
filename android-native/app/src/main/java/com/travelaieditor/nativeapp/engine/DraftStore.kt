@@ -506,6 +506,12 @@ object DraftStore {
                         put("actionHoldEndSec", c.actionHoldEndSec.toDouble())
                         put("matchedCueTier", c.matchedCueTier)
                         put("cutErrorMs", c.cutErrorMs)
+                        put("captureFps", c.captureFps.toDouble())
+                        put("isHdr10Bit", c.isHdr10Bit)
+                        put("geoSpotName", c.geoSpotName)
+                        put("headYawDeg", c.headYawDeg.toDouble())
+                        put("subjectTopY", c.subjectTopY.toDouble())
+                        put("isBacklitDarkSubject", c.isBacklitDarkSubject)
                     })
                 }
                 put("clips", cArr)
@@ -917,6 +923,12 @@ object DraftStore {
                         actionHoldEndSec = o.optDouble("actionHoldEndSec", outS.toDouble()).toFloat(),
                         matchedCueTier = o.optString("matchedCueTier", ""),
                         cutErrorMs = o.optInt("cutErrorMs", 0),
+                        captureFps = o.optDouble("captureFps", 30.0).toFloat(),
+                        isHdr10Bit = o.optBoolean("isHdr10Bit", false),
+                        geoSpotName = o.optString("geoSpotName", ""),
+                        headYawDeg = o.optDouble("headYawDeg", 0.0).toFloat(),
+                        subjectTopY = o.optDouble("subjectTopY", 0.25).toFloat(),
+                        isBacklitDarkSubject = o.optBoolean("isBacklitDarkSubject", false),
                         thumbnail = getThumb(uriStr, (inS + outS) * 0.5f)
                     )
                 )

@@ -696,7 +696,7 @@ object OnDeviceVisionAI {
             ?: results[results.size / 2]
         val mergedLabels = results.flatMap { it.rawLabels }.groupingBy { it }.eachCount()
             .entries.sortedByDescending { it.value }.map { it.key }.take(8)
-        val mergedOcr = results.map { it.detectedSignText }.firstOrNull { it.isNotBlank() } ?: ""
+        val mergedOcr = results.map { sanitizeOcrSignText(it.detectedSignText) }.firstOrNull { it.isNotBlank() } ?: ""
         AiRuntimeTelemetry.recordSuccess("mlkit", 18L, "${winningSubject.label}(${valid.size}幀共識)")
 
         return anchor.copy(
@@ -710,5 +710,59 @@ object OnDeviceVisionAI {
             faceCount = results.maxOf { it.faceCount },
             aestheticScore = results.map { it.aestheticScore }.average().toFloat().coerceIn(0.35f, 0.99f)
         )
+    }
+
+    /**
+     * v13.0 OCR Gibberish & Tilted-Noise Filter (Bug D4 Fix):
+     * Rejects mixed digit+kana garbage like "2rーと" or incoherent tilted random kana "ギネきは等決京で",
+     * keeping ONLY clean store/landmark signs (>=2 CJK Hanzi/Kanji, >=3 pure Latin letters, or >=2 Hangul)!
+     */
+    fun sanitizeOcrSignText(raw: String): String {
+        val cleaned = raw.trim().replace(Regex("[\\r\\n\\t]+"), " ").replace(Regex("\\s{2,}"), " ")
+        if (cleaned.length < 2 || cleaned.length > 24) return ""
+        var cjk = 0
+        var kana = 0
+        var latin = 0
+        var digits = 0
+        var hangul = 0
+        var weirdSymbols = 0
+        for (ch in cleaned) {
+            when {
+                ch.code in 0x4E00..0x9FFF -> cjk++
+                ch.code in 0x3040..0x30FF -> kana++
+                ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
+                ch in '0'..'9' -> digits++
+                ch.code in 0xAC00..0xD7AF -> hangul++
+                ch == ' ' || ch == '・' || ch == '-' || ch == '&' || ch == '\'' -> {}
+                else -> weirdSymbols++
+            }
+        }
+        if (weirdSymbols >= 2) return ""
+        // Mixed single digit + lowercase latin + kana (e.g. "2rーと") -> 100% tilted OCR garbage!
+        if (kana > 0 && (latin > 0 || digits > 0) && cjk < 2) return ""
+        // Long random katakana+hiragana jumble (e.g. "ギネきは等決京で" has 3+ chaotic script switches)
+        if (kana >= 3 && cleaned.length >= 6) {
+            // Check if Hiragana and Katakana alternate chaotically (>=3 script switches)
+            var switches = 0
+            var prevType = 0
+            for (ch in cleaned) {
+                val t = when {
+                    ch.code in 0x3040..0x309F -> 1
+                    ch.code in 0x30A0..0x30FF -> 2
+                    ch.code in 0x4E00..0x9FFF -> 3
+                    else -> 0
+                }
+                if (t > 0 && prevType > 0 && t != prevType) switches++
+                if (t > 0) prevType = t
+            }
+            if (switches >= 3) return ""
+        }
+        return when {
+            cjk >= 2 -> cleaned
+            hangul >= 2 -> cleaned
+            latin >= 4 && kana == 0 && digits <= 2 -> cleaned
+            kana in 2..6 && latin == 0 && digits == 0 && cjk == 0 -> cleaned
+            else -> ""
+        }
     }
 }

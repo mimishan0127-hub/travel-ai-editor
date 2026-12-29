@@ -979,4 +979,171 @@ class V7EngineVerificationTest {
     fun testV12_AnalysisCacheStoreSchemaVersionIs12() {
         assertTrue(com.travelaieditor.nativeapp.engine.AnalysisCacheStore.CACHE_SCHEMA_VERSION >= 12)
     }
+
+    @Test
+    fun testV13_All13OfflineEnginesRegisteredInTelemetry() {
+        val statuses = com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()
+        assertEquals("v13.0 must register all 13 offline AI engines!", 13, statuses.size)
+        val ids = statuses.map { it.id }.toSet()
+        assertTrue(ids.containsAll(listOf("mobileclip", "clip_critic", "pose", "segmenter", "face_expr", "nima", "yamnet", "hand", "embedder", "silero_vad", "depth", "mlkit", "music_v7")))
+    }
+
+    @Test
+    fun testV13_VocalSurgeAndVocalGapRewardedInAllBeatCutModes() {
+        val clips = (1..3).map { i ->
+            TimelineClip(
+                selectId = "vs$i", videoId = "vvs$i", uri = dummyUri, displayName = "c$i",
+                sourceDurationSec = 8f, inSec = 0f, outSec = 3f, colorTag = ColorTag.BLUE, rollType = "B"
+            )
+        }
+        val song = MusicItem(
+            id = "m_surge", uri = dummyUri, displayName = "vocal.mp3", durationSec = 20f, bpm = 120f, dropSec = 6f,
+            cutCues = listOf(
+                MusicalCutCue(2.80f, CutCueTier.S_CLIMAX, "vocal_surge", 0.95f),
+                MusicalCutCue(5.90f, CutCueTier.A_PHRASE, "vocal_gap", 0.85f),
+                MusicalCutCue(9.00f, CutCueTier.S_CLIMAX, "drop", 1.0f)
+            )
+        )
+        for (mode in listOf(BeatCutMode.SMOOTH, BeatCutMode.DYNAMIC_STUTTER, BeatCutMode.DRUM_HITS)) {
+            val doc = TimelineDoc(clips = clips, targetDurationSec = 9, beatCutMode = mode, musicPlan = MusicPlan(musicItem = song))
+            val res = BeatCutPlannerV7.planGlobalBeatCuts(doc, listOf(song), 9f)
+            assertTrue("Mode $mode must align cuts onto vocal_surge & vocal_gap!", res.alignedCuts >= 2)
+            assertTrue("Mode $mode cut 1 must snap to vocal_surge @ 2.80s (got ${res.timeline.clips[0].playDurationSec})", abs(res.timeline.clips[0].playDurationSec - 2.80f) <= 0.06f)
+        }
+    }
+
+    @Test
+    fun testV13_TransitionVisualPeakCompensationZeroDisagreementWithSelfReview() {
+        val clips = listOf(
+            TimelineClip(selectId = "t1", videoId = "vt1", uri = dummyUri, displayName = "t1", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, transitionIn = "hard_cut"),
+            TimelineClip(selectId = "t2", videoId = "vt2", uri = dummyUri, displayName = "t2", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, transitionIn = "cross_dissolve", transitionDurSec = 0.60f),
+            TimelineClip(selectId = "t3", videoId = "vt3", uri = dummyUri, displayName = "t3", sourceDurationSec = 8f, inSec = 0f, outSec = 3f, transitionIn = "blend_whip_left", transitionDurSec = 0.60f)
+        )
+        val song = MusicItem(
+            id = "m_tr", uri = dummyUri, displayName = "tr.mp3", durationSec = 20f, bpm = 120f, dropSec = 6f,
+            cutCues = listOf(
+                MusicalCutCue(3.00f, CutCueTier.S_CLIMAX, "drop", 1.0f),
+                MusicalCutCue(6.00f, CutCueTier.S_CLIMAX, "vocal_surge", 1.0f),
+                MusicalCutCue(9.00f, CutCueTier.A_PHRASE, "phrase", 0.9f)
+            )
+        )
+        val doc = TimelineDoc(clips = clips, targetDurationSec = 9, musicPlan = MusicPlan(musicItem = song))
+        val planned = BeatCutPlannerV7.planGlobalBeatCuts(doc, listOf(song), 9f)
+        val (_, report) = SelfReviewEngineV7.evaluateDiagnostics(planned.timeline, listOf(song), 9f)
+        assertTrue("SelfReviewEngineV7 must agree <=35ms with BeatCutPlannerV7 on transition visual peaks! Got ${report.avgCutErrorMs}ms", report.avgCutErrorMs <= 35)
+    }
+
+    @Test
+    fun testV13_StrictChronologicalCloserNeverCausesCrossChapterTeleport() {
+        val t0 = 1737526200000L
+        // Chapter 1 (outdoor day), Chapter 2 (indoor dark labeled NIGHT at 13:00!), Chapter 3 (1 wide + 1 shaky selfie at tail)
+        val clips = listOf(
+            SelectClip(id = "c1", videoId = "v1", uri = dummyUri, displayName = "1", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, capturedAtMs = t0, dayIndex = 1, sceneGroupId = 1, colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE, qualityScore = 0.8f, summary = "1"),
+            SelectClip(id = "c2", videoId = "v2", uri = dummyUri, displayName = "2", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, capturedAtMs = t0 + 60_000L, dayIndex = 1, sceneGroupId = 2, lightingMood = com.travelaieditor.nativeapp.model.LightingMood.NIGHT, captureHourOfDay = 13, colorTag = ColorTag.GREEN, rollType = "B", shotScale = ShotScale.WIDE, qualityScore = 0.82f, summary = "2"),
+            SelectClip(id = "c3", videoId = "v3", uri = dummyUri, displayName = "3", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, capturedAtMs = t0 + 120_000L, dayIndex = 1, sceneGroupId = 3, colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.MEDIUM, hasPeople = true, qualityScore = 0.78f, summary = "3"),
+            SelectClip(id = "c4", videoId = "v4", uri = dummyUri, displayName = "4", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, capturedAtMs = t0 + 180_000L, dayIndex = 1, sceneGroupId = 3, colorTag = ColorTag.YELLOW, rollType = "A", shotScale = ShotScale.CLOSE_UP, hasPeople = true, motionScore = 0.65f, qualityScore = 0.75f, summary = "4")
+        )
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = clips,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.5f,
+            targetClipCount = 4,
+            highlightOrderBias = 0.25f
+        )
+        for (i in 1 until plan.orderedClips.size) {
+            assertTrue(
+                "Strict chronological mode must NEVER regress sceneGroupId (${plan.orderedClips[i - 1].sceneGroupId} -> ${plan.orderedClips[i].sceneGroupId})!",
+                plan.orderedClips[i].sceneGroupId >= plan.orderedClips[i - 1].sceneGroupId
+            )
+        }
+    }
+
+    @Test
+    fun testV13_OcrGibberishFilterRejectsMixedNoiseAndKeepsRealSigns() {
+        assertEquals("", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("2rーと"))
+        assertEquals("", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("ギネきは等決京で"))
+        assertEquals("通天閣本通", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("通天閣本通"))
+        assertEquals("伏見稲荷大社", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("伏見稲荷大社"))
+        assertEquals("OSAKA SHINSEKAI", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("OSAKA SHINSEKAI"))
+    }
+
+    @Test
+    fun testV13_ListenToMusicNarrativePlacesHeroAtRealChorusTime() {
+        val clips = (1..8).map { i ->
+            SelectClip(
+                id = "m$i", videoId = "vm$i", uri = dummyUri, displayName = "c$i",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = i,
+                colorTag = if (i == 8) ColorTag.RED else ColorTag.BLUE,
+                rollType = "B",
+                qualityScore = if (i == 8) 0.99f else if (i == 7) 0.96f else 0.65f,
+                highlightScore = if (i == 8) 0.99f else if (i == 7) 0.96f else 0.65f,
+                aestheticScore = if (i == 8) 0.99f else if (i == 7) 0.96f else 0.65f,
+                summary = "c$i"
+            )
+        }
+        // Song whose chorus drops EARLY at 10s inside a 40s target video (chorusCenterFrac = 0.25 -> index 2!)
+        val earlyChorusSong = MusicItem(
+            id = "early_c", uri = dummyUri, displayName = "early.mp3", durationSec = 120f, bpm = 125f, dropSec = 10f,
+            sections = listOf(
+                com.travelaieditor.nativeapp.model.MusicSection("intro", 0f, 10f, 0.3f, 0.1f),
+                com.travelaieditor.nativeapp.model.MusicSection("chorus", 10f, 26f, 0.9f, 0.8f)
+            )
+        )
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = clips,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.0f,
+            targetClipCount = 8,
+            highlightOrderBias = 0.85f, // High-impact music-driven highlight mode
+            musicItem = earlyChorusSong,
+            musicStartOffsetSec = 0f,
+            targetDurationSec = 40f
+        )
+        // #1 hero ("m8") goes to Hook index 0, #2 climax hero ("m7") must land at index 2 (10s/40s = 25% * 8 = 2)!
+        assertEquals("Climax hero must land on early chorus slot index 2!", "m7", plan.orderedClips[2].id)
+    }
+
+    @Test
+    fun testV13_SelfReviewFaultPairScalpelFixesHeadYawWhiplash() {
+        val clips = listOf(
+            TimelineClip(selectId = "y1", videoId = "vy1", uri = dummyUri, displayName = "y1", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, shotScale = ShotScale.WIDE, sceneGroupId = 1, aestheticScore = 0.8f, headYawDeg = 35f),
+            TimelineClip(selectId = "y2", videoId = "vy2", uri = dummyUri, displayName = "y2", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, shotScale = ShotScale.CLOSE_UP, sceneGroupId = 1, aestheticScore = 0.65f, headYawDeg = -38f),
+            TimelineClip(selectId = "y3", videoId = "vy3", uri = dummyUri, displayName = "y3", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, shotScale = ShotScale.WIDE, sceneGroupId = 1, aestheticScore = 0.82f, headYawDeg = 10f)
+        )
+        val bench = listOf(
+            SelectClip(
+                id = "smooth_yaw", videoId = "vsmooth", uri = dummyUri, displayName = "smooth",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.YELLOW, rollType = "A", shotScale = ShotScale.MEDIUM,
+                qualityScore = 0.88f, highlightScore = 0.88f, aestheticScore = 0.88f,
+                headYawDeg = 18f, summary = "smooth"
+            )
+        )
+        val out = SelfReviewEngineV7.runClosedLoopReview(
+            initialDoc = TimelineDoc(clips = clips, targetDurationSec = 9),
+            allSelects = bench,
+            musicList = emptyList(),
+            targetSec = 9f,
+            maxRounds = 10
+        )
+        assertEquals("Scalpel must replace offending opposite-yaw clip #2 with smooth-yaw bench clip!", "smooth_yaw", out.timeline.clips[1].selectId)
+    }
+
+    @Test
+    fun testV13_Bundled192ConceptClipBankAndNewModelAssetsExist() {
+        val modelsDir = java.io.File("src/main/assets/models")
+        val poseFile = java.io.File(modelsDir, "pose_landmarker_lite.task")
+        val segFile = java.io.File(modelsDir, "selfie_segmenter.tflite")
+        val binFile = java.io.File(modelsDir, "clip_concepts.bin")
+        assertTrue("pose_landmarker_lite.task must exist (>5MB)", poseFile.exists() && poseFile.length() > 5_000_000L)
+        assertTrue("selfie_segmenter.tflite must exist (>200KB)", segFile.exists() && segFile.length() > 200_000L)
+        assertTrue("clip_concepts.bin must exist", binFile.exists())
+        val bb = java.nio.ByteBuffer.wrap(binFile.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val nConcepts = bb.int
+        val dim = bb.int
+        assertEquals("MobileCLIP2 v13 bank must contain 192 scene+critic concepts!", 192, nConcepts)
+        assertEquals(512, dim)
+    }
 }

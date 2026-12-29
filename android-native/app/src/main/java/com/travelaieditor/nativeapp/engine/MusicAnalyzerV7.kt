@@ -98,12 +98,17 @@ object MusicAnalyzerV7 {
         }
 
         val t0 = System.currentTimeMillis()
-        val frames = decodePcmTo20msFrames(context, uri, durSec)
-        val core = analyzeFrames(frames, durSec)
+        val (frames, bgmSample16k) = decodePcmTo20msFrames(context, uri, durSec)
+        // v13.0 Run YAMNet (BGM Genre Detection) + Silero VAD (Instrumental vs True Singing Voice Confirmation)!
+        val bgmYamnet = if (bgmSample16k.size >= 3200) OnDeviceNeuralSuite.classifyAudioYamnet(context, bgmSample16k, 16000) else OnDeviceNeuralSuite.YamnetResult()
+        val bgmVad = if (bgmSample16k.size >= 1024) OnDeviceNeuralSuite.scanContinuousSpeechVad(context, bgmSample16k) else OnDeviceNeuralSuite.VadScanResult()
+        val isInstrumentalLikely = bgmSample16k.size >= 8000 && bgmVad.maxProb < 0.28f && bgmYamnet.musicGenreHint != "vocal_pop"
+        val core = analyzeFrames(frames, durSec, suppressFalseInstrumentVocal = isInstrumentalLikely)
+        val genreTag = bgmYamnet.musicGenreHint.ifBlank { if (isInstrumentalLikely) "instrumental" else "vocal_pop" }
         AiRuntimeTelemetry.recordSuccess(
             "music_v7",
             System.currentTimeMillis() - t0,
-            "${core.bpm.toInt()}BPM · ${core.cutCues.size}切點 · ${core.pauseStutterPoints.size}頓點"
+            "${core.bpm.toInt()}BPM · $genreTag · ${core.cutCues.size}切點"
         )
 
         val item = MusicItem(
@@ -133,7 +138,8 @@ object MusicAnalyzerV7 {
             lufsCurve = core.lufsCurve,
             cutCues = core.cutCues,
             sections = core.sections,
-            analysisVersion = 7
+            musicGenreHint = genreTag,
+            analysisVersion = AnalysisCacheStore.CACHE_SCHEMA_VERSION
         )
         AnalysisCacheStore.saveMusicCache(context, fingerprint, item)
         item
@@ -142,7 +148,11 @@ object MusicAnalyzerV7 {
     /**
      * Pure Kotlin DSP core — 100% JVM unit-testable without Android MediaCodec!
      */
-    fun analyzeFrames(frames: List<FrameFeatures>, durationSec: Float): CoreMusicAnalysis {
+    fun analyzeFrames(
+        frames: List<FrameFeatures>,
+        durationSec: Float,
+        suppressFalseInstrumentVocal: Boolean = false
+    ): CoreMusicAnalysis {
         val durSec = durationSec.coerceAtLeast(10f)
         if (frames.size < 50) {
             return buildFallbackAnalysis(durSec)
@@ -218,7 +228,8 @@ object MusicAnalyzerV7 {
             ((kickFlux[i] / maxKick) * 0.62f + (snareFlux[i] / maxSnare) * 0.38f).coerceIn(0f, 1f)
         }
         val normLufs = FloatArray(n) { i -> (lufsSmooth[i] / maxLufs).coerceIn(0f, 1f) }
-        val normVocal = FloatArray(n) { i -> (vocalRaw[i] / maxVocal).coerceIn(0f, 1f) }
+        val vocalScale = if (suppressFalseInstrumentVocal) 0.42f else 1.0f
+        val normVocal = FloatArray(n) { i -> ((vocalRaw[i] / maxVocal) * vocalScale).coerceIn(0f, 1f) }
         val normPitch = FloatArray(n) { i -> (pitchRaw[i] / maxPitch).coerceIn(0f, 1f) }
 
         // 2. Real Transient Peak Picking (20ms precision, adaptive local threshold, 140ms refractory)
@@ -818,8 +829,10 @@ object MusicAnalyzerV7 {
         return out
     }
 
-    private fun decodePcmTo20msFrames(context: Context, uri: Uri, maxDurSec: Float): List<FrameFeatures> {
+    private fun decodePcmTo20msFrames(context: Context, uri: Uri, maxDurSec: Float): Pair<List<FrameFeatures>, FloatArray> {
         val frames = mutableListOf<FrameFeatures>()
+        val bgm16k = FloatArray(16000 * 6)
+        var bgm16kIdx = 0
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -835,11 +848,13 @@ object MusicAnalyzerV7 {
                     break
                 }
             }
-            if (audioTrack < 0 || format == null) return frames
+            if (audioTrack < 0 || format == null) return frames to FloatArray(0)
             extractor.selectTrack(audioTrack)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return frames
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return frames to FloatArray(0)
             val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
             val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
+            val dsStep = (sampleRate / 16000).coerceAtLeast(1)
+            val sampleWindowStart = (sampleRate * min(10f, maxDurSec * 0.25f)).toLong()
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -912,6 +927,9 @@ object MusicAnalyzerV7 {
                             midSq += mid * mid
                             highSq += high * high
 
+                            if (totalSamples >= sampleWindowStart && (totalSamples % dsStep == 0L) && bgm16kIdx < bgm16k.size) {
+                                bgm16k[bgm16kIdx++] = s
+                            }
                             if ((fCnt and 3) == 0 && pIdx < pitchBuf.size) {
                                 pitchBuf[pIdx++] = mid
                             }
@@ -946,7 +964,7 @@ object MusicAnalyzerV7 {
             runCatching { codec?.stop(); codec?.release() }
             runCatching { extractor.release() }
         }
-        return frames
+        return frames to (if (bgm16kIdx > 0) bgm16k.copyOf(bgm16kIdx) else FloatArray(0))
     }
 
     /** Fast autocorrelation F0 proxy on downsampled mid-band (~11kHz) in human singing range 160Hz..700Hz */

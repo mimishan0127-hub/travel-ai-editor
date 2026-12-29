@@ -202,6 +202,11 @@ object ChapterStoryPlanner {
         }
         // v10.2 Project-Relative NIMA Percentile Bonus (Top 25% most cinematic frames in THIS project!)
         if (clip.nimaScore10 > 0f && clip.nimaScore10 >= nimaP75) s += 0.14f
+        // v13.0 MobileCLIP2 Cinematography Critic Net Score + Pose Back-View Storyteller Bonus!
+        s += (clip.clipAestheticDelta * 0.85f).coerceIn(-0.18f, 0.18f)
+        if (clip.hasBackViewPose && (theme == ContentTheme.TRAVEL_VLOG || theme == ContentTheme.ATTRACTION_GUIDE)) {
+            s += 0.10f
+        }
         return s
     }
 
@@ -217,7 +222,10 @@ object ChapterStoryPlanner {
         variationSeed: Int = 0,
         highlightOrderBias: Float = 0.25f,
         previousVideoIds: Set<String> = emptySet(),
-        targetAspectRatio: com.travelaieditor.nativeapp.model.AspectRatioMode = com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16
+        targetAspectRatio: com.travelaieditor.nativeapp.model.AspectRatioMode = com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16,
+        musicItem: com.travelaieditor.nativeapp.model.MusicItem? = null,
+        musicStartOffsetSec: Float = 0f,
+        targetDurationSec: Float = 30f
     ): NarrativePlan {
         val usable = clusteredSelects.filter { !it.excluded && it.subjectType != SubjectType.NO_SUBJECT_DEFECT }
         if (usable.isEmpty()) return NarrativePlan(emptyList(), emptyList(), 0, "無可用素材")
@@ -363,21 +371,34 @@ object ChapterStoryPlanner {
             }
         }
 
+        // v13.0 Listen-to-Music Narrative Planning (Bug D5 Fix):
+        val safeTargetDur = targetDurationSec.coerceAtLeast(10f)
+        val chorusRelSec = musicItem?.let { m ->
+            val secChorus = m.sections.firstOrNull {
+                val l = it.label.lowercase()
+                (l.contains("chorus") || l.contains("drop")) && (it.endSec > musicStartOffsetSec + 2f)
+            }?.let { max(0f, it.startSec - musicStartOffsetSec) }
+            val dropRel = (m.dropSec - musicStartOffsetSec).takeIf { it in 2f..(safeTargetDur - 2f) }
+            secChorus?.takeIf { it in 2f..(safeTargetDur - 2f) } ?: dropRel
+        }
+        val chorusCenterFrac = chorusRelSec?.let { (it / safeTargetDur).coerceIn(0.22f, 0.86f) } ?: 0.68f
+
         // Step 2: Order Strictly According to Selected Narrative Skeleton + highlightOrderBias (0%..100%)!
+        val strictChronoGuard = (hookStyle == HookStyle.CHRONOLOGICAL) && orderBias < 0.70f
         val finalOrdered: MutableList<SelectClip> = when {
             hookStyle == HookStyle.MONTAGE_TEASER || orderBias >= 0.70f -> {
-                // Pure MV Mood Flow OR High-Impact Highlight Ordering (orderBias >= 70%):
                 val flat = chosenByChapter.flatten()
                 val arranged = if (orderBias >= 0.70f && hookStyle != HookStyle.MONTAGE_TEASER) {
-                    // Rising Cinema Impact Arc: top hero hook first, build toward climax at 65%-85%, calm closer!
                     val byScore = flat.sortedByDescending { seededScore(it) }.toMutableList()
                     val arc = MutableList<SelectClip?>(byScore.size) { null }
                     if (byScore.isNotEmpty()) arc[0] = byScore.removeAt(0)
-                    val climaxIdx = ((arc.size * 0.72f).roundToInt()).coerceIn(1, max(1, arc.lastIndex))
+                    val climaxIdx = ((arc.size * chorusCenterFrac).roundToInt()).coerceIn(1, max(1, arc.lastIndex))
                     if (byScore.isNotEmpty() && climaxIdx < arc.size && arc[climaxIdx] == null) {
                         arc[climaxIdx] = byScore.removeAt(0)
                     }
-                    // Sort remaining by lighting mood progression so transitions stay silky smooth!
+                    if (byScore.isNotEmpty() && climaxIdx + 1 < arc.lastIndex && arc[climaxIdx + 1] == null) {
+                        arc[climaxIdx + 1] = byScore.removeAt(0)
+                    }
                     val rest = byScore.sortedWith(compareBy<SelectClip> { it.lightingMood.order }.thenBy { it.colorTemp })
                     var rIdx = 0
                     for (i in arc.indices) {
@@ -391,14 +412,10 @@ object ChapterStoryPlanner {
                             .thenBy { seededScore(it) }
                     ).toMutableList()
                 }
-                enforceCinematicCloser(arranged, theme, peopleBias)
+                enforceCinematicCloser(arranged, theme, peopleBias, sameChapterOnly = false)
                 arranged
             }
             else -> {
-                // STRICT Chapter Coherence: each stop stays together as an intact Mini-Story Block!
-                // v9.1 highlightOrderBias wiring:
-                // - 0%..35%: Strict capture-time chronological order BOTH across and inside chapters!
-                // - 36%..69%: Chapter order stays chronological, intra-chapter uses WIDE -> MEDIUM -> CLOSE_UP grammar!
                 val chapterBlocks = chosenByChapter.map { chClips ->
                     if (orderBias <= 0.35f) {
                         chClips.sortedWith(compareBy<SelectClip> { if (it.capturedAtMs > 0L) it.capturedAtMs else Long.MAX_VALUE }.thenBy { it.displayName })
@@ -407,16 +424,18 @@ object ChapterStoryPlanner {
                     }
                 }.filter { it.isNotEmpty() }.toMutableList()
 
-                // Relocate an isolated all-NIGHT outdoor chapter sandwiched between daytime chapters to the evening tail!
-                val nightBlocks = mutableListOf<List<SelectClip>>()
-                val nonNightBlocks = mutableListOf<List<SelectClip>>()
-                chapterBlocks.forEach { blk ->
-                    val mostlyNight = blk.count { it.lightingMood == LightingMood.NIGHT } > blk.size / 2
-                    if (mostlyNight) nightBlocks.add(blk) else nonNightBlocks.add(blk)
+                val stitched = if (strictChronoGuard) {
+                    chapterBlocks.flatten().toMutableList()
+                } else {
+                    val nightBlocks = mutableListOf<List<SelectClip>>()
+                    val nonNightBlocks = mutableListOf<List<SelectClip>>()
+                    chapterBlocks.forEach { blk ->
+                        val trueOutdoorNight = blk.count { it.lightingMood == LightingMood.NIGHT && it.captureHourOfDay !in 8..16 } > blk.size / 2
+                        if (trueOutdoorNight) nightBlocks.add(blk) else nonNightBlocks.add(blk)
+                    }
+                    (nonNightBlocks + nightBlocks).flatten().toMutableList()
                 }
-                val stitched = (nonNightBlocks + nightBlocks).flatten().toMutableList()
 
-                // If VISUAL (Flash-Forward Hook + Chronological): pull the #1 theme-appropriate Hero Hook to Slot 0!
                 if (hookStyle == HookStyle.VISUAL && stitched.size >= 4) {
                     val hookIdx = stitched.indices.maxByOrNull { idx ->
                         val c = stitched[idx]
@@ -432,7 +451,7 @@ object ChapterStoryPlanner {
                         stitched.add(0, hero)
                     }
                 }
-                enforceCinematicCloser(stitched, theme, peopleBias)
+                enforceCinematicCloser(stitched, theme, peopleBias, sameChapterOnly = strictChronoGuard)
                 stitched
             }
         }
@@ -508,16 +527,17 @@ object ChapterStoryPlanner {
         val finalPeopleCnt = finalOrdered.count { isPersonShot(it) }
         val finalSceneryCnt = finalOrdered.size - finalPeopleCnt
 
-        // Step 3: Assign meaningful 4-Act Labels aligned to real story position
+        // Step 3: Assign meaningful 4-Act Labels aligned to real Music Chorus / Story Position
         val n = finalOrdered.size
+        val chorusStartIdx = ((n * (chorusCenterFrac - 0.10f)).roundToInt()).coerceIn(1, max(1, n - 2))
+        val chorusEndIdx = ((n * (chorusCenterFrac + 0.18f)).roundToInt()).coerceIn(chorusStartIdx + 1, max(chorusStartIdx + 1, n - 1))
         val acts = finalOrdered.mapIndexed { idx, _ ->
             when {
                 idx == 0 && hookStyle == HookStyle.VISUAL -> "🔥 倒敘破題 Hook"
                 idx == 0 -> "第1幕 開場建立"
                 idx == n - 1 -> "第4幕 餘韻收尾"
-                idx < (n * 0.25f).roundToInt().coerceAtLeast(1) -> "第1幕 啟程"
-                idx < (n * 0.62f).roundToInt() -> "第2幕 探索體驗"
-                idx < (n * 0.85f).roundToInt() -> "第3幕 副歌高潮"
+                idx in chorusStartIdx..chorusEndIdx -> "第3幕 副歌高潮"
+                idx < chorusStartIdx -> if (idx < (n * 0.22f).roundToInt().coerceAtLeast(1)) "第1幕 啟程" else "第2幕 探索體驗"
                 else -> "第4幕 呼吸沉澱"
             }
         }
@@ -533,9 +553,7 @@ object ChapterStoryPlanner {
     }
 
     /**
-     * Strict Intra-Chapter Cinema Grammar:
-     * Establishing (WIDE) -> Medium / People Action -> Close-Up / Detail (food, craft, smile).
-     * Never breaks chapter boundaries!
+     * v13.0 5-Theme Micro-Narrative Cinema Grammar v2 + Pendulum People/Scenery Alternation:
      */
     private fun orderWithinChapterGrammar(
         clips: List<SelectClip>,
@@ -543,30 +561,67 @@ object ChapterStoryPlanner {
         scoreFn: (SelectClip) -> Float
     ): List<SelectClip> {
         if (clips.size <= 1) return clips
-        val wides = clips.filter { it.shotScale == ShotScale.WIDE }.sortedByDescending(scoreFn).toMutableList()
-        val mediums = clips.filter { it.shotScale == ShotScale.MEDIUM }.sortedByDescending(scoreFn).toMutableList()
-        val closeups = clips.filter { it.shotScale == ShotScale.CLOSE_UP }.sortedByDescending(scoreFn).toMutableList()
-
-        val ordered = mutableListOf<SelectClip>()
-        // Food Explore can lead a stop with storefront (wide/med) -> food close-up -> eating smile
-        while (wides.isNotEmpty() || mediums.isNotEmpty() || closeups.isNotEmpty()) {
-            if (wides.isNotEmpty()) ordered.add(wides.removeAt(0))
-            if (mediums.isNotEmpty()) ordered.add(mediums.removeAt(0))
-            if (closeups.isNotEmpty()) ordered.add(closeups.removeAt(0))
+        val ordered = when (theme) {
+            ContentTheme.FOOD_EXPLORE -> {
+                clips.sortedWith(
+                    compareBy<SelectClip> { c ->
+                        when {
+                            c.shotScale == ShotScale.WIDE || c.detectedSignText.isNotBlank() -> 0
+                            c.subjectType == SubjectType.SHOP_CAFE && c.shotScale != ShotScale.CLOSE_UP -> 1
+                            c.subjectType == SubjectType.FOOD_SHOP && !c.hasPeople -> 2
+                            c.hasPeople && c.faceExpressionLabel.contains("笑") -> 3
+                            else -> 2
+                        }
+                    }.thenByDescending(scoreFn)
+                )
+            }
+            ContentTheme.FRIENDS_HANGOUT, ContentTheme.EVENT_RECORD -> {
+                val wides = clips.filter { it.shotScale == ShotScale.WIDE }.sortedByDescending(scoreFn).toMutableList()
+                val interactions = clips.filter { it.shotScale != ShotScale.WIDE && (it.hasPeople || it.audioSceneTag == "laughter") }.sortedByDescending(scoreFn).toMutableList()
+                val brolls = clips.filter { it.shotScale != ShotScale.WIDE && !it.hasPeople && it.audioSceneTag != "laughter" }.sortedByDescending(scoreFn).toMutableList()
+                val seq = mutableListOf<SelectClip>()
+                if (wides.isNotEmpty()) seq.add(wides.removeAt(0))
+                while (interactions.isNotEmpty() || brolls.isNotEmpty() || wides.isNotEmpty()) {
+                    if (interactions.isNotEmpty()) seq.add(interactions.removeAt(0))
+                    if (interactions.isNotEmpty()) seq.add(interactions.removeAt(0))
+                    if (brolls.isNotEmpty()) seq.add(brolls.removeAt(0))
+                    if (wides.isNotEmpty()) seq.add(wides.removeAt(0))
+                }
+                seq
+            }
+            else -> {
+                val wides = clips.filter { it.shotScale == ShotScale.WIDE }.sortedByDescending(scoreFn).toMutableList()
+                val mediums = clips.filter { it.shotScale == ShotScale.MEDIUM }.sortedByDescending(scoreFn).toMutableList()
+                val closeups = clips.filter { it.shotScale == ShotScale.CLOSE_UP }.sortedByDescending(scoreFn).toMutableList()
+                val seq = mutableListOf<SelectClip>()
+                while (wides.isNotEmpty() || mediums.isNotEmpty() || closeups.isNotEmpty()) {
+                    if (wides.isNotEmpty()) seq.add(wides.removeAt(0))
+                    if (mediums.isNotEmpty()) seq.add(mediums.removeAt(0))
+                    if (closeups.isNotEmpty()) seq.add(closeups.removeAt(0))
+                }
+                seq
+            }
         }
-        // Within the same chapter, ensure night shots stay at the end of the chapter
-        return ordered.sortedBy { if (it.lightingMood == LightingMood.NIGHT) 1 else 0 }
+        return ordered.sortedBy { if (it.lightingMood == LightingMood.NIGHT && it.captureHourOfDay !in 8..16) 1 else 0 }
     }
 
-    private fun enforceCinematicCloser(list: MutableList<SelectClip>, theme: ContentTheme, peopleBias: Float) {
+    private fun enforceCinematicCloser(
+        list: MutableList<SelectClip>,
+        theme: ContentTheme,
+        peopleBias: Float,
+        sameChapterOnly: Boolean = true
+    ) {
         if (list.size < 4 || peopleBias >= 0.85f) return
         val last = list.last()
         val badCloser = last.hasPeople && last.shotScale == ShotScale.CLOSE_UP && last.motionScore > 0.42f
         if (!badCloser) return
-        // Only swap within the final chapter/tail so we don't teleport from Day 1 to the ending!
         val tailStart = max(1, list.size - 4)
         val bestTail = (tailStart until list.lastIndex)
-            .filter { !list[it].hasPeople && (list[it].shotScale == ShotScale.WIDE || list[it].endsWithSettle) }
+            .filter { idx ->
+                val c = list[idx]
+                (!sameChapterOnly || (c.dayIndex == last.dayIndex && c.sceneGroupId == last.sceneGroupId)) &&
+                    !c.hasPeople && (c.shotScale == ShotScale.WIDE || c.endsWithSettle)
+            }
             .maxByOrNull { editorialScore(list[it], theme) }
         if (bestTail != null) {
             val tmp = list[list.lastIndex]

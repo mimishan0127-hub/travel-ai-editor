@@ -371,7 +371,7 @@ object EditorBrain {
     /**
      * v7.0 Manual 1-click Beat-Snap alignment: delegates directly to BeatCutPlannerV7 Global DP Engine!
      */
-    fun snapTimelineToBeats(doc: TimelineDoc, toleranceSec: Float = 0.62f, learnedCutOffsetSec: Float = 0f): Pair<TimelineDoc, Int> {
+    fun snapTimelineToBeats(doc: TimelineDoc, learnedCutOffsetSec: Float = 0f): Pair<TimelineDoc, Int> {
         val music = doc.musicPlan.musicItem
         if (doc.clips.isEmpty() || (music == null && doc.musicPlan.segments.isEmpty())) return doc to 0
         val musicList = listOfNotNull(music)
@@ -452,7 +452,10 @@ object EditorBrain {
             variationSeed = current.variationSeed,
             highlightOrderBias = current.highlightOrderBias,
             previousVideoIds = prevSoftVideoIds,
-            targetAspectRatio = current.aspectRatio
+            targetAspectRatio = current.aspectRatio,
+            musicItem = music,
+            musicStartOffsetSec = current.musicPlan.startOffsetSec,
+            targetDurationSec = targetSec
         )
 
         // ===== STAGE 2: 建置時間軸＋Auto-Remix＋轉場策略 =====
@@ -575,6 +578,10 @@ object EditorBrain {
                 captureFps = sel.captureFps,
                 isHdr10Bit = sel.isHdr10Bit,
                 geoSpotName = sel.geoSpotName,
+                headYawDeg = sel.headYawDeg,
+                subjectTopY = sel.subjectTopY,
+                isBacklitDarkSubject = sel.isBacklitDarkSubject,
+                exposure = if (sel.isBacklitDarkSubject) 0.08f else 0f,
                 thumbnail = sel.thumbnail
             )
         }.toMutableList()
@@ -623,8 +630,8 @@ object EditorBrain {
             }
         }
 
-        // ===== STAGE 4-6: v12.0 雙軌短板木桶 20 輪衝刺 95+ 分閉環自評 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v12.0 雙軌短板 20輪進化自評", "目標 95+ 分｜雙軌平行搜索、短板靶向優化、60fps慢動作與核外呼吸微調..."))
+        // ===== STAGE 4-6: v13.0 13大模組全艦隊 12維病灶手術刀 20輪衝刺 95+ 分閉環自評 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v13.0 全艦隊12維病灶手術刀自評", "目標 95+ 分｜雙軌搜索、病灶定位手術刀、副歌對位與視線順接..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -639,7 +646,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v12.0 導演審片完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v13.0 導演審片完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -647,7 +654,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v12.0 雙軌短板閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v13.0 13引擎閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

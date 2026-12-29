@@ -122,7 +122,9 @@ object VideoExporter {
                 Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
             )
         )
-        // 2. Burn-in Reels multi-layer text overlays + optional opening title (skipped if cleanNoText)
+        // 2. Burn-in Reels multi-layer text overlays + optional opening title (v13.0 Face/Pose-Aware Safe Title Zone!)
+        val firstClipHighHead = doc.clips.firstOrNull()?.let { it.hasPeople && it.subjectTopY in 0.01f..0.27f } == true
+        val safeOpeningTitleY = if (firstClipHighHead) 78f else 14f
         val effectiveOverlays = if (cleanNoText) emptyList() else buildList {
             addAll(doc.overlays)
             if (doc.subtitleMode != SubtitleMode.OFF && doc.openingTitle.isNotBlank()) {
@@ -135,7 +137,7 @@ object VideoExporter {
                         colorHex = 0xFFFFFFFF,
                         bgStyle = "shadow",
                         posXPct = 50f,
-                        posYPct = 14f,
+                        posYPct = safeOpeningTitleY,
                         bold = true
                     )
                 )
@@ -237,10 +239,12 @@ object VideoExporter {
                     else -> 0f
                 }
             } else 0f
-            val effExposure = (clip.exposure + autoExpNudge).coerceIn(-0.45f, 0.45f)
+            val backlitFill = if (clip.isBacklitDarkSubject) 0.05f else 0f
+            val effExposure = (clip.exposure + autoExpNudge + backlitFill).coerceIn(-0.45f, 0.45f)
             val effWarmth = (clip.warmth + autoWarmNudge).coerceIn(-0.45f, 0.45f)
+            val effLutIntensity = if (clip.isHdr10Bit) (doc.lutIntensity * 0.85f) else doc.lutIntensity
 
-            if (!isStaticCard && (doc.lutIntensity > 0.02f ||
+            if (!isStaticCard && (effLutIntensity > 0.02f ||
                 kotlin.math.abs(effExposure) > 0.01f ||
                 kotlin.math.abs(clip.contrast) > 0.01f ||
                 kotlin.math.abs(effWarmth) > 0.01f)
@@ -248,7 +252,7 @@ object VideoExporter {
                 perClipVideoEffects.add(
                     LutGlEffect(
                         lutIndex = lutPreset.shaderIdx,
-                        intensity = doc.lutIntensity,
+                        intensity = effLutIntensity,
                         exposure = effExposure,
                         contrast = clip.contrast,
                         warmth = effWarmth

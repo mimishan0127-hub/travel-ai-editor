@@ -411,12 +411,23 @@ object MusicAnalyzerV7 {
             // Local 2-second baseline (100 frames) to separate SUDDEN big impacts from steady background pulse!
             val baseImpact = avgSlice(fullBandImpact, max(0, i - 50), min(n - 1, i + 50)).coerceAtLeast(0.05f)
             val curImp = fullBandImpact[i]
-            if (curImp >= 0.34f && curImp >= baseImpact * 1.95f &&
-                curImp >= fullBandImpact[i - 1] && curImp >= fullBandImpact[i + 1] &&
-                curImp >= fullBandImpact[i - 2] && curImp >= fullBandImpact[i + 2] &&
-                tSec - lastBigHitT >= 1.4f
-            ) {
-                val ratioScore = ((curImp / baseImpact - 1.5f) * 0.25f + curImp * 0.72f).coerceIn(0.68f, 1.0f)
+            val isLocalPeak = curImp >= fullBandImpact[i - 1] && curImp >= fullBandImpact[i + 1] &&
+                curImp >= fullBandImpact[i - 2] && curImp >= fullBandImpact[i + 2]
+            // Standard contrast big-hit (verse -> chorus / quiet -> loud explosion)
+            val stdBigHit = curImp >= 0.34f && curImp >= baseImpact * 1.90f && isLocalPeak
+            // v14.3 Loud-Wall Accent Detector: inside continuously loud final choruses / outros (normLufs >= 0.62),
+            // detects crash cymbals + strong kick accents (> 1.46x local high/low burst) so the 2nd half NEVER loses punch!
+            val loudWallHit = if (!stdBigHit && normLufs[i] >= 0.62f && isLocalPeak) {
+                val crashBurst = (snareFlux[i] / maxSnare) * 0.55f + (kickFlux[i] / maxKick) * 0.45f
+                val localOnsetBase = avgSlice(onsetStrength, max(0, i - 35), min(n - 1, i + 35)).coerceAtLeast(0.08f)
+                crashBurst >= 0.46f && onsetStrength[i] >= localOnsetBase * 1.46f
+            } else false
+            if ((stdBigHit || loudWallHit) && tSec - lastBigHitT >= 1.4f) {
+                val ratioScore = if (stdBigHit) {
+                    ((curImp / baseImpact - 1.45f) * 0.25f + curImp * 0.72f).coerceIn(0.68f, 1.0f)
+                } else {
+                    (0.76f + onsetStrength[i] * 0.22f).coerceIn(0.76f, 0.98f)
+                }
                 bigHitScored.add(tSec to ratioScore)
                 lastBigHitT = tSec
             }
@@ -814,10 +825,10 @@ object MusicAnalyzerV7 {
     }
 
     /**
-     * v14.2 Phase-Locked Beat Grid Refinement:
-     * Prevents beat phase drift during loud distorted-guitar / dense-synth walls by checking if the
-     * song has a steady tempo grid; if so, locks global phase and snaps each beat within ±40ms (±2 frames)
-     * to the sharpest real transient! Preserves natural rubato on live/acoustic tracks.
+     * v14.3 Segmented Phase-Locked Beat Grid Refinement:
+     * Prevents BOTH short-term guitar-wall jitter AND long-song (2-4 min) cumulative tempo drift!
+     * Re-anchors local phase every 16 beats (4 bars) against real drum onsets within ±4 frames (±80ms),
+     * then snaps each individual beat within ±2 frames (±40ms) to the sharpest real transient!
      */
     private fun refinePhaseLockedBeatGrid(
         dpBeats: List<Int>,
@@ -832,22 +843,40 @@ object MusicAnalyzerV7 {
         // If tempo varies widely (rubato solo piano/flute), keep DP's flexible tracking!
         if (stdI / meanI > 0.16f) return dpBeats
         val step = meanI.coerceIn(periodFrames * 0.92f, periodFrames * 1.08f)
-        // Find global phase 0..step-1 maximizing onset correlation across the entire track
         val phaseCount = step.roundToInt().coerceAtLeast(10)
-        val bestPhase = (0 until phaseCount).maxByOrNull { ph ->
+        // Initial phase from the first ~32 beats
+        val initHorizon = min(n, (step * 32f).roundToInt())
+        var curPhase = (0 until phaseCount).maxByOrNull { ph ->
             var sum = 0f
             var f = ph.toFloat()
-            while (f < n) {
+            while (f < initHorizon) {
                 val idx = f.roundToInt().coerceIn(0, n - 1)
                 val peak = max(onset[idx], max(onset[(idx - 1).coerceAtLeast(0)], onset[(idx + 1).coerceAtMost(n - 1)]))
                 sum += peak
                 f += step
             }
             sum
-        } ?: 0
+        }?.toFloat() ?: 0f
+
         val locked = mutableListOf<Int>()
-        var f = bestPhase.toFloat()
+        var f = curPhase
+        var beatCount = 0
         while (f < n) {
+            // Every 16 beats (4 bars), re-lock local phase over the next 16 beats to kill cumulative 3-4 min drift!
+            if (beatCount > 0 && beatCount % 16 == 0) {
+                val segEnd = min(n.toFloat(), f + step * 16f)
+                val bestShift = (-4..4).maxByOrNull { sh ->
+                    var sum = 0f
+                    var sf = f + sh
+                    while (sf < segEnd) {
+                        val idx = sf.roundToInt().coerceIn(0, n - 1)
+                        sum += max(onset[idx], max(onset[(idx - 1).coerceAtLeast(0)], onset[(idx + 1).coerceAtMost(n - 1)]))
+                        sf += step
+                    }
+                    sum
+                } ?: 0
+                f += bestShift.toFloat()
+            }
             val center = f.roundToInt().coerceIn(0, n - 1)
             val lo = (center - 2).coerceAtLeast(0)
             val hi = (center + 2).coerceAtMost(n - 1)
@@ -856,6 +885,7 @@ object MusicAnalyzerV7 {
                 locked.add(snapped)
             }
             f += step
+            beatCount++
         }
         return if (locked.size >= 4) locked else dpBeats
     }

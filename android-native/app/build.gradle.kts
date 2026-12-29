@@ -11,8 +11,8 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 143
-        versionName = "14.2.0"
+        versionCode = 144
+        versionName = "14.3.0"
         ndk {
             // All modern flagship & mid-range Android devices (Snapdragon, Dimensity, Tensor, Exynos)
             abiFilters += listOf("arm64-v8a")

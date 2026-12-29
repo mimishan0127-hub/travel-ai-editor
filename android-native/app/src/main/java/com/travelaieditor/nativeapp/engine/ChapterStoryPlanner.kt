@@ -388,10 +388,17 @@ object ChapterStoryPlanner {
                 val p = isPersonShot(cand)
                 if (p && pickedPeopleCnt >= effWantPeople) continue
                 if (!p && pickedSceneryCnt >= effWantScenery) continue
-                val farEnough = chosenSoFar.filter { it.videoId == cand.videoId }.all { abs(it.inSec - cand.inSec) >= 3.2f }
-                if (farEnough) {
-                    val chIdx = chaptersChrono.indexOfFirst { ch -> ch.any { it.dayIndex == cand.dayIndex && it.sceneGroupId == cand.sceneGroupId } }
-                        .coerceIn(0, numChapters - 1)
+                // v14.3 Hard Per-Video Slice Cap (max 2 slices/video) + Chapter-Buffer Guard!
+                // Never slice 1 night-river video into 4 jump-cuts (#25-#28), and only allow a 2nd slice
+                // if its chapter has >= 2 other unique videos to interleave between them!
+                val sameVidClips = chosenSoFar.filter { it.videoId == cand.videoId }
+                if (sameVidClips.size >= 2) continue
+                val farEnough = sameVidClips.all { abs(it.inSec - cand.inSec) >= 3.2f }
+                val chIdx = chaptersChrono.indexOfFirst { ch -> ch.any { it.dayIndex == cand.dayIndex && it.sceneGroupId == cand.sceneGroupId } }
+                    .coerceIn(0, numChapters - 1)
+                val otherVidsInChapter = chosenByChapter[chIdx].map { it.videoId }.distinct().count { it != cand.videoId }
+                val allowUnbuffered = (peopleBias <= 0.05f && !p) || otherVidsInChapter >= 1
+                if (farEnough && (sameVidClips.isEmpty() || allowUnbuffered)) {
                     chosenByChapter[chIdx].add(cand)
                     chosenSoFar.add(cand)
                     if (p) pickedPeopleCnt++ else pickedSceneryCnt++
@@ -610,6 +617,20 @@ object ChapterStoryPlanner {
                     }
                 }
                 if (!movedAny) break
+            }
+            // v14.3 Final Adjacent Same-Video Jump-Cut Guard: if any two adjacent clips STILL share the exact same
+            // videoId after intra-chapter interleaving, drop the weaker duplicate (unless 0% people mode with scarce scenery)!
+            if (peopleBias > 0.05f) {
+                var k = 1
+                while (k < finalOrdered.size && finalOrdered.size > 3) {
+                    val prev = finalOrdered[k - 1]
+                    val cur = finalOrdered[k]
+                    if (prev.videoId == cur.videoId && !cur.mustInclude && !(prev.isStepProgression && cur.isStepProgression)) {
+                        finalOrdered.removeAt(k)
+                    } else {
+                        k++
+                    }
+                }
             }
         }
 

@@ -144,6 +144,16 @@ private val StudioDarkColors = darkColorScheme(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // v14.3 Fullscreen Immersive Cinema Mode: hides top Android status bar for clean edge-to-edge workspace!
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 5201)
@@ -154,6 +164,16 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = BgDeep) {
                     TravelAIStudioNativeApp()
                 }
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
+                systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
             }
         }
     }
@@ -321,7 +341,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v14.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v14.3", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -867,60 +887,105 @@ private fun SelectsSubScreen(
             .let { list -> if (sortByScore) list.sortedByDescending { it.highlightScore } else list }
     }
     val peekSelect = state.selects.firstOrNull { it.id == peekSelectId }
+    var filtersExpanded by remember { mutableStateOf(false) }
+    val activeFilterCount = (if (colorFilter != null) 1 else 0) +
+        (if (aiQuickFilter != "all") 1 else 0) +
+        (if (dynamicClusterFilter != "all") 1 else 0) +
+        (if (dayFilter != 0) 1 else 0) +
+        (if (highScoreOnly) 1 else 0) +
+        (if (hideExcluded) 1 else 0)
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StudioPill(label = "全部 (${state.selects.size})", selected = colorFilter == null, onClick = { colorFilter = null })
-            ColorTag.entries.forEach { tag ->
-                StudioPill(label = tag.label, selected = colorFilter == tag, onClick = { colorFilter = tag }, accentColor = Color(tag.hex))
-            }
-        }
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(
-                "all" to "🧠全部主體",
-                "protag" to "⭐只看主角",
-                "food" to "🍜美食探店",
-                "scenery" to "🏯風景建築",
-                "sign" to "🪧含招牌字",
-                "audio" to "😄歡笑人聲"
-            ).forEach { (id, lbl) ->
+        // v14.3 Clean Collapsible Category Filter Header (collapsed by default for cleaner selects grid!)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 StudioPill(
-                    label = lbl,
-                    selected = aiQuickFilter == id,
-                    onClick = { aiQuickFilter = id },
-                    accentColor = if (id == "protag") AmberAccent else TealAccent
+                    label = if (filtersExpanded) "🏷️ 收合分類篩選 ▴" else if (activeFilterCount > 0) "🏷️ 分類篩選 ($activeFilterCount) ▾" else "🏷️ 分類篩選 ▾",
+                    selected = filtersExpanded || activeFilterCount > 0,
+                    onClick = { filtersExpanded = !filtersExpanded },
+                    accentColor = TealAccent
                 )
-            }
-        }
-        if (dynamicClusters.isNotEmpty()) {
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StudioPill(
-                    label = "🏷️ 本趟${dynamicClusters.size}子類",
-                    selected = dynamicClusterFilter == "all",
-                    onClick = { dynamicClusterFilter = "all" },
-                    accentColor = BlueAccent
-                )
-                dynamicClusters.forEach { (tagName, cnt) ->
+                if (activeFilterCount > 0) {
                     StudioPill(
-                        label = "$tagName ($cnt)",
-                        selected = dynamicClusterFilter == tagName,
-                        onClick = { dynamicClusterFilter = if (dynamicClusterFilter == tagName) "all" else tagName },
-                        accentColor = TealAccent
+                        label = "✕ 清除",
+                        selected = false,
+                        onClick = {
+                            colorFilter = null
+                            aiQuickFilter = "all"
+                            dynamicClusterFilter = "all"
+                            dayFilter = 0
+                            highScoreOnly = false
+                            hideExcluded = false
+                        },
+                        accentColor = DangerRed
                     )
                 }
             }
+            Text(
+                "顯示 ${filtered.size} / ${state.selects.size} 段",
+                fontSize = 11.sp,
+                color = MutedText,
+                fontWeight = FontWeight.Medium
+            )
         }
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StudioPill(label = "⭐ 高分 (≥70)", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
-            StudioPill(label = if (hideExcluded) "✓ 隱藏廢片" else "隱藏廢片", selected = hideExcluded, onClick = { hideExcluded = !hideExcluded }, accentColor = DangerRed)
-            StudioPill(label = if (sortByScore) "排序：高分" else "排序：時間", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
-            if (availableDays.size > 1) {
-                StudioPill(label = "全部天數", selected = dayFilter == 0, onClick = { dayFilter = 0 })
-                availableDays.forEach { d ->
-                    StudioPill(label = "Day $d", selected = dayFilter == d, onClick = { dayFilter = d }, accentColor = BlueAccent)
+        if (filtersExpanded) {
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioPill(label = "全部 (${state.selects.size})", selected = colorFilter == null, onClick = { colorFilter = null })
+                ColorTag.entries.forEach { tag ->
+                    StudioPill(label = tag.label, selected = colorFilter == tag, onClick = { colorFilter = tag }, accentColor = Color(tag.hex))
+                }
+            }
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "all" to "🧠全部主體",
+                    "protag" to "⭐只看主角",
+                    "food" to "🍜美食探店",
+                    "scenery" to "🏯風景建築",
+                    "sign" to "🪧含招牌字",
+                    "audio" to "😄歡笑人聲"
+                ).forEach { (id, lbl) ->
+                    StudioPill(
+                        label = lbl,
+                        selected = aiQuickFilter == id,
+                        onClick = { aiQuickFilter = id },
+                        accentColor = if (id == "protag") AmberAccent else TealAccent
+                    )
+                }
+            }
+            if (dynamicClusters.isNotEmpty()) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StudioPill(
+                        label = "🏷️ 本趟${dynamicClusters.size}子類",
+                        selected = dynamicClusterFilter == "all",
+                        onClick = { dynamicClusterFilter = "all" },
+                        accentColor = BlueAccent
+                    )
+                    dynamicClusters.forEach { (tagName, cnt) ->
+                        StudioPill(
+                            label = "$tagName ($cnt)",
+                            selected = dynamicClusterFilter == tagName,
+                            onClick = { dynamicClusterFilter = if (dynamicClusterFilter == tagName) "all" else tagName },
+                            accentColor = TealAccent
+                        )
+                    }
+                }
+            }
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioPill(label = "⭐ 高分 (≥70)", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
+                StudioPill(label = if (hideExcluded) "✓ 隱藏廢片" else "隱藏廢片", selected = hideExcluded, onClick = { hideExcluded = !hideExcluded }, accentColor = DangerRed)
+                StudioPill(label = if (sortByScore) "排序：高分" else "排序：時間", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
+                if (availableDays.size > 1) {
+                    StudioPill(label = "全部天數", selected = dayFilter == 0, onClick = { dayFilter = 0 })
+                    availableDays.forEach { d ->
+                        StudioPill(label = "Day $d", selected = dayFilter == d, onClick = { dayFilter = d }, accentColor = BlueAccent)
+                    }
                 }
             }
         }

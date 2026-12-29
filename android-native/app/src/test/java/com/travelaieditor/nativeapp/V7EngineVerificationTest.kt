@@ -1365,8 +1365,8 @@ class V7EngineVerificationTest {
     }
 
     @Test
-    fun testV142_CacheSchemaVersionBumpedTo17ForMultiInstrumentMusicRefresh() {
-        assertEquals("v14.2 must bump CACHE_SCHEMA_VERSION to 17 so music re-analyzes with universal multi-instrument DSP!", 17, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    fun testV143_CacheSchemaVersionBumpedTo18ForSegmentedBeatLockRefresh() {
+        assertEquals("v14.3 must bump CACHE_SCHEMA_VERSION to 18 so songs refresh with segmented 16-beat phase lock!", 18, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
     }
 
     @Test
@@ -1553,5 +1553,72 @@ class V7EngineVerificationTest {
             maxRounds = 8
         )
         assertEquals("Intra-chapter interleaver must separate adjacent same-video slices even with ZERO bench clips!", 0, out.report.adjSemanticDupCount)
+    }
+
+    @Test
+    fun testV143_LoudWallSecondHalfStillDetectsBigHitAccents() {
+        // 30s loud-wall track (normLufs >= 0.70 throughout 2nd half) with crash cymbal + kick bursts at 18.0s & 24.0s
+        val n = 1500
+        val frames = List(n) { i ->
+            val t = i * MusicAnalyzerV7.FRAME_HOP_SEC
+            val isLoudHalf = t >= 12.0f
+            val isCrashHit = (i == 900 || i == 1200) // 18.0s & 24.0s
+            val low = when {
+                isCrashHit -> 0.96f
+                isLoudHalf -> 0.56f
+                else -> 0.20f
+            }
+            val high = when {
+                isCrashHit -> 0.95f
+                isLoudHalf -> 0.52f
+                else -> 0.16f
+            }
+            val mid = if (isLoudHalf) 0.68f else 0.25f
+            MusicAnalyzerV7.FrameFeatures(t, (low + mid + high) / 3f, low, mid, high, 0.09f, 0.5f)
+        }
+        val res = MusicAnalyzerV7.analyzeFrames(frames, 30f)
+        val hasLateHit = res.cutCues.any { it.kind == "big_hit" && it.timeSec >= 16.0f }
+        assertTrue("Loud-wall second half must STILL detect big_hit crash/kick accents (at 18s/24s)!", hasLateHit)
+    }
+
+    @Test
+    fun testV143_ChapterBufferGuardPreventsFourSameVideoJumpCuts() {
+        // Simulate 1 long night-river video with 4 slices in its own solo chapter + other daytime clips
+        val t0 = 1769904000000L
+        val pool = mutableListOf<SelectClip>()
+        for (i in 1..4) {
+            pool.add(
+                SelectClip(
+                    id = "river_$i", videoId = "v_night_river", uri = dummyUri, displayName = "river.mp4",
+                    sourceDurationSec = 28f, inSec = (i - 1) * 6f, outSec = (i - 1) * 6f + 4f, peakSec = (i - 1) * 6f + 2f,
+                    capturedAtMs = t0 + i * 5000L, dayIndex = 1, sceneGroupId = 2,
+                    colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE,
+                    qualityScore = 0.85f, highlightScore = 0.85f, aestheticScore = 0.85f,
+                    subjectType = SubjectType.NATURE_WATER, summary = "river_$i"
+                )
+            )
+        }
+        for (i in 1..10) {
+            pool.add(
+                SelectClip(
+                    id = "day_$i", videoId = "v_day_$i", uri = dummyUri, displayName = "day_$i.mp4",
+                    sourceDurationSec = 10f, inSec = 0f, outSec = 4f, peakSec = 2f,
+                    capturedAtMs = t0 - 3600_000L + i * 30_000L, dayIndex = 1, sceneGroupId = 1,
+                    colorTag = ColorTag.BLUE, rollType = "B", shotScale = if (i % 2 == 0) ShotScale.WIDE else ShotScale.MEDIUM,
+                    qualityScore = 0.80f, highlightScore = 0.80f, aestheticScore = 0.80f,
+                    subjectType = SubjectType.ARCHITECTURE_LANDMARK, summary = "day_$i"
+                )
+            )
+        }
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = pool,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.20f,
+            targetClipCount = 14,
+            highlightOrderBias = 0.20f
+        )
+        val riverSlicesUsed = plan.orderedClips.count { it.videoId == "v_night_river" }
+        assertEquals("Solo-chapter night river video must NEVER be sliced into 4 back-to-back jump cuts!", 1, riverSlicesUsed)
     }
 }

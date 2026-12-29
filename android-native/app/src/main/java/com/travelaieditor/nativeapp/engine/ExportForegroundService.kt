@@ -9,23 +9,53 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 /**
- * Lightweight Android Foreground Service that keeps 5m–20m 4K hardware exports alive
- * even when the user switches to LINE/Instagram or locks the phone screen!
+ * Unified Android Foreground Service + Partial WakeLock that keeps BOTH:
+ * 1. 5m–20m 4K hardware exports, AND
+ * 2. Multi-video 10-Engine AI background analysis
+ * alive and running at full speed even when the user locks the phone screen or switches to LINE/IG!
  */
 class ExportForegroundService : Service() {
 
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TravelAIStudio::BgAiWorker").apply {
+                setReferenceCounted(false)
+                acquire(30 * 60 * 1000L) // 30-min safety cap
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {}
+        wakeLock = null
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "旅剪大腦 Pro 正在硬體匯出"
-        val text = intent?.getStringExtra(EXTRA_TEXT) ?: "背景安全算圖中，可安心切換 App..."
+        acquireWakeLock()
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "旅剪大腦 Pro 背景運算中"
+        val text = intent?.getStringExtra(EXTRA_TEXT) ?: "背景安全運算中，鎖屏或切換 App 皆不會中斷..."
         val progress = intent?.getIntExtra(EXTRA_PROGRESS, 0) ?: 0
         val notif = buildNotification(title, text, progress)
         try {
@@ -113,6 +143,36 @@ class ExportForegroundService : Service() {
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 val notif = createNotification(context, "🎬 旅剪大腦硬體匯出中 ($progressPct%)", detail, progressPct)
+                nm.notify(NOTIF_ID, notif)
+            } catch (_: Exception) {}
+        }
+
+        /** v11.1 Starts Foreground Service + Partial WakeLock for screen-off AI video analysis! */
+        fun startAnalysis(context: Context, totalVideos: Int) {
+            try {
+                val intent = Intent(context, ExportForegroundService::class.java).apply {
+                    putExtra(EXTRA_TITLE, "🧠 AI 背景分析中 (0 / $totalVideos)")
+                    putExtra(EXTRA_TEXT, "鎖屏或切換其他 App 皆會持續分析不中斷")
+                    putExtra(EXTRA_PROGRESS, 1)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {}
+        }
+
+        fun notifyAnalysisProgress(context: Context, done: Int, total: Int) {
+            try {
+                val pct = if (total > 0) ((done * 100) / total).coerceIn(1, 99) else 0
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val notif = createNotification(
+                    context,
+                    "🧠 AI 背景分析中 ($done / $total · $pct%)",
+                    "10 引擎背景運算中，可安心鎖屏或切至其他 App",
+                    pct
+                )
                 nm.notify(NOTIF_ID, notif)
             } catch (_: Exception) {}
         }

@@ -207,7 +207,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } catch (_: Exception) { 3 }
             val sem = Semaphore(workerCount)
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核溫控平行分析中 (0 / ${uris.size})...") }
+            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景分析中 (0 / ${uris.size})・可安心鎖屏") }
+            com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, uris.size)
             val results = try {
                 coroutineScope {
                     uris.map { uri ->
@@ -216,10 +217,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             try {
                                 val res = MediaAnalyzer.analyzeVideo(ctx, uri)
                                 val doneNow = completed.incrementAndGet()
-                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核溫控平行分析中 ($doneNow / ${uris.size})...") }
+                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景分析中 ($doneNow / ${uris.size})・可安心鎖屏") }
+                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, uris.size)
                                 res
                             } catch (_: Exception) {
-                                completed.incrementAndGet()
+                                val doneNow = completed.incrementAndGet()
+                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, uris.size)
                                 null
                             } finally {
                                 sem.release()
@@ -228,6 +231,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }.mapNotNull { it.await() }
                 }
             } finally {
+                com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
                 // v9.0: 批次分析結束或取消後立刻釋放神經網路 (ONNX/TFLite) 原生記憶體，避免與 Media3 爭搶 RAM
                 try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
             }
@@ -334,7 +338,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } catch (_: Exception) { 2 }
             val sem = Semaphore(workerCount)
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核平行重跑 v11.0 10引擎分析中 (0 / ${currentVideos.size})...") }
+            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景重跑 v11.1 分析中 (0 / ${currentVideos.size})・可安心鎖屏") }
+            com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, currentVideos.size)
             val results = try {
                 coroutineScope {
                     currentVideos.map { v ->
@@ -343,10 +348,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             try {
                                 val res = MediaAnalyzer.analyzeVideo(ctx, v.uri)
                                 val doneNow = completed.incrementAndGet()
-                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核平行重跑 v11.0 10引擎分析中 ($doneNow / ${currentVideos.size})...") }
+                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核背景重跑 v11.1 分析中 ($doneNow / ${currentVideos.size})・可安心鎖屏") }
+                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, currentVideos.size)
                                 res
                             } catch (_: Exception) {
-                                completed.incrementAndGet()
+                                val doneNow = completed.incrementAndGet()
+                                com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, doneNow, currentVideos.size)
                                 v to emptyList<SelectClip>()
                             } finally {
                                 sem.release()
@@ -355,6 +362,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }.map { it.await() }
                 }
             } finally {
+                com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
                 try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
             }
             val newVideos = results.map { it.first }

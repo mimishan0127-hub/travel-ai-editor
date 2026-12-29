@@ -839,7 +839,7 @@ fun SelectPeekBottomSheet(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("🔬 v10.0 AI 辨識全透視卡（X-Ray）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text("🔬 v11.0 AI 辨識透視卡", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                 Text(
                     "📍 章節：Day ${select.dayIndex} · 第 ${select.sceneGroupId} 站 ｜ 主大類：${select.subjectType.icon}${select.subjectType.label} ｜ 子類：${select.subClusterTag.ifBlank { "未細分" }}",
                     fontSize = 10.sp,
@@ -1233,7 +1233,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v10.0 離線神經網路艦隊儀表板（10引擎）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v11.0 離線 AI 引擎狀態（10 引擎）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()

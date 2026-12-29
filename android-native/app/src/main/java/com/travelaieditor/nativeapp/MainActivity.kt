@@ -321,7 +321,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v11.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v11.0.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -694,34 +694,36 @@ private fun ImportSubScreen(
         }
 
         StudioCard {
-            Text("匯入 4K 旅遊影片與配樂", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+            Text("匯入素材", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
             OutlinedTextField(
                 value = state.timeline.projectName,
                 onValueChange = onRenameProject,
-                label = { Text("專案名稱（例如：2026 大阪勝尾寺一日慢旅）", fontSize = 12.sp) },
+                label = { Text("專案名稱", fontSize = 12.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                StudioGradientButton(text = "＋ 原生相簿影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
-                StudioGradientButton(text = "🎵 手機音樂庫", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
+                StudioGradientButton(text = "＋ 匯入影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
+                StudioGradientButton(text = "🎵 匯入配樂", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                StudioPill(
+                    label = "🎧 音訊工坊 MP3",
+                    selected = false,
+                    onClick = onOpenAudioStudio,
+                    accentColor = BlueAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                StudioPill(
+                    label = "🎬 免分析直傳片",
+                    selected = true,
+                    onClick = onPickDirectFullVideo,
+                    accentColor = TealAccent,
+                    modifier = Modifier.weight(1f)
+                )
             }
             StudioPill(
-                label = "🎧 獨立音訊工坊（10首 AI 串燒合併輸出 MP3）",
-                selected = false,
-                onClick = onOpenAudioStudio,
-                accentColor = BlueAccent,
-                modifier = Modifier.fillMaxWidth()
-            )
-            StudioPill(
-                label = "🎬 獨立上傳完整影片（免 AI 切片・直接套濾鏡／加字卡）",
-                selected = true,
-                onClick = onPickDirectFullVideo,
-                accentColor = TealAccent,
-                modifier = Modifier.fillMaxWidth()
-            )
-            StudioPill(
-                label = "⚡ 一鍵智慧匯入近期旅程影片（自動抓最近72小時連拍）",
+                label = "⚡ 智慧匯入近 72 小時連拍影片",
                 selected = false,
                 onClick = onImportRecentTrip,
                 accentColor = AmberAccent,
@@ -735,10 +737,7 @@ private fun ImportSubScreen(
 
         if (state.musicList.isNotEmpty()) {
             StudioCard {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("已匯入配樂（${state.musicList.size} 首）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    StudioBadge(text = "已偵測 BPM & 高潮", color = AmberAccent)
-                }
+                Text("配樂（${state.musicList.size} 首）", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 state.musicList.forEach { m ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1096,21 +1095,13 @@ private fun DirectorTimelineScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🎞️ 多軌剪輯時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("🎞️ 時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    StudioPill(label = "＋色片", selected = false, onClick = { customCardOpen = true }, accentColor = AmberAccent)
+                    StudioPill(label = "＋補鏡", selected = true, onClick = { addClipOpen = true }, accentColor = BlueAccent)
                     if (doc.directorNote.isNotBlank()) {
-                        StudioPill(label = if (showAiNotes) "收起" else "✨ 筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
+                        StudioPill(label = if (showAiNotes) "收起" else "筆記", selected = showAiNotes, onClick = { showAiNotes = !showAiNotes }, accentColor = TealAccent)
                     }
-                    StudioPill(label = "＋ 補鏡頭", selected = true, onClick = { addClipOpen = true }, accentColor = BlueAccent)
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                StudioPill(label = "🎨 ＋黑幕／漸層／自訂片", selected = true, onClick = { customCardOpen = true }, accentColor = AmberAccent)
-                if (doc.reviewAuditLog.isNotEmpty()) {
-                    StudioPill(label = if (showAuditLog) "▲ 收起自評履歷" else "🧠 查看自評履歷", selected = showAuditLog, onClick = { showAuditLog = !showAuditLog }, accentColor = TealAccent)
                 }
             }
 

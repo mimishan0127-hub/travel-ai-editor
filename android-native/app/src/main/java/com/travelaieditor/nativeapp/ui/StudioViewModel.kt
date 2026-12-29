@@ -334,7 +334,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } catch (_: Exception) { 2 }
             val sem = Semaphore(workerCount)
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核平行重跑 v10.1 大腦分析中 (0 / ${currentVideos.size})...") }
+            _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核平行重跑 v11.0 10引擎分析中 (0 / ${currentVideos.size})...") }
             val results = try {
                 coroutineScope {
                     currentVideos.map { v ->
@@ -343,7 +343,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             try {
                                 val res = MediaAnalyzer.analyzeVideo(ctx, v.uri)
                                 val doneNow = completed.incrementAndGet()
-                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核平行重跑 v10.1 大腦分析中 ($doneNow / ${currentVideos.size})...") }
+                                _state.update { it.copy(analyzingMsg = "⚡ ${workerCount}核平行重跑 v11.0 10引擎分析中 ($doneNow / ${currentVideos.size})...") }
                                 res
                             } catch (_: Exception) {
                                 completed.incrementAndGet()

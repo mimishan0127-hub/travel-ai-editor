@@ -277,15 +277,22 @@ object SelfReviewEngineV7 {
             var winnerDoc = bestDoc
             var winnerScore = bestScore
             var winnerReport = bestReport
+            var lateralKey = ""
+            var lateralNote = ""
+            var lateralDoc: TimelineDoc? = null
+            var lateralReport: DiagnosticReport? = null
 
             val enforceStrictChrono = bestDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && bestDoc.highlightOrderBias < 0.70f
 
             for ((key, note, rawCandDoc) in candidates) {
                 if (key in taboo) continue
                 // v10.0 Narrative Compliance Gate: ZERO tolerance for cross-chapter teleportation in strict chronological mode!
-                if (enforceStrictChrono && hasCrossChapterTeleport(rawCandDoc)) continue
-                // v10.0 Compound Mutation: after any structural swap/reorder, immediately re-align beats via DP so great swaps aren't rejected!
-                val candDoc = if (!key.startsWith("dp_") && (bestDoc.musicPlan.musicItem != null || bestDoc.musicPlan.segments.isNotEmpty())) {
+                if (enforceStrictChrono && hasCrossChapterTeleport(rawCandDoc)) {
+                    taboo.add(key)
+                    continue
+                }
+                // v11.0 Compound Mutation: re-align beats via DP for swaps/reorders, but DO NOT overwrite Candidate H (trim_) breathing trims!
+                val candDoc = if (!key.startsWith("dp_") && !key.startsWith("trim_") && (bestDoc.musicPlan.musicItem != null || bestDoc.musicPlan.segments.isNotEmpty())) {
                     val reDp = BeatCutPlannerV7.planGlobalBeatCuts(rawCandDoc, musicList, targetSec, learnedCutOffsetSec)
                     if (reDp.alignedCuts > 0) reDp.timeline else rawCandDoc
                 } else rawCandDoc
@@ -298,6 +305,15 @@ object SelfReviewEngineV7 {
                     winnerKey = key
                     winnerNote = note
                     improved = true
+                } else if (cScore == bestScore && lateralDoc == null && !key.startsWith("dp_") && !key.startsWith("act_")) {
+                    // v11.0 Zero-Regression Lateral Step candidate for breaking local-optima plateaus below 95!
+                    lateralKey = key
+                    lateralNote = note
+                    lateralDoc = candDoc
+                    lateralReport = cReport
+                } else if (!key.startsWith("dp_") && !key.startsWith("act_")) {
+                    // v11.0 Mark strictly-worse structural mutations taboo so next rounds explore FRESH bench clips instead of repeating!
+                    taboo.add(key)
                 }
             }
 
@@ -310,9 +326,16 @@ object SelfReviewEngineV7 {
                     taboo.add(winnerKey)
                 }
                 audit.add("第${round}輪：$winnerNote → $bestScore 分")
+            } else if (lateralDoc != null && staleRounds < 4 && bestScore < 95) {
+                // v11.0 Plateau Explorer: accept a zero-regression bench/scale/trim shift so the next round can chain a 2-step breakthrough!
+                bestDoc = lateralDoc
+                bestReport = lateralReport ?: bestReport
+                taboo.add(lateralKey)
+                staleRounds++
+                audit.add("第${round}輪：探索微調（$lateralNote，維持 $bestScore 分）")
             } else {
                 staleRounds++
-                if (staleRounds >= 5) {
+                if (staleRounds >= 6) {
                     audit.add("📊 終評明細：${bestReport.stopReason}")
                     bestReport = bestReport.copy(stopReason = "完成 $round 輪進化達極限 ($bestScore/100)｜${bestReport.stopReason}")
                     break

@@ -75,45 +75,44 @@ fun DirectorAndMusicPanel(
     var showDirectorDrawer by remember { mutableStateOf(doc.clips.isEmpty()) }
     var showAdvancedDirector by remember { mutableStateOf(false) }
 
-    // STEP 1: Music-First Setup & Custom Beat Anchors (ALWAYS before AI Director!)
-    StudioCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showMusicDrawer = !showMusicDrawer },
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "步驟 1 · 🎵 配樂與節奏錨點",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TealAccent
-                )
-                val summaryLine = if (music != null) {
-                    val anchorPart = if (doc.musicPlan.userAnchors.isNotEmpty()) " · 📍 ${doc.musicPlan.userAnchors.size}個錨點" else ""
-                    "${music.displayName.take(18)} · ${music.bpm.toInt()} BPM$anchorPart"
-                } else {
-                    "尚未選配樂（建議先選配樂再生成，剪輯更貼節奏）"
-                }
-                Text(summaryLine, fontSize = 11.sp, color = MutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                StudioPill(
-                    label = if (music == null) "＋ 匯入配樂" else "展開/收起",
-                    selected = showMusicDrawer || music == null,
-                    onClick = {
-                        if (music == null && state.musicList.isEmpty()) onPickMusic()
-                        else showMusicDrawer = !showMusicDrawer
-                    },
-                    accentColor = TealAccent
-                )
-            }
-        }
+    val directorExpanded = showDirectorDrawer || doc.clips.isEmpty() || state.isReviewingDirector
+    val durStr = if (doc.targetDurationSec >= 60 && doc.targetDurationSec % 60 == 0) "${doc.targetDurationSec / 60}分" else "${doc.targetDurationSec}s"
+    val arStr = if (doc.aspectRatio == AspectRatioMode.PORTRAIT_9_16) "9:16" else "16:9"
+    val musicPillLabel = if (music != null) "🎵 ${music.bpm.toInt()} BPM" else "🎵 選配樂"
+    val directorPillLabel = "🤖 ${doc.theme.label.take(4)} · $arStr · $durStr"
 
-        if (showMusicDrawer) {
-            // Master Original Audio Mute Toggle (1-tap mute all original video sound!)
+    // v11.0 Ultra-Clean Compact 2-Pill Drawer Bar (replaces 2 tall stacked cards so Timeline stays front-and-center!)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        StudioPill(
+            label = if (showMusicDrawer) "$musicPillLabel ▲" else "$musicPillLabel ▼",
+            selected = showMusicDrawer,
+            onClick = {
+                if (music == null && state.musicList.isEmpty()) onPickMusic()
+                else {
+                    showMusicDrawer = !showMusicDrawer
+                    if (showMusicDrawer) showDirectorDrawer = false
+                }
+            },
+            accentColor = TealAccent,
+            modifier = Modifier.weight(1f)
+        )
+        StudioPill(
+            label = if (directorExpanded) "$directorPillLabel ▲" else "$directorPillLabel ▼",
+            selected = directorExpanded,
+            onClick = {
+                showDirectorDrawer = !showDirectorDrawer
+                if (showDirectorDrawer) showMusicDrawer = false
+            },
+            accentColor = BlueAccent,
+            modifier = Modifier.weight(1.35f)
+        )
+    }
+
+    if (showMusicDrawer) {
+        StudioCard {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -128,16 +127,15 @@ fun DirectorAndMusicPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        if (doc.muteAllOriginalAudio) "🔇 已全片關閉原片聲音（純配樂）" else "🔊 保留原片環境音／人聲",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (doc.muteAllOriginalAudio) Color(0xFFFCA5A5) else TextPrimary
-                    )
-                }
+                Text(
+                    if (doc.muteAllOriginalAudio) "🔇 純配樂（原音已關）" else "🔊 保留原片人聲／環境音",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (doc.muteAllOriginalAudio) Color(0xFFFCA5A5) else TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
                 StudioPill(
-                    label = if (doc.muteAllOriginalAudio) "已靜音" else "關閉原音",
+                    label = if (doc.muteAllOriginalAudio) "已靜音" else "關原音",
                     selected = doc.muteAllOriginalAudio,
                     onClick = { vm.updateTimeline { it.copy(muteAllOriginalAudio = !it.muteAllOriginalAudio) } },
                     accentColor = DangerRed
@@ -147,41 +145,8 @@ fun DirectorAndMusicPanel(
         }
     }
 
-    // STEP 2: AI Director Parameters & 6-Stage Review Pipeline (Collapsible Drawer so Timeline stays front-and-center!)
-    val directorExpanded = showDirectorDrawer || doc.clips.isEmpty() || state.isReviewingDirector
-    StudioCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showDirectorDrawer = !showDirectorDrawer },
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "步驟 2 · 🤖 AI 導演參數與 6 階段審片",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = BlueAccent
-                )
-                val durStr = if (doc.targetDurationSec >= 60 && doc.targetDurationSec % 60 == 0) "${doc.targetDurationSec / 60}分" else "${doc.targetDurationSec}s"
-                val arStr = if (doc.aspectRatio == AspectRatioMode.PORTRAIT_9_16) "9:16" else "16:9"
-                Text(
-                    "${doc.theme.label} · $arStr · $durStr · ${doc.pacingDensity.label}(${doc.pacingDensity.beatsPerCut}拍)",
-                    fontSize = 11.sp,
-                    color = MutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            StudioPill(
-                label = if (directorExpanded) "收起參數" else "展開調整",
-                selected = !directorExpanded,
-                onClick = { showDirectorDrawer = !showDirectorDrawer },
-                accentColor = BlueAccent
-            )
-        }
-        if (directorExpanded) {
+    if (directorExpanded) {
+        StudioCard {
             AiDirectorSection(
                 state = state,
                 vm = vm,

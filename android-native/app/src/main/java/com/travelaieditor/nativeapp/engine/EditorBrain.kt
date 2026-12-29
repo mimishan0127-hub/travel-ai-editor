@@ -617,8 +617,8 @@ object EditorBrain {
             }
         }
 
-        // ===== STAGE 4-6: v10.2 10大模組全艦隊 20 輪衝刺 95 分閉環自評 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v10.2 全艦隊 20輪深度進化自評", "目標 95 分｜同步優化 DP 卡點、閉眼獵殺、全池換片與歌聲爆發聯動..."))
+        // ===== STAGE 4-6: v11.0 10大模組全艦隊 20 輪衝刺 95 分閉環自評 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v11.0 全艦隊 20輪深度進化自評", "目標 95 分｜同步優化 DP 卡點、閉眼獵殺、核外呼吸微調與雙鏡突破..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -633,7 +633,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v10.2 導演審片完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v11.0 導演審片完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -641,7 +641,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v10.2 全艦隊協同閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v11.0 全艦隊閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

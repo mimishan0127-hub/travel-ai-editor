@@ -1643,4 +1643,69 @@ class V7EngineVerificationTest {
         assertEquals("v14.4 Batch Dedup Sweep must break ALL 3 adjacent dup pairs (including last pair!) in 1 run!", 0, out.report.adjSemanticDupCount)
         assertTrue("Score must jump well above 85 once dupScore==0 plateau is broken (got ${out.score})!", out.score >= 85)
     }
+
+    @Test
+    fun testV15_CrosswalkTransitHardCappedUnder23Seconds() {
+        val beatsGrid = (0..120).map { it * 0.4f }
+        val song = MusicItem(
+            uri = dummyUri, displayName = "150bpm.mp3", durationSec = 48f, bpm = 150f, dropSec = 16f,
+            beats = beatsGrid, strongDownbeats = beatsGrid.filterIndexed { i, _ -> i % 4 == 0 }
+        )
+        val clips = listOf(
+            TimelineClip(selectId = "h1", videoId = "vh1", uri = dummyUri, displayName = "torii.mp4", sourceDurationSec = 12f, inSec = 0f, outSec = 4.0f, shotScale = ShotScale.WIDE, aestheticScore = 0.85f, coreStartSec = 0.5f, coreEndSec = 2.5f, actionHoldEndSec = 2.5f),
+            TimelineClip(selectId = "t1", videoId = "vt1", uri = dummyUri, displayName = "crosswalk.mp4", sourceDurationSec = 12f, inSec = 0f, outSec = 5.6f, shotScale = ShotScale.WIDE, clipTopSummary = "斑馬線十字路口車流過場(70%)", storyRole = "CHAPTER_BRIDGE", coreStartSec = 0.5f, coreEndSec = 1.4f, actionHoldEndSec = 1.4f),
+            TimelineClip(selectId = "h2", videoId = "vh2", uri = dummyUri, displayName = "shrine.mp4", sourceDurationSec = 12f, inSec = 0f, outSec = 4.0f, shotScale = ShotScale.MEDIUM, aestheticScore = 0.88f, coreStartSec = 0.5f, coreEndSec = 2.5f, actionHoldEndSec = 2.5f)
+        )
+        val doc = TimelineDoc(
+            clips = clips,
+            targetDurationSec = 14,
+            musicPlan = com.travelaieditor.nativeapp.model.MusicPlan(musicItem = song, startOffsetSec = 0f)
+        )
+        val planned = BeatCutPlannerV7.planGlobalBeatCuts(doc, listOf(song), 14f)
+        val transitDur = planned.timeline.clips[1].playDurationSec
+        assertTrue("v15.0 Crosswalk/Transit B-roll must NEVER drag to 5.6s (must be <= 2.35s, got $transitDur)!", transitDur <= 2.35f)
+    }
+
+    @Test
+    fun testV15_EstablishingBeforePersonRuleAndBackgroundWhiplashDetection() {
+        val t0 = 1769904000000L
+        val pool = listOf(
+            SelectClip(
+                id = "p1", videoId = "vp1", uri = dummyUri, displayName = "person1.mp4", sourceDurationSec = 8f,
+                inSec = 0f, outSec = 3f, capturedAtMs = t0, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.YELLOW, rollType = "A", shotScale = ShotScale.CLOSE_UP,
+                hasPeople = true, faceAreaRatio = 0.14f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST,
+                qualityScore = 0.82f, highlightScore = 0.82f, aestheticScore = 0.80f, summary = "p1"
+            ),
+            SelectClip(
+                id = "e1", videoId = "ve1", uri = dummyUri, displayName = "shrine_wide.mp4", sourceDurationSec = 8f,
+                inSec = 0f, outSec = 3f, capturedAtMs = t0 + 10_000L, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.BLUE, rollType = "B", shotScale = ShotScale.WIDE,
+                hasPeople = false, subjectType = SubjectType.ARCHITECTURE_LANDMARK,
+                qualityScore = 0.84f, highlightScore = 0.84f, aestheticScore = 0.85f, summary = "e1"
+            ),
+            SelectClip(
+                id = "p2", videoId = "vp2", uri = dummyUri, displayName = "person2.mp4", sourceDurationSec = 8f,
+                inSec = 0f, outSec = 3f, capturedAtMs = t0 + 20_000L, dayIndex = 1, sceneGroupId = 1,
+                colorTag = ColorTag.YELLOW, rollType = "A", shotScale = ShotScale.CLOSE_UP,
+                hasPeople = true, faceAreaRatio = 0.12f, personRole = com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST,
+                qualityScore = 0.78f, highlightScore = 0.78f, aestheticScore = 0.78f, summary = "p2"
+            )
+        )
+        val plan = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.planNarrative(
+            clusteredSelects = pool,
+            theme = com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG,
+            hookStyle = com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL,
+            peopleFocusBias = 0.50f,
+            targetClipCount = 3,
+            highlightOrderBias = 0.20f
+        )
+        assertFalse("v15.0 Establishing-Before-Person Rule: Chapter must open with Wide Establishing shot, not closeup selfie!", plan.orderedClips.first().isTruePersonShot())
+        assertTrue(
+            "v15.0 Background Whiplash Detector must flag Person(Group 1) -> Person(Group 2)!",
+            com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.isPersonBackgroundWhiplash(
+                true, true, 1, 2, com.travelaieditor.nativeapp.model.LightingMood.DAYLIGHT, com.travelaieditor.nativeapp.model.LightingMood.INDOOR_WARM, emptyList(), emptyList()
+            )
+        )
+    }
 }

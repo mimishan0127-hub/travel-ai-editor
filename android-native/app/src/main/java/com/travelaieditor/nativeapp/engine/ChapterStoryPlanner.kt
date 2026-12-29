@@ -143,6 +143,63 @@ object ChapterStoryPlanner {
     }
 
     /**
+     * v15.0 3-Tier Editorial Asset Classification (Hero / Transit / Reserve Vault):
+     * Identifies transitional B-roll (crosswalk, road, traffic, stairs, corridor, walking transition)
+     * so BeatCutPlannerV7 & SelfReviewEngineV7 strictly cap it at 1.2s..2.2s instead of 5.7s!
+     */
+    fun isTransitBroll(
+        storyRole: String,
+        subjectType: SubjectType,
+        clipTopSummary: String,
+        subClusterTag: String,
+        isPersonShot: Boolean
+    ): Boolean {
+        if (isPersonShot) return false
+        if (storyRole == "CHAPTER_BRIDGE") return true
+        if (subjectType == SubjectType.TRANSPORT_RIDE) return true
+        val txt = "$clipTopSummary $subClusterTag"
+        val transitKeywords = listOf(
+            "斑馬線", "十字路口", "馬路", "車流", "人行道", "街頭移動", "走廊", "走道",
+            "樓梯", "手扶梯", "電梯", "過場", "轉場", "月台", "車站過道", "柏油路", "行車"
+        )
+        return transitKeywords.any { txt.contains(it) }
+    }
+
+    fun isTransitBroll(c: SelectClip): Boolean =
+        isTransitBroll(c.storyRole, c.subjectType, c.clipTopSummary, c.subClusterTag, c.isTruePersonShot())
+
+    fun isTransitBroll(c: com.travelaieditor.nativeapp.model.TimelineClip): Boolean =
+        isTransitBroll(c.storyRole, c.subjectType, c.clipTopSummary, "", c.isTruePersonShot())
+
+    /**
+     * v15.0 Spatial Background Continuity Check:
+     * Detects jarring "Person(Bg A) -> Person(Bg B)" jumps across different scenes/lighting without an establishing shot!
+     */
+    fun isPersonBackgroundWhiplash(
+        prevIsPerson: Boolean,
+        curIsPerson: Boolean,
+        prevGroupId: Int,
+        curGroupId: Int,
+        prevMood: LightingMood,
+        curMood: LightingMood,
+        prevSig: List<Float>,
+        curSig: List<Float>
+    ): Boolean {
+        if (!prevIsPerson || !curIsPerson) return false
+        if (prevGroupId > 0 && curGroupId > 0 && prevGroupId != curGroupId) return true
+        if (prevMood != curMood && (prevMood == LightingMood.INDOOR_WARM || curMood == LightingMood.INDOOR_WARM || prevMood == LightingMood.NIGHT || curMood == LightingMood.NIGHT)) {
+            return true
+        }
+        if (prevSig.isNotEmpty() && curSig.isNotEmpty()) {
+            val m = min(prevSig.size, curSig.size)
+            var d = 0f
+            for (k in 0 until m) d += abs(prevSig[k] - curSig[k])
+            if (m > 0 && d / m > 0.36f) return true
+        }
+        return false
+    }
+
+    /**
      * Evaluates a clip's true editorial value for the selected theme.
      * Explicitly separates High-Value People shots (smiles, actions, laughter, centered)
      * from Low-Value Walking Selfies (shaky, edge-cropped, unsmiling).
@@ -388,16 +445,16 @@ object ChapterStoryPlanner {
                 val p = isPersonShot(cand)
                 if (p && pickedPeopleCnt >= effWantPeople) continue
                 if (!p && pickedSceneryCnt >= effWantScenery) continue
-                // v14.3 Hard Per-Video Slice Cap (max 2 slices/video) + Chapter-Buffer Guard!
-                // Never slice 1 night-river video into 4 jump-cuts (#25-#28), and only allow a 2nd slice
-                // if its chapter has >= 2 other unique videos to interleave between them!
+                // v15.0 Reserve Vault Escalation for Long Edits (2-5 min):
+                // Allow up to 2 slices/video normally, or 3 slices on long >=14s videos when scarce scenery is needed!
                 val sameVidClips = chosenSoFar.filter { it.videoId == cand.videoId }
-                if (sameVidClips.size >= 2) continue
+                val maxSlicesForVid = if (!p && needScenery && cand.sourceDurationSec >= 14f && availScenerySupply < wantTotal) 3 else 2
+                if (sameVidClips.size >= maxSlicesForVid) continue
                 val farEnough = sameVidClips.all { abs(it.inSec - cand.inSec) >= 3.2f }
                 val chIdx = chaptersChrono.indexOfFirst { ch -> ch.any { it.dayIndex == cand.dayIndex && it.sceneGroupId == cand.sceneGroupId } }
                     .coerceIn(0, numChapters - 1)
                 val otherVidsInChapter = chosenByChapter[chIdx].map { it.videoId }.distinct().count { it != cand.videoId }
-                val allowUnbuffered = (peopleBias <= 0.05f && !p) || otherVidsInChapter >= 1
+                val allowUnbuffered = (peopleBias <= 0.25f && !p) || otherVidsInChapter >= 1
                 if (farEnough && (sameVidClips.isEmpty() || allowUnbuffered)) {
                     chosenByChapter[chIdx].add(cand)
                     chosenSoFar.add(cand)
@@ -467,11 +524,23 @@ object ChapterStoryPlanner {
             }
             else -> {
                 val chapterBlocks = chosenByChapter.map { chClips ->
-                    if (orderBias <= 0.35f) {
+                    val baseCh = if (orderBias <= 0.35f) {
                         chClips.sortedWith(compareBy<SelectClip> { if (it.capturedAtMs > 0L) it.capturedAtMs else Long.MAX_VALUE }.thenBy { it.displayName })
                     } else {
                         orderWithinChapterGrammar(chClips, theme, ::seededScore)
+                    }.toMutableList()
+                    // v15.0 Establishing-Before-Person Rule: if a chapter opens with a person shot, promote the best
+                    // Wide/Landmark establishing shot of THAT SAME chapter to index 0 so the audience sees WHERE we are first!
+                    if (baseCh.size >= 2 && isPersonShot(baseCh[0]) && !baseCh[0].mustInclude && peopleBias < 0.85f) {
+                        val estIdx = (1 until baseCh.size).firstOrNull { j ->
+                            !isPersonShot(baseCh[j]) && !isTransitBroll(baseCh[j]) && baseCh[j].shotScale == ShotScale.WIDE
+                        } ?: (1 until baseCh.size).firstOrNull { j -> !isPersonShot(baseCh[j]) }
+                        if (estIdx != null) {
+                            val est = baseCh.removeAt(estIdx)
+                            baseCh.add(0, est)
+                        }
                     }
+                    baseCh.toList()
                 }.filter { it.isNotEmpty() }.toMutableList()
 
                 val stitched = if (strictChronoGuard) {
@@ -524,12 +593,17 @@ object ChapterStoryPlanner {
                     streak++
                     if (streak >= 3 && !c.mustInclude) {
                         val sameChapterOnly = (hookStyle == HookStyle.CHRONOLOGICAL || hookStyle == HookStyle.VISUAL) && orderBias < 0.70f
-                        // 1. Try local swap (+1..+5) strictly inside the SAME chapter (or adjacent same-day stop when streak >= 3!)
-                        val localSwapIdx = (i + 1..min(finalOrdered.lastIndex, i + 5)).firstOrNull { j ->
+                        // 1. Try local swap (+1..+6) inside SAME chapter or adjacent same-day chapter (breaks #6-#11 6-selfie wall!)
+                        val localSwapIdx = (i + 1..min(finalOrdered.lastIndex, i + 6)).firstOrNull { j ->
                             val cand = finalOrdered[j]
                             val chapterOk = !sameChapterOnly || cand.sceneGroupId == c.sceneGroupId ||
-                                (streak >= 3 && cand.dayIndex == c.dayIndex && abs(cand.sceneGroupId - c.sceneGroupId) <= 1)
-                            chapterOk && !(isPersonShot(cand) && cand.shotScale == ShotScale.CLOSE_UP)
+                                (cand.dayIndex == c.dayIndex && abs(cand.sceneGroupId - c.sceneGroupId) <= 1)
+                            chapterOk && !isPersonShot(cand)
+                        } ?: (max(1, i - 6) until i).lastOrNull { j ->
+                            val cand = finalOrdered[j]
+                            val chapterOk = !sameChapterOnly || cand.sceneGroupId == c.sceneGroupId ||
+                                (cand.dayIndex == c.dayIndex && abs(cand.sceneGroupId - c.sceneGroupId) <= 1)
+                            chapterOk && !isPersonShot(cand) && (j == 0 || !isPersonShot(finalOrdered[j - 1]))
                         }
                         if (localSwapIdx != null) {
                             val tmp = finalOrdered[i]

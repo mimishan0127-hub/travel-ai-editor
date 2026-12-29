@@ -170,18 +170,37 @@ object SelfReviewEngineV7 {
         // v14.0 Closed-Eyes & Awkward-Expression Hunter Penalty (Axis 6 Face 52-Blendshape synergy!)
         val closedEyesCount = clips.count { it.faceExpressionLabel.contains("閉眼") || it.isAwkwardExpr }
         val blinkPen = closedEyesCount * 4.5f
-        // v14.2 Short-Song Fair Target Guard: if the chosen song segment itself is shorter than targetSec
-        // (e.g., 224s song on a 240s 4-min target), compare against the actual available music span!
+        // v15.0 Transit Bloat Penalty (catches 5.7s crosswalk/corridor bloat!) & Person Background Whiplash Penalty!
+        val transitBloatCount = clips.dropLast(1).count { ChapterStoryPlanner.isTransitBroll(it) && it.playDurationSec > 2.45f }
+        val transitPen = transitBloatCount * 3.5f
+        var bgWhiplashCount = 0
+        for (i in 1 until clips.size) {
+            val prev = clips[i - 1]
+            val cur = clips[i]
+            if (ChapterStoryPlanner.isPersonBackgroundWhiplash(
+                    prev.isTruePersonShot(), cur.isTruePersonShot(),
+                    prev.sceneGroupId, cur.sceneGroupId,
+                    prev.lightingMood, cur.lightingMood,
+                    prev.semanticSig, cur.semanticSig
+                )
+            ) {
+                bgWhiplashCount++
+            }
+        }
+        val whiplashPen = min(9.0f, bgWhiplashCount * 2.5f)
+        // v15.0 Fair Supply-Aware & Short-Song Duration Target Guard:
         val availMusicSec = when {
             doc.musicPlan.segments.isNotEmpty() -> doc.musicPlan.segments.sumOf { it.playDurationSec.toDouble() }.toFloat()
             primary != null -> (primary.durationSec - doc.musicPlan.startOffsetSec).coerceAtLeast(10f)
             else -> null
         }
-        val effTargetSec = if (availMusicSec != null && availMusicSec < targetSec - 2.0f) availMusicSec else targetSec
+        val maxPhysicalSec = clips.sumOf { min(7.4f, it.sourceDurationSec / it.speed.coerceAtLeast(0.5f)).toDouble() }.toFloat()
+        val baseEffTarget = if (availMusicSec != null && availMusicSec < targetSec - 2.0f) availMusicSec else targetSec
+        val effTargetSec = min(baseEffTarget, maxPhysicalSec.coerceAtLeast(10f))
         val durPen = (abs(doc.totalPlaySec - effTargetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen)
             .roundToInt().coerceIn(0, 100)
 
         val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6"
@@ -321,6 +340,12 @@ object SelfReviewEngineV7 {
                         candidates.add(Triple("$bPrefix${swept.first}", "全時間軸批量去重與連拍打散", swept.second))
                     }
                 }
+
+                // Candidate N (v15.0): Transit Bloat Trimmer & Hero Elastic Flex (caps crosswalk/transit <= 2.0s & gives saved time to Hero vistas!)
+                val transitTrimmed = mutateTrimTransitAndFlexHero(baseDoc, taboo)
+                if (transitTrimmed != null) {
+                    candidates.add(Triple("$bPrefix${transitTrimmed.first}", "過場瘦身並延展正片黃金大景", transitTrimmed.second))
+                }
             }
 
             var improved = false
@@ -379,7 +404,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -615,10 +640,66 @@ object SelfReviewEngineV7 {
                 usedVideoIds.add(rep.videoId)
                 mut[i] = replaceClipWithSelect(cur, rep)
                 fixes++
+                continue
+            }
+
+            // Tier 3 (v15.0): Adjacent Same-Day Chapter Rescue (abs(sceneGroupId diff) <= 1) when same-chapter has NO swap partner!
+            val adjSwapIdx = (0 until mut.size).firstOrNull { j ->
+                if (j == i || j == i - 1) return@firstOrNull false
+                val cand = mut[j]
+                if (isHardLocked(cand)) return@firstOrNull false
+                if (cand.dayIndex != cur.dayIndex || abs(cand.sceneGroupId - cur.sceneGroupId) > 1) return@firstOrNull false
+                val okAtI = !isAdjacentDup(prev, cand) && (i + 1 >= mut.size || !isAdjacentDup(cand, mut[i + 1]))
+                val okAtJ = (j == 0 || !isAdjacentDup(mut[j - 1], cur)) && (j + 1 >= mut.size || !isAdjacentDup(cur, mut[j + 1]))
+                okAtI && okAtJ
+            }
+            if (adjSwapIdx != null) {
+                mut[i] = mut[adjSwapIdx]
+                mut[adjSwapIdx] = cur
+                fixes++
             }
         }
         if (fixes == 0) return null
         val key = "batchdup_${fixes}_${mut.hashCode()}"
+        if (key in taboo) return null
+        return key to doc.copy(clips = mut)
+    }
+
+    /**
+     * v15.0 Candidate N: Transit Bloat Trimmer & Hero Elastic Flex!
+     * Trims any bloated Tier-2 Transit B-roll (e.g. 5.7s crosswalk) down to ~1.8s and donates the saved time
+     * to an adjacent Tier-1 Hero vista (strictly respecting sourceDurationSec & Golden Core)!
+     */
+    private fun mutateTrimTransitAndFlexHero(doc: TimelineDoc, taboo: Set<String>): Pair<String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 2) return null
+        val mut = clips.toMutableList()
+        var changed = false
+        for (i in 0 until mut.lastIndex) {
+            val c = mut[i]
+            if (isHardLocked(c)) continue
+            if (ChapterStoryPlanner.isTransitBroll(c) && c.playDurationSec > 2.35f) {
+                val targetSpan = (1.85f * c.speed.coerceAtLeast(0.5f)).coerceAtMost(c.sourceDurationSec)
+                val newOut = (c.inSec + targetSpan).coerceAtMost(c.sourceDurationSec)
+                val saved = (c.outSec - newOut).coerceAtLeast(0f)
+                if (saved >= 0.4f) {
+                    mut[i] = c.copy(outSec = newOut)
+                    // Donate saved time to an adjacent Hero clip if it has headroom!
+                    val neighborIdx = listOf(i + 1, i - 1).firstOrNull { idx ->
+                        idx in mut.indices && !isHardLocked(mut[idx]) && !ChapterStoryPlanner.isTransitBroll(mut[idx]) &&
+                            (mut[idx].outSec + 0.4f <= mut[idx].sourceDurationSec)
+                    }
+                    if (neighborIdx != null) {
+                        val nb = mut[neighborIdx]
+                        val donated = min(saved, (nb.sourceDurationSec - nb.outSec).coerceAtLeast(0f))
+                        mut[neighborIdx] = nb.copy(outSec = (nb.outSec + donated).coerceAtMost(nb.sourceDurationSec))
+                    }
+                    changed = true
+                }
+            }
+        }
+        if (!changed) return null
+        val key = "transitflex_${mut.hashCode()}"
         if (key in taboo) return null
         return key to doc.copy(clips = mut)
     }

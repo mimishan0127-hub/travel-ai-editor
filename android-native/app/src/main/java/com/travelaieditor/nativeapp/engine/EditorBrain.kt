@@ -219,10 +219,14 @@ object EditorBrain {
             }
             val autoRamp = when {
                 !current.speedRampEnabled || autoRampUsed >= maxAutoRamps -> "none"
-                hasHighFpsSupply && sel.captureFps < 48f -> "none" // v12.0 Keep 30fps smooth when 60/120fps clips exist!
-                idx > 0 && idx < plan.orderedClips.lastIndex &&
-                    (sel.hasActionPose || sel.audioSceneTag == "laughter" || sel.captureFps >= 55f) &&
-                    (no - ni) >= 2.2f -> {
+                // v15.0 Restrained Hero Slow-Mo: NEVER put slow-mo on ordinary walking selfies or transit crosswalks!
+                // Only high-FPS (>=48fps) Tier-1 Hero clips (aesthetic >= 0.68, not MASK_WALK, not Transit)!
+                sel.captureFps < 48f && hasHighFpsSupply -> "none"
+                ChapterStoryPlanner.isTransitBroll(sel) || sel.personBehaviorTag == "MASK_WALK" -> "none"
+                sel.aestheticScore < 0.68f -> "none"
+                idx > 1 && idx < plan.orderedClips.lastIndex &&
+                    (sel.hasActionPose || sel.audioSceneTag == "laughter" || sel.trajectoryType == "REVEAL_ARC") &&
+                    (no - ni) >= 2.4f -> {
                     autoRampUsed++
                     "hero_slowmo"
                 }
@@ -355,8 +359,11 @@ object EditorBrain {
                     val coupled = workingDoc.clips.mapIndexed { i, cl ->
                         val endT = curT + cl.playDurationSec
                         curT = endT
-                        if (usedR < maxAutoRamps && cl.speedRamp == "none" && i > 0 && i < workingDoc.clips.lastIndex && cl.playDurationSec >= 2.0f) {
-                            val hitVocalOrDrop = cues.any { (it.kind == "vocal_surge" || it.kind == "drop") && abs(it.timeSec - endT) <= 0.14f }
+                        if (usedR < maxAutoRamps && cl.speedRamp == "none" && i > 1 && i < workingDoc.clips.lastIndex &&
+                            cl.playDurationSec >= 2.2f && cl.aestheticScore >= 0.68f && cl.personBehaviorTag != "MASK_WALK" &&
+                            !ChapterStoryPlanner.isTransitBroll(cl) && (!hasHighFpsSupply || cl.captureFps >= 48f)
+                        ) {
+                            val hitVocalOrDrop = cues.any { (it.kind == "vocal_surge" || it.kind == "drop" || it.kind == "big_hit") && abs(it.timeSec - endT) <= 0.14f }
                             if (hitVocalOrDrop) {
                                 usedR++
                                 cl.copy(speedRamp = "hero_slowmo")
@@ -392,7 +399,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v14.4 10軸×雙核乒乓零卡頓閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v15.0 導演三層分級×音樂10維對拍閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

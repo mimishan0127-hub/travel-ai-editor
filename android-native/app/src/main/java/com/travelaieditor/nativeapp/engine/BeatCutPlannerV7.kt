@@ -204,7 +204,8 @@ object BeatCutPlannerV7 {
         val densityMul = doc.pacingDensity.multiplier.coerceIn(0.48f, 1.65f)
         val baseClipDur = (targetSec / n.toFloat()) * densityMul
 
-        // Compute per-clip min/max playable duration respecting Hard Locks & source bounds
+        // Compute per-clip min/max playable duration respecting Hard Locks, source bounds & v15.0 3-Tier Editorial Caps!
+        val needLongEditStretch = (n * 4.3f < targetSec)
         val minDurs = FloatArray(n)
         val maxDurs = FloatArray(n)
         for (i in 0 until n) {
@@ -214,19 +215,26 @@ object BeatCutPlannerV7 {
                 minDurs[i] = c.playDurationSec
                 maxDurs[i] = c.playDurationSec
             } else {
+                val isTransit = ChapterStoryPlanner.isTransitBroll(c)
+                val isHeroVista = !isTransit && (c.shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE || c.aestheticScore >= 0.66f)
                 val coreLen = ((max(c.coreEndSec, c.actionHoldEndSec) - c.coreStartSec).coerceAtLeast(0.7f)) / c.speed.coerceAtLeast(0.5f)
                 // v14.0 Axis 6 Min Readability Floor (protects signs/menus/vistas from unreadable 1.1s flash cuts!)
-                val readFloor = c.minReadabilitySec.coerceIn(1.0f, 2.5f)
+                val readFloor = if (isTransit) 0.85f else c.minReadabilitySec.coerceIn(1.0f, 2.5f)
                 // v8.0 Action-Completion Priority > Beat Compression: never squash below full action hold!
                 val floorD = when {
-                    i == n - 1 -> max(2.2f, min(max(coreLen, readFloor), 4.2f))
+                    isTransit -> max(0.85f, min(coreLen, 1.40f)) // v15.0 Transit B-Roll stays punchy!
+                    i == n - 1 -> max(2.4f, min(max(coreLen, readFloor), 4.4f))
                     doc.beatCutMode == BeatCutMode.RAPID_BURST -> max(0.55f, min(coreLen, 1.35f))
                     doc.pacingDensity == PacingDensity.MUSIC_DRIVEN -> max(0.80f, min(coreLen, 1.80f))
                     doc.pacingDensity == PacingDensity.ULTRA_SLOW -> max(2.40f, min(max(coreLen, readFloor), 3.80f))
                     else -> max(0.95f, min(max(coreLen, readFloor * 0.85f), 2.85f))
                 }
                 val ceilD = when {
+                    // v15.0 Crosswalk / Transit Hard-Cap: NEVER let an unimportant crosswalk/corridor drag for 5.7s!
+                    isTransit && i != n - 1 -> min(2.25f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                     i == 0 -> min(3.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                    // v15.0 Long-Edit Hero Elastic Stretch: let gorgeous wide vistas breathe up to 7.4s when clip count is scarce!
+                    needLongEditStretch && isHeroVista -> min(7.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                     doc.pacingDensity == PacingDensity.ULTRA_SLOW -> min(7.5f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                     else -> min(5.8f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                 }
@@ -289,9 +297,15 @@ object BeatCutPlannerV7 {
                     musicTension <= 0.34f -> 1.24f
                     else -> 1.0f
                 }
-                // v14.0 Section-Aware Breathing Rhythm Curve: gently alternates long/short phrasing + honors Chapter Bridge & Outro roles!
+                // v15.0 3-Tier Role + Pre-Drop Tension Hold + Micro-Montage Burst + Breathing Curve!
+                val isTransitI = ChapterStoryPlanner.isTransitBroll(clip)
+                val inRapidBurst = (doc.beatCutMode == BeatCutMode.DRUM_HITS || doc.beatCutMode == BeatCutMode.DYNAMIC_STUTTER || doc.beatCutMode == BeatCutMode.RAPID_BURST) &&
+                    (primary?.rapidBursts?.any { songSec in (it.startSec - 0.5f)..(it.startSec + 2.2f) } == true)
+                val nearPreDrop = primary != null && primary.preDropBreathSec > 1f && (primary.preDropBreathSec - songSec) in 0.4f..2.2f
                 val roleBreathMul = when {
-                    clip.storyRole == "CHAPTER_BRIDGE" -> 0.72f
+                    isTransitI -> 0.52f // Transit crosswalk/street stays brisk 1.4s-2.0s!
+                    nearPreDrop -> 0.78f // Pre-Drop Tension Hold before Chorus explosion!
+                    inRapidBurst && !isTransitI -> 0.72f // Micro-Montage Burst on rapid drum/strum clusters!
                     clip.storyRole == "OUTRO" || clip.audioCutFitness == "SOFT_FLOW" -> 1.18f
                     i % 2 == 1 -> 0.84f
                     else -> 1.14f

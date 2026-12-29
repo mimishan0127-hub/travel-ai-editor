@@ -1172,7 +1172,7 @@ class V7EngineVerificationTest {
         val jpAdj = com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite.regionPriorAdjustment("日本京都傳統商店街", "JP")
         val krAdj = com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite.regionPriorAdjustment("首爾明洞弘大潮流街區", "JP")
         assertTrue("Japan concept must be boosted when locked to JP", jpAdj > 0f)
-        assertTrue("Seoul concept must be strongly suppressed when locked to JP", krAdj <= -0.08f)
+        assertTrue("Seoul concept must be suppressed when locked to JP", krAdj <= -0.04f)
     }
 
     @Test
@@ -1197,13 +1197,19 @@ class V7EngineVerificationTest {
                 capturedAtMs = day4Ms, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "DJI",
                 captureHourOfDay = 14, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
                 hdOcrSignText = "명동거리", hdOcrRegion = "KR", frames = emptyList(), candidateWindows = emptyList()
+            ),
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoFullScanProfile(
+                uri = dummyUri, displayName = "d4_2.mp4", fingerprint = "f4", durationSec = 10f, width = 1920, height = 1080,
+                capturedAtMs = day4Ms + 60_000L, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "DJI",
+                captureHourOfDay = 15, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
+                hdOcrSignText = "홍대입구", hdOcrRegion = "KR", frames = emptyList(), candidateWindows = emptyList()
             )
         )
         val world = com.travelaieditor.nativeapp.engine.MediaAnalyzer.stage2BuildWorldConsensus(profiles)
         assertEquals("Trip-wide majority region should be JP", "JP", world.tripRegionCode)
         val fmt = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
         assertEquals("Day 1 must resolve to JP", "JP", world.regionForDay(fmt.format(java.util.Date(day1Ms))).first)
-        assertEquals("Day 4 with Hangul signs must independently resolve to KR!", "KR", world.regionForDay(fmt.format(java.util.Date(day4Ms))).first)
+        assertEquals("Day 4 with >=2 Hangul signs must independently resolve to KR!", "KR", world.regionForDay(fmt.format(java.util.Date(day4Ms))).first)
     }
 
     @Test
@@ -1359,7 +1365,71 @@ class V7EngineVerificationTest {
     }
 
     @Test
-    fun testV14_CacheSchemaVersionBumpedTo15For10AxisDna() {
-        assertEquals("v14.0 must bump CACHE_SCHEMA_VERSION to 15 to purge legacy v13 caches!", 15, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    fun testV14_CacheSchemaVersionBumpedTo16ForV141Purge() {
+        assertEquals("v14.1 must bump CACHE_SCHEMA_VERSION to 16 to purge v14.0 KR-mislocked caches!", 16, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    }
+
+    @Test
+    fun testV141_MultilingualKyotoTouristBannerPicksJapaneseOverKoreanLine() {
+        // Real Fushimi Inari banner from Photo 4: JP + EN + ZH + KR on the SAME sign!
+        val jpRaw = "千本鳥居は右側通行です\nPlease go right way"
+        val zhRaw = "千本鳥居請向右邊通行"
+        val krRaw = "센본 도리이는 우측 통행입니다"
+        val (pickedText, pickedReg) = com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.pickBestMultilingualSignLine(jpRaw, zhRaw, krRaw)
+        assertEquals("Multilingual Kyoto tourist sign MUST pick JP, NEVER KR!", "JP", pickedReg)
+        assertTrue(pickedText.contains("千本鳥居"))
+    }
+
+    @Test
+    fun testV141_SingleStrayKoreanOcrCannotHijackDayRegion() {
+        val day3Ms = 1769904000000L
+        val profiles = listOf(
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoFullScanProfile(
+                uri = dummyUri, displayName = "stray.mp4", fingerprint = "fs1", durationSec = 10f, width = 1920, height = 1080,
+                capturedAtMs = day3Ms, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "Download",
+                captureHourOfDay = 14, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
+                hdOcrSignText = "우측통행", hdOcrRegion = "KR", frames = emptyList(), candidateWindows = emptyList()
+            )
+        )
+        val world = com.travelaieditor.nativeapp.engine.MediaAnalyzer.stage2BuildWorldConsensus(profiles)
+        assertEquals("1 stray OCR sign must NOT lock whole trip to KR!", "AUTO", world.tripRegionCode)
+    }
+
+    @Test
+    fun testV141_VisualLandmarkVetoCorrectsStrayKrLockToJapan() {
+        val clips = (1..4).map { i ->
+            SelectClip(
+                id = "t$i", videoId = "vt$i", uri = dummyUri, displayName = "torii$i",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 3, sceneGroupId = 9,
+                colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.8f,
+                subClusterTag = "⛩️ 神社古寺", clipTopSummary = "千本鳥居隧道步道(65%)",
+                regionCode = "KR", regionSource = "720p OCR共識", summary = "torii"
+            )
+        }
+        val vetoed = com.travelaieditor.nativeapp.engine.MediaAnalyzer.applyVisualLandmarkRegionVeto(clips)
+        assertTrue("Visual Landmark Veto must flip stray KR lock to JP when >=3 Torii shrines exist!", vetoed.all { it.regionCode == "JP" })
+    }
+
+    @Test
+    fun testV141_Stage5NeverProducesDuplicateExcludedTwinCards() {
+        val sig = List(18) { 0.05f }
+        val frames = listOf(
+            com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoScanFrame(5.0f, 0.72f, 0.2f, 0.5f, false, sig)
+        )
+        val prof = com.travelaieditor.nativeapp.engine.MediaAnalyzer.VideoFullScanProfile(
+            uri = dummyUri, displayName = "heian.mp4", fingerprint = "fh1", durationSec = 8f, width = 1920, height = 1080,
+            capturedAtMs = 0L, gpsLat = null, gpsLng = null, geoSpotName = "", albumBucketName = "",
+            captureHourOfDay = 14, captureFps = 60f, isHdr10Bit = false, isSilentTimelapse = false,
+            hdOcrSignText = "", hdOcrRegion = "", frames = frames, candidateWindows = listOf(3.3f to 6.9f)
+        )
+        val alreadyExcluded = listOf(
+            SelectClip(
+                id = "ex1", videoId = "vh1", uri = dummyUri, displayName = "heian.mp4", sourceDurationSec = 8f,
+                inSec = 3.3f, outSec = 6.9f, peakSec = 5.0f, colorTag = ColorTag.GREEN, rollType = "B",
+                qualityScore = 0.45f, excluded = true, summary = "⚠️無效淘汰"
+            )
+        )
+        val missed = com.travelaieditor.nativeapp.engine.MediaAnalyzer.findMissedFishWindows(prof, alreadyExcluded)
+        assertTrue("Bug A Fix: Stage 5 must NEVER duplicate an overlapping excluded window (3.3s-6.9s)!", missed.isEmpty())
     }
 }

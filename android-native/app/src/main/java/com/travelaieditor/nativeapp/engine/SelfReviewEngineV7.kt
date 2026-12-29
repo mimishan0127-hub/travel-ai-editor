@@ -309,7 +309,6 @@ object SelfReviewEngineV7 {
             var lateralKey = ""
             var lateralNote = ""
             var lateralDoc: TimelineDoc? = null
-            var lateralReport: DiagnosticReport? = null
 
             val enforceStrictChrono = bestDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && bestDoc.highlightOrderBias < 0.70f
 
@@ -340,7 +339,6 @@ object SelfReviewEngineV7 {
                     lateralKey = key
                     lateralNote = note
                     lateralDoc = candDoc
-                    lateralReport = cReport
                 } else if (!rawKey.startsWith("dp_") && !rawKey.startsWith("act_")) {
                     taboo.add(key)
                     taboo.add(rawKey)

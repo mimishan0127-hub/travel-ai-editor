@@ -744,7 +744,8 @@ object OnDeviceNeuralSuite {
         bmps: List<Bitmap>,
         geoPriorHint: String = "",
         hasFace: Boolean = true,
-        lockedRegionCode: String = "AUTO"
+        lockedRegionCode: String = "AUTO",
+        isForegroundSmile: Boolean = false
     ): ClipZeroShotResult {
         val valid = bmps.filter { !it.isRecycled && it.width >= 32 && it.height >= 32 }.take(3)
         if (valid.isEmpty()) return ClipZeroShotResult()
@@ -797,10 +798,11 @@ object OnDeviceNeuralSuite {
                 var dot = max(dotPeak, dotFused)
                 when (entry.subjectName) {
                     "AESTHETIC_CRITIC_POS" -> {
-                        // v14.0 Bug 2 Fix: Never assign smile/portrait aesthetic praise to empty buildings/scenery!
-                        val isPortraitCritic = entry.descZh.contains("笑") || entry.descZh.contains("人像") ||
-                            entry.descZh.contains("眼神") || entry.descZh.contains("旅伴") || entry.descZh.contains("喜悅")
-                        if ((hasFace || !isPortraitCritic) && dot > bestPosCritic) {
+                        // v14.1 Bug C Fix: Smile praise requires REAL foreground smile; portrait praise requires foreground face!
+                        val isSmileCritic = entry.descZh.contains("笑") || entry.descZh.contains("喜悅") || entry.descZh.contains("燦爛")
+                        val isPortraitCritic = entry.descZh.contains("人像") || entry.descZh.contains("眼神") || entry.descZh.contains("旅伴")
+                        val allowed = (!isSmileCritic || isForegroundSmile) && (!isPortraitCritic || hasFace)
+                        if (allowed && dot > bestPosCritic) {
                             bestPosCritic = dot
                             bestPosDesc = entry.descZh
                         }
@@ -1092,8 +1094,8 @@ object OnDeviceNeuralSuite {
         val matched = buckets.entries.filter { (_, keys) -> keys.any { desc.contains(it) } }.map { it.key }
         if (matched.isEmpty()) return 0f
         return when {
-            lockedRegionCode in matched -> 0.028f
-            else -> -0.088f // Strong cross-country suppression (~-48% confidence drop!)
+            lockedRegionCode in matched -> 0.018f
+            else -> -0.045f // Balanced cross-country guidance (guides cleanly without hallucinating!)
         }
     }
 

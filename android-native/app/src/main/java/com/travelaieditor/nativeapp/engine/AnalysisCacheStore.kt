@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 15
+    const val CACHE_SCHEMA_VERSION = 16
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")

@@ -360,48 +360,68 @@ object MediaAnalyzer {
             }
             val gpsReg = regionFromText(p.geoSpotName)
             if (gpsReg.isNotBlank()) addVote(dayKey, gpsReg, 3.0f, "GPS地標")
-            if (p.hdOcrRegion.isNotBlank()) addVote(dayKey, p.hdOcrRegion, 2.6f, "720p OCR共識")
+            if (p.hdOcrRegion.isNotBlank()) addVote(dayKey, p.hdOcrRegion, 2.5f, "720p OCR共識")
             val albReg = regionFromText(p.albumBucketName)
-            if (albReg.isNotBlank()) addVote(dayKey, albReg, 1.5f, "相簿名稱")
+            if (albReg.isNotBlank()) addVote(dayKey, albReg, 1.8f, "相簿名稱")
         }
 
         val bestTrip = tripVotes.maxByOrNull { it.value }
-        val tripReg = if (bestTrip != null && bestTrip.value >= 1.5f) bestTrip.key else "AUTO"
+        // v14.1 Require >= 4.5f for OCR-only trip lock (>=2 independent signs) so 1 multilingual tourist banner never hijacks a whole trip!
+        val tripMinThresh = if (bestTrip != null && tripSources[bestTrip.key]?.contains("OCR") == true) 4.5f else 1.8f
+        val tripReg = if (bestTrip != null && bestTrip.value >= tripMinThresh) bestTrip.key else "AUTO"
         val tripSrc = if (tripReg != "AUTO") (tripSources[tripReg] ?: "全旅程共識") else ""
 
         val perDayMap = mutableMapOf<String, Pair<String, String>>()
         for ((dk, votes) in perDayVotes) {
             val top = votes.maxByOrNull { it.value }
-            if (top != null && top.value >= 2.0f) {
-                perDayMap[dk] = top.key to (perDaySources[dk]?.get(top.key) ?: "當日共識")
+            val src = if (top != null) (perDaySources[dk]?.get(top.key) ?: "當日共識") else ""
+            val dayMinThresh = if (src.contains("OCR")) 4.5f else 2.5f
+            if (top != null && top.value >= dayMinThresh) {
+                perDayMap[dk] = top.key to src
             }
         }
         return WorldConsensus(tripReg, tripSrc, perDayMap, gpsDonors)
     }
 
     /**
-     * v14.0 Stage 5 & 6 Missed-Fish Detector (0.05s pure-RAM heatmap audit — ZERO extra disk decoding!):
-     * Detects uncaptured secondary highlight peaks on long takes (>=10s) OR zero-usable videos!
+     * v14.1 Stage 5 & 6 Missed-Fish Detector (Bug A Fix — ZERO Duplicate Cards!):
+     * Never re-runs on a window overlapping >= 20% with ANY existing slice (usable or excluded)
+     * and respects user memory-locked exclusions!
      */
     fun findMissedFishWindows(
         profile: VideoFullScanProfile,
         existingSlices: List<SelectClip>
     ): List<Pair<Float, Float>> {
         if (profile.frames.isEmpty()) return emptyList()
+        if (existingSlices.any { it.isMemoryLocked && it.excluded }) return emptyList()
         val usable = existingSlices.filter { !it.excluded }
         val safeHead = if (profile.durationSec < 5.0f) 0.15f else 0.60f
         val safeTail = if (profile.durationSec < 5.0f) profile.durationSec else (profile.durationSec - 0.60f).coerceAtLeast(safeHead + 0.8f)
 
-        // Case 1: Zero usable slices rescued from a video that actually has clean non-pocket frames!
-        if (usable.isEmpty()) {
-            val best = profile.frames.filter { it.timeSec in safeHead..safeTail && !it.isPocketOrBlown && it.appeal >= 0.42f }
-                .maxByOrNull { it.appeal } ?: return emptyList()
-            val s = (best.timeSec - 1.8f).coerceAtLeast(safeHead)
-            val e = (best.timeSec + 1.8f).coerceAtMost(safeTail)
-            return if (e - s >= 0.9f) listOf(s to e) else emptyList()
+        fun overlapsAnyExisting(s: Float, e: Float): Boolean {
+            val span = (e - s).coerceAtLeast(0.1f)
+            return existingSlices.any { sl ->
+                val inter = (min(e, sl.outSec) - max(s, sl.inSec)).coerceAtLeast(0f)
+                inter / span >= 0.20f || abs((s + e) * 0.5f - sl.peakSec) < 2.5f
+            }
         }
 
-        // Case 2: Long take (>= 10s) still has a strong distinct secondary peak >= 3.2s away from existing slices!
+        // Case 1: Zero usable slices rescued from a video that has a DIFFERENT clean non-pocket peak!
+        if (usable.isEmpty()) {
+            val best = profile.frames
+                .filter { it.timeSec in safeHead..safeTail && !it.isPocketOrBlown && it.appeal >= 0.44f }
+                .sortedByDescending { it.appeal }
+                .firstOrNull { f ->
+                    val s = (f.timeSec - 1.8f).coerceAtLeast(safeHead)
+                    val e = (f.timeSec + 1.8f).coerceAtMost(safeTail)
+                    (e - s) >= 0.9f && !overlapsAnyExisting(s, e)
+                } ?: return emptyList()
+            val s = (best.timeSec - 1.8f).coerceAtLeast(safeHead)
+            val e = (best.timeSec + 1.8f).coerceAtMost(safeTail)
+            return listOf(s to e)
+        }
+
+        // Case 2: Long take (>= 10s) still has a strong distinct secondary peak >= 3.2s away from ALL existing slices!
         val cap = if (profile.durationSec >= 60f) 5 else if (profile.durationSec >= 25f) 4 else 3
         if (profile.durationSec < 10.0f || usable.size >= cap) return emptyList()
 
@@ -417,7 +437,7 @@ object MediaAnalyzer {
 
         val s = (missed.timeSec - 2.0f).coerceAtLeast(safeHead)
         val e = (missed.timeSec + 2.0f).coerceAtMost(safeTail)
-        return if (e - s >= 1.2f) listOf(s to e) else emptyList()
+        return if (e - s >= 1.2f && !overlapsAnyExisting(s, e)) listOf(s to e) else emptyList()
     }
 
     suspend fun analyzeVideo(
@@ -876,7 +896,8 @@ object MediaAnalyzer {
                 } else OnDeviceNeuralSuite.FaceExpressionResult()
                 val geoPrior = OfflineGeoLocator.geoPriorHint(geoSpotName)
                 val clipBmps = listOfNotNull(peakThumb, preClipBmp, postClipBmp).distinct()
-                val clipHasFace = vision.faceCount > 0 || realHasPeople || faceExpr.hasFace
+                val clipHasFace = vision.isForegroundFace || faceExpr.hasFace
+                val clipIsSmile = faceExpr.isGenuineSmile || (vision.isForegroundFace && vision.isSmiling)
                 val effectiveOcrSign = preScannedProfile?.hdOcrSignText?.takeIf { it.isNotBlank() } ?: vision.detectedSignText
                 val effectiveRegion = if (lockedRegionCode != "AUTO" && lockedRegionCode.isNotBlank()) {
                     lockedRegionCode
@@ -894,7 +915,8 @@ object MediaAnalyzer {
                         bmps = clipBmps,
                         geoPriorHint = geoPrior,
                         hasFace = clipHasFace,
-                        lockedRegionCode = effectiveRegion
+                        lockedRegionCode = effectiveRegion,
+                        isForegroundSmile = clipIsSmile
                     )
                 } else OnDeviceNeuralSuite.ClipZeroShotResult()
                 if (preClipBmp != null && preClipBmp != peakThumb) preClipBmp.recycle()
@@ -945,15 +967,31 @@ object MediaAnalyzer {
                     clipZeroShot.topConfidence >= 0.34f
                 ) clipSubjectEnum else null
 
+                // v14.1 Bug B Fix: Post-CLIP & Post-NIMA Unusable Rescue!
+                // Never auto-reject a clear landmark/shrine/scenic shot (e.g. Heian Shrine Torii over a street!)
+                // just because early ML Kit saw asphalt/road before MobileCLIP2 + NIMA finished!
+                val clipRecognizedValidScene = clipZeroShot.usedClipModel && clipSubjectEnum != null &&
+                    clipSubjectEnum != com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT &&
+                    clipZeroShot.topConfidence >= 0.30f
+                val v14FinalExcluded = when {
+                    savedOv != null -> savedOv.excluded
+                    truePocketOrBlown || isFastPanBlur -> true
+                    clipRecognizedValidScene || (nimaRes.usedNimaModel && nimaRes.meanScore10 >= 4.0f) -> false
+                    else -> isAutoUnusable
+                }
+                val v14RescuedSubject = if (!isMemoryLocked && !v14FinalExcluded && v10SubjectType == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT && clipSubjectEnum != null) {
+                    clipSubjectEnum
+                } else v10SubjectType
+
                 // v14.0 10-Axis Full-Spectrum DNA Computation (100% derived from our 13 offline engines + metadata!)
                 val v14IsGroupHero = vision.faceCount >= 3
-                val v14IsAnimalHero = v10SubjectType == com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET && !finalExcluded
+                val v14IsAnimalHero = v14RescuedSubject == com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET && !v14FinalExcluded
                 val v14IsAwkwardExpr = faceExpr.isEyesClosed || (faceExpr.mouthOpenScore >= 0.55f && !faceExpr.isGenuineSmile && !faceExpr.isWowSurprise)
                 val v14PrivacyCaution = OnDeviceVisionAI.isPrivacySensitiveOcr(effectiveOcrSign)
                 val v14PersonBehavior = when {
                     v14IsGroupHero -> "GROUP_HERO"
                     v14IsAnimalHero -> "ANIMAL_HERO"
-                    faceExpr.isGenuineSmile || vision.isSmiling -> "SMILE_BONDING"
+                    faceExpr.isGenuineSmile || (vision.isForegroundFace && vision.isSmiling) -> "SMILE_BONDING"
                     videoHasSpeech && (vision.isForegroundFace || faceExpr.hasFace) && abs(faceExpr.headYawDeg) <= 22f -> "TALKING"
                     (vision.isForegroundFace || vision.faceAreaRatio >= 0.035f) && handRes.handCount > 0 -> "FOCUS_OBJECT"
                     (vision.isForegroundFace || vision.faceAreaRatio >= 0.035f) && !faceExpr.isGenuineSmile && motion >= 0.25f -> "MASK_WALK"
@@ -961,12 +999,13 @@ object MediaAnalyzer {
                     else -> "NONE"
                 }
                 val v14EnvProfile = when {
-                    // Art Silhouette Protection: bright golden/colorful sky + backlit dark subject -> NEVER force-brighten!
-                    segRes.isBacklitDarkSubject && (metrics.lightingMood == LightingMood.GOLDEN_HOUR || metrics.saturation >= 0.42f) && vision.faceCount == 0 -> "SILHOUETTE_ART"
+                    // v14.1 Bug D Fix: Art Silhouette ONLY during true sunset/sunrise golden hour (NEVER at 14:00 daytime!)
+                    segRes.isBacklitDarkSubject && metrics.lightingMood == LightingMood.GOLDEN_HOUR &&
+                        captureHourOfDay !in 10..15 && metrics.meanLuma < 0.40f && vision.faceCount == 0 -> "SILHOUETTE_ART"
                     metrics.meanLuma >= 0.80f && metrics.saturation <= 0.14f -> "SNOW_HIGH_KEY"
                     metrics.lightingMood == LightingMood.NIGHT && metrics.saturation >= 0.38f -> "NEON_STAGE"
                     metrics.lightingMood == LightingMood.INDOOR_WARM && metrics.meanLuma <= 0.35f -> "LOW_LIGHT_WARM"
-                    metrics.score in 0.22f..0.40f && metrics.saturation <= 0.22f && v10SubjectType == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP -> "MIST_STEAM"
+                    metrics.score in 0.22f..0.40f && metrics.saturation <= 0.22f && v14RescuedSubject == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP -> "MIST_STEAM"
                     metrics.lightingMood == LightingMood.DAYLIGHT && metrics.saturation <= 0.18f && metrics.meanLuma in 0.30f..0.58f -> "RAIN_OVERCAST"
                     else -> "CLEAR"
                 }
@@ -1127,6 +1166,31 @@ object MediaAnalyzer {
                     else -> vision.semanticSig
                 }
 
+                // v14.1 Unified 10-Axis 4-Color Tag & Unified Score Summary (eliminates "黃標人物情緒 vs 地標建築" & "★45 vs 53分" mismatch!)
+                val isTrueForegroundPersonNow = v14RescuedSubject == com.travelaieditor.nativeapp.model.SubjectType.PEOPLE_INTERACTION ||
+                    vision.isForegroundFace || vision.faceAreaRatio >= 0.035f || v14IsGroupHero
+                val v14ColorTag = when {
+                    unifiedScore >= 0.78f && v14EmotionalEnergy >= 0.70f -> ColorTag.RED
+                    isTrueForegroundPersonNow -> ColorTag.YELLOW
+                    refinedScale == ShotScale.WIDE || v14RescuedSubject in setOf(
+                        com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK,
+                        com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY,
+                        com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER
+                    ) -> ColorTag.BLUE
+                    else -> ColorTag.GREEN
+                }
+                val v14Roll = if (isTrueForegroundPersonNow || v14ColorTag == ColorTag.RED) "A" else "B"
+                val unifiedScoreInt = (unifiedScore * 100).toInt()
+                val v14FinalSummary = when {
+                    isMemoryLocked -> "$memBadge${v14RescuedSubject.icon}${v14RescuedSubject.label} · ${unifiedScoreInt}分 · $motTag"
+                    v14FinalExcluded -> "⚠️無效淘汰 · ${unifiedScoreInt}分 · $motTag"
+                    else -> {
+                        val hint = if (isUrbanArchVeto) "(日本商店街)" else clipZeroShot.topDescZh.take(8).takeIf { it.isNotBlank() }?.let { "($it)" } ?: hintTag
+                        val base = "${v14RescuedSubject.icon}${v14RescuedSubject.label}$hint · ${unifiedScoreInt}分 · $motTag$audioTagStr"
+                        geoSpotName.takeIf { it.isNotBlank() }?.let { "📍$it·$base" } ?: base
+                    }
+                }
+
                 rawSlices.add(
                     SelectClip(
                         videoId = videoId,
@@ -1140,8 +1204,8 @@ object MediaAnalyzer {
                         capturedAtMs = capturedAtMs,
                         gpsLat = gpsLat,
                         gpsLng = gpsLng,
-                        colorTag = tag,
-                        rollType = roll,
+                        colorTag = v14ColorTag,
+                        rollType = v14Roll,
                         qualityScore = unifiedScore,
                         highlightScore = unifiedScore,
                         motionScore = motion,
@@ -1170,17 +1234,17 @@ object MediaAnalyzer {
                         faceAreaRatio = vision.faceAreaRatio,
                         faceSig = vision.faceSig,
                         semanticSig = finalSemanticSig,
-                        subjectType = v10SubjectType,
-                        subjectClarity = if (isMemoryLocked && !finalExcluded) max(subjectClarity, 0.85f) else subjectClarity,
+                        subjectType = v14RescuedSubject,
+                        subjectClarity = if (isMemoryLocked && !v14FinalExcluded) max(subjectClarity, 0.85f) else subjectClarity,
                         aestheticScore = effAesthetic,
                         detectedSignText = effectiveOcrSign,
                         hasActionPose = effHasAction,
                         audioSceneTag = audioScene.audioSceneTag,
                         lufsNormGain = audioScene.lufsNormGain,
                         colorSig = metrics.colorSig,
-                        summary = syncedSummary,
+                        summary = v14FinalSummary,
                         thumbnail = peakThumb,
-                        excluded = finalExcluded,
+                        excluded = v14FinalExcluded,
                         actionStartSec = (max(trimmedInSec, peakSec - 0.85f) * 10f).toInt() / 10f,
                         actionHoldEndSec = (actionHoldEnd * 10f).toInt() / 10f,
                         horizonTiltDeg = depthComp.horizonTiltDeg,
@@ -1358,7 +1422,35 @@ object MediaAnalyzer {
             if (!sameChapter) currentGroupId++
             result.add(cur.copy(sceneGroupId = currentGroupId, dayIndex = curDay))
         }
-        return assignSiblingAndUniqueness(assignDynamicTwelveSubClusters(applyGlobalCrossCheckPass2(assignPersonRoles(result))))
+        return applyVisualLandmarkRegionVeto(assignSiblingAndUniqueness(assignDynamicTwelveSubClusters(applyGlobalCrossCheckPass2(assignPersonRoles(result)))))
+    }
+
+    /**
+     * v14.1 Stage 6 Visual Landmark Region Veto:
+     * If a day was locked to KR solely by a stray multilingual tourist banner OCR,
+     * while visual engines detected >= 3 Japanese Shrines/Torii/Kimono on that same day,
+     * veto the stray KR lock and correct regionCode -> "JP" ("視覺地標校正")!
+     */
+    fun applyVisualLandmarkRegionVeto(clips: List<SelectClip>): List<SelectClip> {
+        if (clips.isEmpty()) return clips
+        val byDay = clips.groupBy { it.dayIndex }
+        val dayOverride = mutableMapOf<Int, Pair<String, String>>()
+        for ((day, list) in byDay) {
+            val jpVisualHits = list.count { c ->
+                c.subClusterTag.contains("神社") || c.clipTopSummary.contains("鳥居") ||
+                    c.clipTopSummary.contains("神社") || c.clipTopSummary.contains("二年坂") ||
+                    c.clipTopSummary.contains("鴨川")
+            }
+            val lockedKrByOcr = list.any { it.regionCode == "KR" && it.regionSource.contains("OCR") }
+            if (lockedKrByOcr && jpVisualHits >= 3) {
+                dayOverride[day] = "JP" to "視覺地標校正"
+            }
+        }
+        if (dayOverride.isEmpty()) return clips
+        return clips.map { c ->
+            val ov = dayOverride[c.dayIndex]
+            if (ov != null) c.copy(regionCode = ov.first, regionSource = ov.second) else c
+        }
     }
 
     /**

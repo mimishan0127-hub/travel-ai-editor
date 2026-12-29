@@ -441,7 +441,11 @@ object OnDeviceVisionAI {
                 foodScore, shopScore, transportScore, waterScore, animalScore,
                 activityScore, hotelScore, craftScore, natureScore, archScore, peopleScore
             )
-            val isDeadUselessSurface = deadSurfaceHits > 0 && faceCount == 0 && signText.isBlank() && bestMeaningful < 0.54f
+            val hasOutdoorOrLandmarkLabel = labels.any { lbl ->
+                val l = lbl.text.lowercase(Locale.US)
+                l in setOf("sky", "building", "temple", "tree", "plant", "tower", "arch", "monument", "vehicle", "cloud", "mountain", "water")
+            }
+            val isDeadUselessSurface = deadSurfaceHits >= 2 && !hasOutdoorOrLandmarkLabel && faceCount == 0 && signText.isBlank() && bestMeaningful < 0.45f
 
             // Strict precision hierarchy: living animal MUST beat all other subjects AND reach >= 0.78f!
             val nonAnimalTop = maxOf(
@@ -815,28 +819,51 @@ object OnDeviceVisionAI {
         }
     }
 
-    /** v14.0 Dedicated 720p HD Sign OCR Extractor (runs only OCR on 1280px peak frames for Stage 1 & 2!). */
+    /**
+     * v14.1 Multilingual Tourist-Banner Primary-Language Resolver (unit-testable!):
+     * Japanese tourist spots (e.g. Fushimi Inari) print JP + EN + ZH + KR on the SAME sign.
+     * Whenever Japanese Kana or Japanese landmark keywords appear on the sign, JP ALWAYS wins and
+     * the secondary Korean translation line is ignored so Kyoto is NEVER mislocked as KR!
+     */
+    fun pickBestMultilingualSignLine(jpRaw: String, zhRaw: String, krRaw: String): Pair<String, String> {
+        val jpLines = (jpRaw.lines() + zhRaw.lines()).map { sanitizeOcrSignText(it) }.filter { it.isNotBlank() }
+        val jpHit = jpLines.firstOrNull { detectRegionFromOcr(it) == "JP" }
+        if (jpHit != null) return jpHit to "JP"
+
+        val zhRegionHit = jpLines.firstOrNull { detectRegionFromOcr(it) in setOf("HK", "TH", "VN") }
+        if (zhRegionHit != null) return zhRegionHit to detectRegionFromOcr(zhRegionHit)
+
+        val krLines = krRaw.lines().map { sanitizeOcrSignText(it) }.filter { it.isNotBlank() }
+        // Only trust Hangul as KR if there were NO CJK-heavy Japanese/Chinese lines on the same banner
+        val hasCjkSign = jpLines.any { line -> line.count { it.code in 0x4E00..0x9FFF } >= 3 }
+        val krHit = if (!hasCjkSign) krLines.firstOrNull { detectRegionFromOcr(it) == "KR" } else null
+        if (krHit != null) return krHit to "KR"
+
+        val fallback = jpLines.firstOrNull() ?: krLines.firstOrNull() ?: ""
+        return fallback to ""
+    }
+
+    /** v14.1 Dedicated 720p HD Sign OCR Extractor (runs Japanese/Chinese FIRST; skips Korean OCR if JP sign already confirmed!). */
     suspend fun extractSignTextHd(bmp: Bitmap): String {
         if (bmp.isRecycled || bmp.width < 64 || bmp.height < 64) return ""
         return try {
             val img = InputImage.fromBitmap(bmp, 0)
-            val texts = mutableListOf<String>()
+            var jpRaw = ""
+            var zhRaw = ""
+            var krRaw = ""
             mlMutex.lock()
             try {
-                runCatching { japaneseOcr.process(img).await().text }.getOrNull()?.let { if (it.isNotBlank()) texts.add(it) }
-                runCatching { chineseOcr.process(img).await().text }.getOrNull()?.let { if (it.isNotBlank()) texts.add(it) }
-                runCatching { koreanOcr.process(img).await().text }.getOrNull()?.let { if (it.isNotBlank()) texts.add(it) }
+                jpRaw = runCatching { japaneseOcr.process(img).await().text }.getOrNull().orEmpty()
+                zhRaw = runCatching { chineseOcr.process(img).await().text }.getOrNull().orEmpty()
+                val preliminary = pickBestMultilingualSignLine(jpRaw, zhRaw, "")
+                // Skip Korean OCR completely if Japanese Kana/Landmark or CJK sign already detected on this frame!
+                if (preliminary.second != "JP") {
+                    krRaw = runCatching { koreanOcr.process(img).await().text }.getOrNull().orEmpty()
+                }
             } finally {
                 mlMutex.unlock()
             }
-            // Pick cleanest highest-signal line across recognizers
-            texts.flatMap { it.lines() }
-                .map { sanitizeOcrSignText(it) }
-                .filter { it.isNotBlank() }
-                .maxByOrNull { line ->
-                    val regBonus = if (detectRegionFromOcr(line).isNotBlank()) 10 else 0
-                    regBonus + line.length
-                } ?: ""
+            pickBestMultilingualSignLine(jpRaw, zhRaw, krRaw).first
         } catch (_: Exception) {
             ""
         }

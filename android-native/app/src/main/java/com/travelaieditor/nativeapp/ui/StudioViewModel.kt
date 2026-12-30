@@ -53,6 +53,7 @@ data class StudioUiState(
     val isExporting: Boolean = false,
     val exportProgress: Float = 0f,
     val exportStatus: String = "",
+    val export4K: Boolean = false,
     val exportedUri: Uri? = null,
     val exportedName: String = "",
     val onlineBoostEnabled: Boolean = false,
@@ -69,8 +70,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val undoStack = ArrayDeque<TimelineDoc>()
     private val redoStack = ArrayDeque<TimelineDoc>()
     private var saveJob: kotlinx.coroutines.Job? = null
+    private var analysisJob: kotlinx.coroutines.Job? = null
+    private var musicImportJob: kotlinx.coroutines.Job? = null
     private var directorJob: kotlinx.coroutines.Job? = null
+    private var draftLoadJob: kotlinx.coroutines.Job? = null
+    private var customMediaJob: kotlinx.coroutines.Job? = null
     private var musicReanalyzeJob: kotlinx.coroutines.Job? = null
+    @Volatile private var exportCancelled: Boolean = false
     private var lastUndoPushMs: Long = 0L
     private val _state = MutableStateFlow(
         StudioUiState(
@@ -85,11 +91,46 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
             DraftStore.pruneThumbCache(ctx)
+            val existing = DraftStore.listDrafts(ctx)
+            _state.update { it.copy(drafts = existing) }
+            if (existing.isNotEmpty()) {
+                loadDraft(existing.first().id, silent = true)
+            }
         }
-        val existing = DraftStore.listDrafts(ctx)
-        _state.update { it.copy(drafts = existing) }
-        if (existing.isNotEmpty()) {
-            loadDraft(existing.first().id, silent = true)
+    }
+
+    fun setExport4K(enabled: Boolean) {
+        _state.update { it.copy(export4K = enabled) }
+    }
+
+    fun pushUndoSnapshot(beforeDoc: TimelineDoc) {
+        undoStack.addLast(beforeDoc)
+        if (undoStack.size > 30) undoStack.removeFirst()
+        redoStack.clear()
+        _state.update { it.copy(canUndo = undoStack.isNotEmpty(), canRedo = false) }
+    }
+
+    fun cancelAnalysis() {
+        analysisJob?.cancel()
+        analysisJob = null
+        _state.update { it.copy(analyzingMsg = "") }
+        notify("⏹ 已中止影片分析")
+    }
+
+    fun cancelAiDirector() {
+        directorJob?.cancel()
+        directorJob = null
+        _state.update { it.copy(isReviewingDirector = false, reviewDetail = "已中止 AI 審片") }
+        notify("⏹ 已中止 AI 審片")
+    }
+
+    private fun flushCurrentDraftAsync() {
+        saveJob?.cancel()
+        val ctx = getApplication<Application>()
+        val snap = _state.value
+        if (snap.videos.isEmpty() && snap.timeline.clips.isEmpty() && snap.musicList.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            DraftStore.saveDraft(ctx, snap.currentDraftId, snap.videos, snap.musicList, snap.selects, snap.timeline)
         }
     }
 
@@ -106,6 +147,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun createNewDraft(name: String = "新旅遊專案") {
+        flushCurrentDraftAsync()
+        undoStack.clear()
+        redoStack.clear()
         val newId = java.util.UUID.randomUUID().toString()
         _state.update { st ->
             st.copy(
@@ -117,7 +161,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 selectedClipIdx = 0,
                 selectedOverlayId = "",
                 exportedUri = null,
-                exportStatus = ""
+                exportStatus = "",
+                canUndo = false,
+                canRedo = false
             )
         }
         autoSaveDraft()
@@ -126,24 +172,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadDraft(draftId: String, silent: Boolean = false) {
         val ctx = getApplication<Application>()
-        directorJob?.cancel()
-        directorJob = viewModelScope.launch {
-            if (!silent) _state.update { it.copy(analyzingMsg = "正在載入草稿箱專案...") }
-            val loaded = DraftStore.loadDraft(ctx, draftId)
-            if (loaded != null) {
-                _state.update { st ->
-                    st.copy(
-                        currentDraftId = loaded.id,
-                        videos = loaded.videos,
-                        musicList = loaded.musicList,
-                        selects = loaded.selects,
-                        timeline = loaded.timeline,
-                        selectedClipIdx = 0,
-                        analyzingMsg = ""
-                    )
+        flushCurrentDraftAsync()
+        draftLoadJob?.cancel()
+        draftLoadJob = viewModelScope.launch {
+            try {
+                if (!silent) _state.update { it.copy(analyzingMsg = "正在載入草稿箱專案...") }
+                val loaded = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    DraftStore.loadDraft(ctx, draftId)
                 }
-                if (!silent) notify("📂 已載入草稿：${loaded.timeline.projectName}")
-            } else {
+                if (loaded != null) {
+                    undoStack.clear()
+                    redoStack.clear()
+                    _state.update { st ->
+                        st.copy(
+                            currentDraftId = loaded.id,
+                            videos = loaded.videos,
+                            musicList = loaded.musicList,
+                            selects = loaded.selects,
+                            timeline = loaded.timeline,
+                            selectedClipIdx = 0,
+                            selectedOverlayId = "",
+                            exportedUri = null,
+                            exportStatus = "",
+                            canUndo = false,
+                            canRedo = false,
+                            analyzingMsg = ""
+                        )
+                    }
+                    if (!silent) notify("📂 已載入草稿：${loaded.timeline.projectName}")
+                }
+            } finally {
                 _state.update { it.copy(analyzingMsg = "") }
             }
         }
@@ -151,14 +209,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteDraft(draftId: String) {
         val ctx = getApplication<Application>()
-        DraftStore.deleteDraft(ctx, draftId)
-        val remaining = DraftStore.listDrafts(ctx)
-        _state.update { it.copy(drafts = remaining) }
-        if (_state.value.currentDraftId == draftId) {
-            if (remaining.isNotEmpty()) loadDraft(remaining.first().id, silent = true)
-            else createNewDraft("我的旅遊影片")
+        viewModelScope.launch(Dispatchers.IO) {
+            DraftStore.deleteDraft(ctx, draftId)
+            val remaining = DraftStore.listDrafts(ctx)
+            _state.update { it.copy(drafts = remaining) }
+            if (_state.value.currentDraftId == draftId) {
+                if (remaining.isNotEmpty()) loadDraft(remaining.first().id, silent = true)
+                else createNewDraft("我的旅遊影片")
+            }
+            notify("🗑️ 已刪除草稿")
         }
-        notify("🗑️ 已刪除草稿")
     }
 
     fun generateLocalCopywriter() {
@@ -345,7 +405,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 autoSaveDraft()
                 val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
-                notify("✨ v16.7 六階段全管線精校審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 0.10s 紀錄本精選$regBadge$rescueNote")
+                notify("✨ v16.8 六階段全管線精校審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 0.10s 紀錄本精選$regBadge$rescueNote")
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")
@@ -359,55 +419,63 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
-        directorJob?.cancel()
-        directorJob = viewModelScope.launch {
-            uris.forEach { uri ->
-                try {
-                    ctx.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: Exception) {}
+        analysisJob?.cancel()
+        analysisJob = viewModelScope.launch {
+            try {
+                uris.forEach { uri ->
+                    try {
+                        ctx.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {}
+                }
+                runSixStageVideoReview(ctx, uris, forceRecompute = false, replaceExisting = false)
+            } finally {
+                _state.update { it.copy(analyzingMsg = "") }
             }
-            runSixStageVideoReview(ctx, uris, forceRecompute = false, replaceExisting = false)
         }
     }
 
     fun importMusic(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
-        directorJob?.cancel()
-        directorJob = viewModelScope.launch {
-            uris.forEachIndexed { idx, uri ->
-                try {
-                    ctx.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: Exception) {}
+        musicImportJob?.cancel()
+        musicImportJob = viewModelScope.launch {
+            try {
+                uris.forEachIndexed { idx, uri ->
+                    try {
+                        ctx.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {}
 
-                _state.update { it.copy(analyzingMsg = "正在分析配樂節拍與高潮 (${idx + 1}/${uris.size})...") }
-                try {
-                    val item = MediaAnalyzer.analyzeMusic(ctx, uri)
-                    _state.update { st ->
-                        val nextMusic = st.musicList + item
-                        val updatedPlan = st.timeline.musicPlan.copy(
-                            musicItem = item,
-                            startOffsetSec = 0f,
-                            userAnchors = emptyList()
-                        )
-                        st.copy(
-                            musicList = nextMusic,
-                            timeline = st.timeline.copy(musicPlan = updatedPlan)
-                        )
+                    _state.update { it.copy(analyzingMsg = "正在分析配樂節拍與高潮 (${idx + 1}/${uris.size})...") }
+                    try {
+                        val item = MediaAnalyzer.analyzeMusic(ctx, uri)
+                        _state.update { st ->
+                            val nextMusic = st.musicList + item
+                            val updatedPlan = st.timeline.musicPlan.copy(
+                                musicItem = item,
+                                startOffsetSec = 0f,
+                                segments = emptyList(),
+                                userAnchors = emptyList()
+                            )
+                            st.copy(
+                                musicList = nextMusic,
+                                timeline = st.timeline.copy(musicPlan = updatedPlan)
+                            )
+                        }
+                    } catch (e: Exception) {
+                        notify("配樂分析失敗：${e.message}")
                     }
-                } catch (e: Exception) {
-                    notify("配樂分析失敗：${e.message}")
                 }
+                autoSaveDraft()
+                notify("配樂分析完成（已偵測 BPM 與副歌高潮點）")
+            } finally {
+                _state.update { it.copy(analyzingMsg = "") }
             }
-            _state.update { it.copy(analyzingMsg = "") }
-            autoSaveDraft()
-            notify("配樂分析完成（已偵測 BPM 與副歌高潮點）")
         }
     }
 
@@ -426,9 +494,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun removeMusic(musicId: String) {
         _state.update { st ->
             val nextList = st.musicList.filterNot { it.id == musicId }
+            val nextSegs = st.timeline.musicPlan.segments.filterNot { it.musicId == musicId }
             val nextPlan = if (st.timeline.musicPlan.musicItem?.id == musicId) {
-                st.timeline.musicPlan.copy(musicItem = nextList.firstOrNull(), startOffsetSec = 0f)
-            } else st.timeline.musicPlan
+                st.timeline.musicPlan.copy(musicItem = nextList.firstOrNull(), startOffsetSec = 0f, segments = nextSegs)
+            } else {
+                st.timeline.musicPlan.copy(segments = nextSegs)
+            }
             st.copy(
                 musicList = nextList,
                 timeline = st.timeline.copy(musicPlan = nextPlan)
@@ -445,9 +516,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val ctx = getApplication<Application>()
-        directorJob?.cancel()
-        directorJob = viewModelScope.launch {
-            runSixStageVideoReview(ctx, currentVideos.map { it.uri }, forceRecompute = true, replaceExisting = true)
+        analysisJob?.cancel()
+        analysisJob = viewModelScope.launch {
+            try {
+                runSixStageVideoReview(ctx, currentVideos.map { it.uri }, forceRecompute = true, replaceExisting = true)
+            } finally {
+                _state.update { it.copy(analyzingMsg = "") }
+            }
         }
     }
 
@@ -763,58 +838,62 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ctx = getApplication<Application>()
         directorJob?.cancel()
         directorJob = viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    isReviewingDirector = true,
-                    reviewStage = 1,
-                    reviewRound = 1,
-                    reviewTitle = "1. 初剪排版",
-                    reviewDetail = "啟動 6 階段背景自主審片流程...",
-                    reviewLoopedBack = false
-                )
-            }
-            val next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                EditorBrain.runSixStageDirectorPipeline(
-                    context = ctx,
-                    current = baseDoc,
-                    selects = st.selects,
-                    musicList = st.musicList,
-                    onStage = { upd ->
-                        _state.update { cur ->
-                            cur.copy(
-                                reviewStage = upd.stage,
-                                reviewRound = upd.round,
-                                reviewTitle = upd.title,
-                                reviewDetail = upd.detail,
-                                reviewLoopedBack = upd.loopedBack
-                            )
+            try {
+                _state.update {
+                    it.copy(
+                        isReviewingDirector = true,
+                        reviewStage = 1,
+                        reviewRound = 1,
+                        reviewTitle = "1. 初剪排版",
+                        reviewDetail = "啟動 6 階段背景自主審片流程...",
+                        reviewLoopedBack = false
+                    )
+                }
+                val next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    EditorBrain.runSixStageDirectorPipeline(
+                        context = ctx,
+                        current = baseDoc,
+                        selects = st.selects,
+                        musicList = st.musicList,
+                        onStage = { upd ->
+                            _state.update { cur ->
+                                cur.copy(
+                                    reviewStage = upd.stage,
+                                    reviewRound = upd.round,
+                                    reviewTitle = upd.title,
+                                    reviewDetail = upd.detail,
+                                    reviewLoopedBack = upd.loopedBack
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                }
+                if (nextVariation && prevAvgSec > 0f && next.clips.isNotEmpty()) {
+                    val nextAvgSec = next.totalPlaySec / next.clips.size
+                    AestheticMemory.recordVariationPreference(ctx, next.theme.id, nextAvgSec, prevAvgSec)
+                }
+                undoStack.addLast(st.timeline)
+                if (undoStack.size > 30) undoStack.removeFirst()
+                redoStack.clear()
+                _state.update {
+                    it.copy(
+                        isReviewingDirector = false,
+                        timeline = next,
+                        selectedClipIdx = 0,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = false
+                    )
+                }
+                autoSaveDraft()
+                val msg = if (nextVariation) {
+                    "🎲 變奏 #${next.variationSeed} 6階段審片通過（${next.reviewScore}分 · 共 ${next.clips.size} 鏡）"
+                } else {
+                    "✅ 6階段審片通過（${next.reviewScore}/100分 · 第${next.reviewRounds}輪 · 共 ${next.clips.size} 鏡）"
+                }
+                notify(msg)
+            } finally {
+                _state.update { it.copy(isReviewingDirector = false) }
             }
-            if (nextVariation && prevAvgSec > 0f && next.clips.isNotEmpty()) {
-                val nextAvgSec = next.totalPlaySec / next.clips.size
-                AestheticMemory.recordVariationPreference(ctx, next.theme.id, nextAvgSec, prevAvgSec)
-            }
-            undoStack.addLast(st.timeline)
-            if (undoStack.size > 30) undoStack.removeFirst()
-            redoStack.clear()
-            _state.update {
-                it.copy(
-                    isReviewingDirector = false,
-                    timeline = next,
-                    selectedClipIdx = 0,
-                    canUndo = undoStack.isNotEmpty(),
-                    canRedo = false
-                )
-            }
-            autoSaveDraft()
-            val msg = if (nextVariation) {
-                "🎲 變奏 #${next.variationSeed} 6階段審片通過（${next.reviewScore}分 · 共 ${next.clips.size} 鏡）"
-            } else {
-                "✅ 6階段審片通過（${next.reviewScore}/100分 · 第${next.reviewRounds}輪 · 共 ${next.clips.size} 鏡）"
-            }
-            notify(msg)
         }
     }
 
@@ -1158,8 +1237,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         exactIndex: Int = -1
     ) {
         val ctx = getApplication<Application>()
-        directorJob?.cancel()
-        directorJob = viewModelScope.launch {
+        customMediaJob?.cancel()
+        customMediaJob = viewModelScope.launch(Dispatchers.IO) {
             val isImg = ctx.contentResolver.getType(uri)?.startsWith("image/") == true
             var durSec = imageDurationSec.coerceIn(1.0f, 15.0f)
             var thumb: android.graphics.Bitmap? = null
@@ -1169,9 +1248,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     if (c.moveToFirst()) name = c.getString(0) ?: name
                 }
                 if (isImg) {
+                    val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                    var sample = 1
+                    while (opts.outWidth / sample > 480 && opts.outHeight / sample > 480) sample *= 2
+                    val decOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
                     ctx.contentResolver.openInputStream(uri)?.use { ins ->
-                        val raw = android.graphics.BitmapFactory.decodeStream(ins)
-                        if (raw != null) thumb = android.graphics.Bitmap.createScaledBitmap(raw, 240, (240f * raw.height / raw.width.coerceAtLeast(1)).toInt().coerceAtLeast(120), true)
+                        val raw = android.graphics.BitmapFactory.decodeStream(ins, null, decOpts)
+                        if (raw != null) {
+                            thumb = android.graphics.Bitmap.createScaledBitmap(raw, 240, (240f * raw.height / raw.width.coerceAtLeast(1)).toInt().coerceAtLeast(120), true)
+                            if (thumb !== raw) raw.recycle()
+                        }
                     }
                 } else {
                     val mmr = android.media.MediaMetadataRetriever()
@@ -1180,7 +1267,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         val ms = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3000L
                         durSec = (ms / 1000f).coerceAtLeast(1.0f)
                         thumb = mmr.getFrameAtTime(0L)?.let { raw ->
-                            android.graphics.Bitmap.createScaledBitmap(raw, 240, (240f * raw.height / raw.width.coerceAtLeast(1)).toInt().coerceAtLeast(120), true)
+                            val scaled = android.graphics.Bitmap.createScaledBitmap(raw, 240, (240f * raw.height / raw.width.coerceAtLeast(1)).toInt().coerceAtLeast(120), true)
+                            if (scaled !== raw) raw.recycle()
+                            scaled
                         }
                     } finally {
                         try { mmr.release() } catch (_: Exception) {}
@@ -1576,6 +1665,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     @OptIn(UnstableApi::class)
     fun cancelHardwareExport() {
+        exportCancelled = true
         VideoExporter.cancelActiveExport()
         com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(getApplication())
         _state.update {
@@ -1592,6 +1682,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun startHardwareExport(is4K: Boolean) {
         val st = _state.value
         if (st.isExporting) return
+        exportCancelled = false
         val ctx = getApplication<Application>()
 
         data class ExportJob(val doc: TimelineDoc, val cleanNoText: Boolean, val label: String)
@@ -1623,6 +1714,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         var primaryName = ""
 
         fun runJob(idx: Int) {
+            if (exportCancelled) return
             val job = jobs[idx]
             val baseFrac = idx.toFloat() / jobs.size
             val sliceFrac = 1f / jobs.size
@@ -1632,6 +1724,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 is4K = is4K,
                 cleanNoText = job.cleanNoText,
                 onProgress = { pct, _ ->
+                    if (exportCancelled) return@exportToGallery
                     _state.update {
                         it.copy(
                             exportProgress = (baseFrac + pct * sliceFrac).coerceIn(0.01f, 0.99f),
@@ -1640,15 +1733,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 },
                 onSuccess = { uri, fileName ->
+                    if (exportCancelled) return@exportToGallery
                     if (idx == 0) {
                         primaryUri = uri
                         primaryName = fileName
                         AestheticMemory.recordExportStyle(ctx, st.timeline.lutId, st.timeline.theme.id)
                         AestheticMemory.recordExportExemplar(ctx, st.timeline)
                     }
-                    if (idx + 1 < jobs.size) {
+                    if (!exportCancelled && idx + 1 < jobs.size) {
                         runJob(idx + 1)
-                    } else {
+                    } else if (!exportCancelled) {
                         val summary = if (jobs.size > 1) "✅ 已完成全部 ${jobs.size} 支成片並存入相簿！" else "✅ 已存入相簿：$primaryName"
                         _state.update {
                             it.copy(

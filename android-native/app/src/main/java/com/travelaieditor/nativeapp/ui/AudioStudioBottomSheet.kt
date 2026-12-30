@@ -1,7 +1,13 @@
 package com.travelaieditor.nativeapp.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -48,31 +54,63 @@ fun AudioStudioBottomSheet(
     var exportedUri by remember { mutableStateOf<Uri?>(null) }
     var exportedInfo by remember { mutableStateOf("") }
 
+    fun handlePickedAudioUris(uris: List<Uri>) {
+        val picked = uris.take(10)
+        if (picked.isEmpty()) return
+        scope.launch {
+            busyProgress = 0.05f
+            val analyzed = mutableListOf<com.travelaieditor.nativeapp.model.MusicItem>()
+            picked.forEachIndexed { idx, uri ->
+                statusMsg = "AI 分析第 ${idx + 1}/${picked.size} 首節拍與能量..."
+                busyProgress = (idx + 1).toFloat() / (picked.size + 1)
+                val item = withContext(Dispatchers.Default) {
+                    runCatching { MediaAnalyzer.analyzeMusic(context, uri) }.getOrNull()
+                }
+                if (item != null) analyzed.add(item)
+            }
+            tracks = AudioMixerStudioEngine.autoArrangeMedley(analyzed, perTrackSec)
+            busyProgress = -1f
+            statusMsg = "✨ 已完成 ${tracks.size} 首 AI 能量排序與副歌截取"
+        }
+    }
+
+    val systemAudioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        handlePickedAudioUris(uris)
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) showMusicPicker = true
+        else systemAudioPicker.launch(arrayOf("audio/*"))
+    }
+
+    fun launchAudioImport() {
+        val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+        if (ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) {
+            showMusicPicker = true
+        } else {
+            audioPermLauncher.launch(perm)
+        }
+    }
+
     if (showMusicPicker) {
         NativeMusicLibraryDialog(
-            onConfirm = {},
-            onFallbackSystemPicker = {},
+            onConfirm = { uri ->
+                showMusicPicker = false
+                handlePickedAudioUris(listOf(uri))
+            },
+            onFallbackSystemPicker = {
+                showMusicPicker = false
+                systemAudioPicker.launch(arrayOf("audio/*"))
+            },
             onDismiss = { showMusicPicker = false },
             maxSelect = 10,
             onConfirmMulti = { uris ->
                 showMusicPicker = false
-                val picked = uris.take(10)
-                if (picked.isEmpty()) return@NativeMusicLibraryDialog
-                scope.launch {
-                    busyProgress = 0.05f
-                    val analyzed = mutableListOf<com.travelaieditor.nativeapp.model.MusicItem>()
-                    picked.forEachIndexed { idx, uri ->
-                        statusMsg = "AI 分析第 ${idx + 1}/${picked.size} 首節拍與能量..."
-                        busyProgress = (idx + 1).toFloat() / (picked.size + 1)
-                        val item = withContext(Dispatchers.Default) {
-                            runCatching { MediaAnalyzer.analyzeMusic(context, uri) }.getOrNull()
-                        }
-                        if (item != null) analyzed.add(item)
-                    }
-                    tracks = AudioMixerStudioEngine.autoArrangeMedley(analyzed, perTrackSec)
-                    busyProgress = -1f
-                    statusMsg = "✨ 已完成 ${tracks.size} 首 AI 能量排序與副歌截取"
-                }
+                handlePickedAudioUris(uris)
             }
         )
     }
@@ -98,7 +136,7 @@ fun AudioStudioBottomSheet(
             ) {
                 Text("🎧 獨立音訊工坊（10首 AI 串燒 MP3）", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TealAccent)
                 Button(
-                    onClick = { showMusicPicker = true },
+                    onClick = { launchAudioImport() },
                     colors = ButtonDefaults.buttonColors(containerColor = BlueAccent, contentColor = Color.White),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)

@@ -132,14 +132,20 @@ fun ClipTrimBottomSheet(
             }
         }
     }
-    val exoPlayer = remember(clip.uri) {
-        ExoPlayer.Builder(context).build().apply {
+    val isPlayableVideoClip = (clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.VIDEO ||
+        (clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.CUSTOM_MEDIA &&
+            context.contentResolver.getType(clip.uri)?.startsWith("image/") != true)) &&
+        clip.uri != android.net.Uri.EMPTY
+    val exoPlayer = remember(clip.uri, isPlayableVideoClip) {
+        if (!isPlayableVideoClip) null
+        else ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
             playWhenReady = true
         }
     }
 
-    LaunchedEffect(clip.uri, clip.inSec, clip.outSec, clip.speed) {
+    LaunchedEffect(clip.uri, clip.inSec, clip.outSec, clip.speed, isPlayableVideoClip) {
+        val p = exoPlayer ?: return@LaunchedEffect
         val startMs = (clip.inSec * 1000f).toLong().coerceAtLeast(0L)
         val endMs = (clip.outSec * 1000f).toLong().coerceAtLeast(startMs + 400L)
         val item = MediaItem.Builder()
@@ -151,13 +157,13 @@ fun ClipTrimBottomSheet(
                     .build()
             )
             .build()
-        exoPlayer.setMediaItem(item)
-        exoPlayer.setPlaybackSpeed(clip.speed)
-        exoPlayer.prepare()
+        p.setMediaItem(item)
+        p.setPlaybackSpeed(clip.speed)
+        p.prepare()
     }
 
     DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+        onDispose { exoPlayer?.release() }
     }
 
     ModalBottomSheet(
@@ -230,7 +236,7 @@ fun ClipTrimBottomSheet(
                             var py = clip.cropPanY
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
-                                val maxShift = (0.5f - 0.5f / clip.cropZoom).coerceAtLeast(0.02f)
+                                val maxShift = minOf(0.18f, (0.5f - 0.5f / clip.cropZoom).coerceAtLeast(0.02f))
                                 px = (px + dragAmount.x / size.width.coerceAtLeast(1)).coerceIn(-maxShift, maxShift)
                                 py = (py + dragAmount.y / size.height.coerceAtLeast(1)).coerceIn(-maxShift, maxShift)
                                 onUpdateClip(clip.copy(cropPanX = px, cropPanY = py, locked = true))
@@ -239,23 +245,54 @@ fun ClipTrimBottomSheet(
                     }
             ) {
                 val z = clip.cropZoom.coerceIn(1f, 2f)
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = true
+                if (exoPlayer != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(215.dp)
+                            .graphicsLayer(
+                                scaleX = z,
+                                scaleY = z,
+                                translationX = clip.cropPanX.coerceIn(-0.18f, 0.18f) * 360f * z,
+                                translationY = clip.cropPanY.coerceIn(-0.18f, 0.18f) * 215f * z
+                            )
+                    )
+                } else {
+                    val cardBg = if (clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT) {
+                        androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(clip.bgColorStartHex), Color(clip.bgColorEndHex)))
+                    } else {
+                        androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(clip.bgColorStartHex), Color(clip.bgColorStartHex)))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(cardBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val tb = clip.thumbnail?.takeIf { !it.isRecycled }
+                        if (tb != null) {
+                            Image(
+                                bitmap = tb.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(clip.cardTitle.ifBlank { clip.displayName }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                if (clip.cardSubtitle.isNotBlank()) {
+                                    Text(clip.cardSubtitle, color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                                }
+                            }
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(215.dp)
-                        .graphicsLayer(
-                            scaleX = z,
-                            scaleY = z,
-                            translationX = clip.cropPanX * 360f * z,
-                            translationY = clip.cropPanY * 215f * z
-                        )
-                )
+                    }
+                }
                 if (z > 1.02f) {
                     Box(
                         modifier = Modifier
@@ -1629,6 +1666,8 @@ fun FullSequencePreviewDialog(
         }
     }
 
+    var isScrubbing by remember { mutableStateOf(false) }
+
     // 60fps Untouched 1.0x Master Music Clock -> triggers instant <15ms keyframe switch at exact beat!
     LaunchedEffect(videoPlayer, musicPlayer, isPlaying, doc.clips) {
         var lastWallNs = System.nanoTime()
@@ -1638,7 +1677,7 @@ fun FullSequencePreviewDialog(
             val dtSec = ((nowNs - lastWallNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
             lastWallNs = nowNs
 
-            if (isPlaying && doc.clips.isNotEmpty()) {
+            if (isPlaying && !isScrubbing && doc.clips.isNotEmpty()) {
                 val masterSec = if (musicPlayer != null) {
                     if (doc.musicPlan.segments.isNotEmpty()) {
                         val sIdx = musicPlayer.currentMediaItemIndex.coerceIn(0, doc.musicPlan.segments.lastIndex)
@@ -1668,13 +1707,21 @@ fun FullSequencePreviewDialog(
                     }
                 } else {
                     globalPlaySec = masterSec.coerceIn(0f, totalDur)
-                    val curClipStart = clipStartOffsets.getOrElse(currentIdx) { 0f }
-                    val curClipEnd = curClipStart + (doc.clips.getOrNull(currentIdx)?.playDurationSec ?: 2f)
-                    if (masterSec >= curClipEnd - 0.015f && currentIdx < doc.clips.lastIndex) {
-                        val nextIdx = currentIdx + 1
-                        currentIdx = nextIdx
-                        val nextC = doc.clips.getOrNull(nextIdx)
-                        videoPlayer.seekTo(nextIdx, 0L)
+                    // v16.8 Exact index lookup (prevents falling behind by 1 clip on rapid burst cuts!)
+                    var targetIdx = doc.clips.lastIndex
+                    for (i in doc.clips.indices) {
+                        val st = clipStartOffsets.getOrElse(i) { 0f }
+                        val en = st + doc.clips[i].playDurationSec
+                        if (masterSec < en - 0.015f) {
+                            targetIdx = i
+                            break
+                        }
+                    }
+                    if (targetIdx != currentIdx) {
+                        currentIdx = targetIdx
+                        val nextC = doc.clips.getOrNull(targetIdx)
+                        val localMs = ((masterSec - clipStartOffsets.getOrElse(targetIdx) { 0f }).coerceAtLeast(0f) * (nextC?.speed ?: 1f) * 1000f).toLong()
+                        videoPlayer.seekTo(targetIdx, localMs)
                         videoPlayer.setPlaybackSpeed(nextC?.speed ?: 1.0f)
                         videoPlayer.volume = previewVolFor(nextC)
                     }
@@ -1684,8 +1731,18 @@ fun FullSequencePreviewDialog(
         }
     }
 
-    DisposableEffect(videoPlayer, musicPlayer) {
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, videoPlayer, musicPlayer) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                isPlaying = false
+                videoPlayer.pause()
+                musicPlayer?.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
             videoPlayer.release()
             musicPlayer?.release()
         }
@@ -1785,13 +1842,12 @@ fun FullSequencePreviewDialog(
                         }
                         AndroidView(
                             factory = { ctx ->
-                                PlayerView(ctx).apply {
+                                // v16.8 TextureView PlayerView: supports GPU graphicsLayer alpha/scale/rounded-corners with ZERO black flash!
+                                (android.view.LayoutInflater.from(ctx).inflate(com.travelaieditor.nativeapp.R.layout.texture_player_view, null) as PlayerView).apply {
                                     player = videoPlayer
                                     useController = false
-                                    // v15.1 Eliminate black shutter flash on clip seek!
                                     setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                                     setKeepContentOnPlayerReset(true)
-                                    // v11.0 Center-Crop Full-Screen Fill: 9:16 <-> 16:9 preview matches export 100% with ZERO black bars!
                                     resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 }
                             },
@@ -1930,7 +1986,11 @@ fun FullSequencePreviewDialog(
                 Slider(
                     value = globalPlaySec.coerceIn(0f, totalDurPreview),
                     onValueChange = { targetT ->
+                        isScrubbing = true
                         globalPlaySec = targetT
+                    },
+                    onValueChangeFinished = {
+                        val targetT = globalPlaySec
                         var targetClipIdx = doc.clips.lastIndex.coerceAtLeast(0)
                         var localSec = 0f
                         for (i in doc.clips.indices) {
@@ -1964,6 +2024,7 @@ fun FullSequencePreviewDialog(
                             val mPos = (doc.musicPlan.startOffsetSec + targetT) % mDur
                             musicPlayer?.seekTo((mPos * 1000f).toLong())
                         }
+                        isScrubbing = false
                     },
                     valueRange = 0f..totalDurPreview,
                     colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)

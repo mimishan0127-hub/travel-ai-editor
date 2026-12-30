@@ -546,7 +546,10 @@ private fun AiDirectorSection(
                                 fontWeight = FontWeight.Bold,
                                 color = if (state.reviewLoopedBack) AmberAccent else TealAccent
                             )
-                            StudioBadge(text = "第 ${state.reviewRound}/20 輪 · 目標95分", color = BlueAccent)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                StudioBadge(text = "第 ${state.reviewRound}/20 輪", color = BlueAccent)
+                                StudioPill(label = "⏹ 中止", selected = false, onClick = { vm.cancelAiDirector() }, accentColor = DangerRed)
+                            }
                         }
                         Text(state.reviewDetail, fontSize = 11.sp, color = MutedText)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
@@ -732,13 +735,6 @@ private fun MusicFineTunePanel(
     val plan = doc.musicPlan
     val music = plan.musicItem
 
-    var isAuditioning by remember { mutableStateOf(false) }
-    val auditionPlayer = remember { ExoPlayer.Builder(context).build() }
-
-    DisposableEffect(Unit) {
-        onDispose { auditionPlayer.release() }
-    }
-
     if (state.musicList.isEmpty()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -761,6 +757,24 @@ private fun MusicFineTunePanel(
         return
     }
 
+    var isAuditioning by remember { mutableStateOf(false) }
+    val auditionPlayer = remember { ExoPlayer.Builder(context).build() }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, auditionPlayer) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                isAuditioning = false
+                auditionPlayer.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            auditionPlayer.release()
+        }
+    }
+
     // Song Selector
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -780,7 +794,7 @@ private fun MusicFineTunePanel(
             onClick = {
                 auditionPlayer.pause()
                 isAuditioning = false
-                vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null, userAnchors = emptyList())) }
+                vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null, segments = emptyList(), userAnchors = emptyList())) }
             }
         )
         state.musicList.forEach { m ->

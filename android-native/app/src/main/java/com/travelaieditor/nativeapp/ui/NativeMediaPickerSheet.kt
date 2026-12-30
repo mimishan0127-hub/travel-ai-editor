@@ -198,6 +198,10 @@ fun NativeVideoGalleryDialog(
     val selectedUris = remember { mutableStateListOf<Uri>() }
     val thumbCache = remember { mutableStateMapOf<Long, Bitmap?>() }
 
+    DisposableEffect(Unit) {
+        onDispose { thumbCache.clear() }
+    }
+
     LaunchedEffect(Unit) {
         videos = queryDeviceVideos(ctx)
         loading = false
@@ -418,9 +422,9 @@ fun NativeMusicLibraryDialog(
         mediaPlayer = runCatching {
             MediaPlayer().apply {
                 setDataSource(ctx, entry.uri)
-                prepare()
-                start()
+                setOnPreparedListener { it.start() }
                 setOnCompletionListener { playingId = -1L }
+                prepareAsync()
             }
         }.getOrNull()
         playingId = if (mediaPlayer != null) entry.id else -1L

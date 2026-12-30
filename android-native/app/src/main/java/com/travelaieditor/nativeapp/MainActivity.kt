@@ -1,5 +1,8 @@
 package com.travelaieditor.nativeapp
 
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -247,11 +250,36 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
 
     val mediaPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        when (pendingPickerAction) {
-            "video" -> { videoGallerySingle = false; showVideoGallery = true }
-            "video_direct" -> { videoGallerySingle = true; showVideoGallery = true }
-            "music" -> { showMusicLibrary = true }
+    ) { result ->
+        val anyGranted = result.values.any { it }
+        if (anyGranted) {
+            when (pendingPickerAction) {
+                "video" -> { videoGallerySingle = false; showVideoGallery = true }
+                "video_direct" -> { videoGallerySingle = true; showVideoGallery = true }
+                "music" -> { showMusicLibrary = true }
+            }
+        } else {
+            vm.notify("⚠️ 未授權媒體權限，改用系統檔案挑選器")
+            when (pendingPickerAction) {
+                "video" -> nativeVideoPicker.launch(
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "video/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                )
+                "video_direct" -> directFullVideoPicker.launch(
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/*", "image/*"))
+                    }
+                )
+                "music" -> nativeMusicPicker.launch(
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "audio/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                )
+            }
         }
         pendingPickerAction = ""
     }
@@ -295,12 +323,17 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         }
     }
 
+    val ioScope = rememberCoroutineScope()
     val exportZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
-            val res = com.travelaieditor.nativeapp.engine.BackupManager.exportToUri(appCtx, uri)
-            vm.notify(res.fold(onSuccess = { "📦 已匯出備份檔（共 $it 筆草稿與審美記憶）！" }, onFailure = { "⚠️ 匯出失敗：${it.message}" }))
+            ioScope.launch {
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.travelaieditor.nativeapp.engine.BackupManager.exportToUri(appCtx, uri)
+                }
+                vm.notify(res.fold(onSuccess = { "📦 已匯出備份檔（共 $it 筆草稿與審美記憶）！" }, onFailure = { "⚠️ 匯出失敗：${it.message}" }))
+            }
         }
     }
 
@@ -308,9 +341,13 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val res = com.travelaieditor.nativeapp.engine.BackupManager.restoreFromUri(appCtx, uri)
-            if (res.isSuccess) vm.reloadAfterBackupRestore()
-            vm.notify(res.fold(onSuccess = { "📥 已還原 $it 筆草稿與審美記憶並立即重新載入！" }, onFailure = { "⚠️ 還原失敗：${it.message}" }))
+            ioScope.launch {
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.travelaieditor.nativeapp.engine.BackupManager.restoreFromUri(appCtx, uri)
+                }
+                if (res.isSuccess) vm.reloadAfterBackupRestore()
+                vm.notify(res.fold(onSuccess = { "📥 已還原 $it 筆草稿與審美記憶並立即重新載入！" }, onFailure = { "⚠️ 還原失敗：${it.message}" }))
+            }
         }
     }
 
@@ -322,6 +359,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color(0xFF111829), BgDeep)))
+                    .displayCutoutPadding()
                     .border(0.5.dp, BorderCol)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -341,7 +379,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v16.7", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v16.8", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -430,6 +468,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     onPickVideos = { openNativeVideoGallery(singleDirect = false) },
                     onPickDirectFullVideo = { openNativeVideoGallery(singleDirect = true) },
                     onImportRecentTrip = vm::importRecentTripFromGallery,
+                    onCancelAnalysis = vm::cancelAnalysis,
                     onPickMusic = { openNativeMusicLibrary() },
                     onOpenAudioStudio = { showAudioStudio = true },
                     onRemoveVideo = vm::removeVideo,
@@ -566,6 +605,7 @@ private fun MediaHubScreen(
     onPickVideos: () -> Unit,
     onPickDirectFullVideo: () -> Unit,
     onImportRecentTrip: () -> Unit,
+    onCancelAnalysis: () -> Unit,
     onPickMusic: () -> Unit,
     onOpenAudioStudio: () -> Unit,
     onRemoveVideo: (String) -> Unit,
@@ -596,6 +636,7 @@ private fun MediaHubScreen(
                 onPickVideos = onPickVideos,
                 onPickDirectFullVideo = onPickDirectFullVideo,
                 onImportRecentTrip = onImportRecentTrip,
+                onCancelAnalysis = onCancelAnalysis,
                 onPickMusic = onPickMusic,
                 onOpenAudioStudio = onOpenAudioStudio,
                 onRemoveVideo = onRemoveVideo,
@@ -626,6 +667,7 @@ private fun ImportSubScreen(
     onPickVideos: () -> Unit,
     onPickDirectFullVideo: () -> Unit,
     onImportRecentTrip: () -> Unit,
+    onCancelAnalysis: () -> Unit,
     onPickMusic: () -> Unit,
     onOpenAudioStudio: () -> Unit,
     onRemoveVideo: (String) -> Unit,
@@ -751,7 +793,14 @@ private fun ImportSubScreen(
             )
             if (state.analyzingMsg.isNotBlank()) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)), color = TealAccent, trackColor = BgElev)
-                Text(state.analyzingMsg, fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(state.analyzingMsg, fontSize = 12.sp, color = TealAccent, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    StudioPill(label = "⏹ 中止", selected = false, onClick = onCancelAnalysis, accentColor = DangerRed)
+                }
             }
         }
 
@@ -1566,7 +1615,7 @@ private fun DirectorTimelineScreen(
                                 label = "✕",
                                 selected = false,
                                 onClick = {
-                                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null, userAnchors = emptyList())) }
+                                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = null, segments = emptyList(), userAnchors = emptyList())) }
                                 },
                                 accentColor = DangerRed
                             )
@@ -1763,24 +1812,14 @@ private fun DirectorTimelineScreen(
             onSyncColorToScene = { vm.applyColorToSameScene(editingIdx) },
             onMovePrev = {
                 if (editingIdx > 0) {
-                    vm.updateTimeline { cur ->
-                        val mut = cur.clips.toMutableList()
-                        val item = mut.removeAt(editingIdx)
-                        mut.add(editingIdx - 1, item)
-                        cur.copy(clips = mut)
-                    }
+                    vm.moveClip(editingIdx, editingIdx - 1)
                     trimModalClipIdx = editingIdx - 1
                     vm.selectClip(editingIdx - 1)
                 }
             },
             onMoveNext = {
                 if (editingIdx < doc.clips.lastIndex) {
-                    vm.updateTimeline { cur ->
-                        val mut = cur.clips.toMutableList()
-                        val item = mut.removeAt(editingIdx)
-                        mut.add(editingIdx + 1, item)
-                        cur.copy(clips = mut)
-                    }
+                    vm.moveClip(editingIdx, editingIdx + 1)
                     trimModalClipIdx = editingIdx + 1
                     vm.selectClip(editingIdx + 1)
                 }
@@ -2303,12 +2342,30 @@ private fun ColorAndTextStudioScreen(
                             val ovFontFam = remember(ov.fontId, ov.bold) {
                                 FontFamily(TextOverlayRenderer.resolveTypeface(context, ov.fontId, ov.bold))
                             }
-                            Text(
-                                text = ov.text,
-                                color = Color(ov.colorHex),
+                            val ovWeight = when {
+                                ov.fontWeight >= 800 -> FontWeight.Black
+                                ov.fontWeight >= 700 || ov.bold -> FontWeight.Bold
+                                ov.fontWeight >= 500 -> FontWeight.Medium
+                                ov.fontWeight <= 300 -> FontWeight.Light
+                                else -> FontWeight.Normal
+                            }
+                            val ovShadow = when (ov.bgStyle) {
+                                "neon_glow" -> androidx.compose.ui.graphics.Shadow(color = Color(ov.colorHex), blurRadius = 14f)
+                                "outline" -> androidx.compose.ui.graphics.Shadow(color = Color.Black, offset = androidx.compose.ui.geometry.Offset(2f, 2f), blurRadius = 4f)
+                                else -> androidx.compose.ui.graphics.Shadow(color = Color(0xAA000000), offset = androidx.compose.ui.geometry.Offset(1f, 2f), blurRadius = 4f)
+                            }
+                            val ovStyle = androidx.compose.ui.text.TextStyle(
                                 fontFamily = ovFontFam,
                                 fontSize = (13f * (ov.fontSizePct / 100f)).coerceIn(9f, 24f).sp,
-                                fontWeight = if (ov.bold) FontWeight.Bold else FontWeight.Normal,
+                                fontWeight = ovWeight,
+                                fontStyle = if (ov.italic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal,
+                                letterSpacing = (ov.letterSpacingEm * 12f).sp,
+                                shadow = ovShadow,
+                                color = if (ov.bgStyle == "gold_gradient") Color(0xFFF5C14F) else Color(ov.colorHex)
+                            )
+                            Text(
+                                text = ov.text,
+                                style = ovStyle,
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -2357,7 +2414,7 @@ private fun ExportStudioScreen(
 ) {
     val context = LocalContext.current
     val doc = state.timeline
-    var export4K by remember { mutableStateOf(false) }
+    val export4K = state.export4K
     val estMbps = VideoExporter.estimateBitrateMbps(export4K, doc.exportBitrateQuality, doc.exportFps)
 
     Column(
@@ -2430,8 +2487,8 @@ private fun ExportStudioScreen(
 
             Text("輸出解析度", fontSize = 12.sp, color = MutedText)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioPill(label = "1080p Full HD", selected = !export4K, onClick = { export4K = false }, accentColor = BlueAccent, modifier = Modifier.weight(1f))
-                StudioPill(label = "4K Ultra HD", selected = export4K, onClick = { export4K = true }, accentColor = TealAccent, modifier = Modifier.weight(1f))
+                StudioPill(label = "1080p Full HD", selected = !export4K, onClick = { vm.setExport4K(false) }, accentColor = BlueAccent, modifier = Modifier.weight(1f))
+                StudioPill(label = "4K Ultra HD", selected = export4K, onClick = { vm.setExport4K(true) }, accentColor = TealAccent, modifier = Modifier.weight(1f))
             }
 
             Text("輸出幀率", fontSize = 12.sp, color = MutedText)

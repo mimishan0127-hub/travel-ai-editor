@@ -264,33 +264,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
             ) 2 else 4
         } catch (_: Exception) { 3 }
-        val vpuSem = Semaphore(2) // v18.2 Mobile VPUs have 2 full-speed 4K60fps hardware pipelines (4-way causes VPU thrashing!)
         val sem = Semaphore(workerCount)
         val total = uris.size
         val runT0 = System.currentTimeMillis()
-        com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.resetTelemetry()
         com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, total)
         try {
-            // === STAGE 1/6: 100% Zero-Blind-Spot 0.25s Max-Clock VPU Hardware Full-Video Scan + Dual-Frame 720p OCR ===
+            // === STAGE 1/6: v18.7 Scheme B — v17.1 Native C++ 4-Way MMR 512px Full-Video Scan + Dual-Frame 720p OCR ===
             val s1Done = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：0.25s VPU全速通看 (0 / $total)・可鎖屏") }
+            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：v17原生4路512px全片通看 (0 / $total)・可鎖屏") }
             val profiles = coroutineScope {
                 uris.map { uri ->
                     async(Dispatchers.Default) {
-                        vpuSem.acquire()
+                        sem.acquire()
                         try {
                             val p = MediaAnalyzer.stage1ScanVideoProfile(ctx, uri, forceRecompute = forceRecompute)
                             val d = s1Done.incrementAndGet()
-                            val hwTag = com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.telemetrySummary()
                             val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
-                            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：0.25s VPU全速通看 ($d / $total) $hwTag·${elapsed}s") }
+                            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：v17原生4路通看 ($d / $total) · ${elapsed}s") }
                             com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, d, total * 2)
                             p
                         } catch (_: Exception) {
                             s1Done.incrementAndGet()
                             null
                         } finally {
-                            vpuSem.release()
+                            sem.release()
                         }
                     }
                 }.mapNotNull { it.await() }
@@ -348,9 +345,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         } catch (_: Exception) {
                         } finally {
                             val d = s3Done.incrementAndGet()
-                            val hwTag = com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.telemetrySummary()
                             val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
-                            _state.update { it.copy(analyzingMsg = "🧠 階段 3-4/6：20幀共識＋0.1s核對 ($d / ${uniqueProfiles.size}) $hwTag·${elapsed}s$regBadge") }
+                            _state.update { it.copy(analyzingMsg = "🧠 階段 3-4/6：全幀0.25s＋0.1s＋20幀CLIP ($d / ${uniqueProfiles.size}) · ${elapsed}s$regBadge") }
                             com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, total + d, total * 2)
                             sem.release()
                         }
@@ -412,9 +408,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 autoSaveDraft()
                 val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
-                val hwFinal = com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.telemetrySummary()
                 val totalSec = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
-                notify("✨ v18.6 滿血精準審片完成（${totalSec}s·$hwFinal）！${finalVideos.size} 支影片・${finalRawSlices.size} 段零妥協精選$regBadge$rescueNote")
+                notify("✨ v18.7 原生極速×滿血精準審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段零妥協精選$regBadge$rescueNote")
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")

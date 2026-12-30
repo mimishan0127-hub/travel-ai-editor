@@ -314,7 +314,12 @@ object SelfReviewEngineV7 {
             primary != null -> (primary.durationSec - doc.musicPlan.startOffsetSec).coerceAtLeast(10f)
             else -> null
         }
-        val maxPhysicalSec = clips.sumOf { min(7.4f, it.sourceDurationSec / it.speed.coerceAtLeast(0.5f)).toDouble() }.toFloat()
+        val maxPhysicalSec = clips.sumOf { c ->
+            val safeSpan = if (c.stableOutSec > c.stableInSec + 1.4f && c.stableOutSec <= c.sourceDurationSec + 0.05f) {
+                c.stableOutSec - c.stableInSec
+            } else c.sourceDurationSec
+            min(7.4f, safeSpan / c.speed.coerceAtLeast(0.5f)).toDouble()
+        }.toFloat()
         val baseEffTarget = if (availMusicSec != null && availMusicSec < targetSec - 2.0f) availMusicSec else targetSec
         val effTargetSec = min(baseEffTarget, maxPhysicalSec.coerceAtLeast(10f))
         val durPen = (abs(doc.totalPlaySec - effTargetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
@@ -1245,15 +1250,16 @@ object SelfReviewEngineV7 {
         val prevDay = clips[targetIdx - 1].dayIndex
         val nextDay = clips[targetIdx + 1].dayIndex
         val strictChrono = doc.highlightOrderBias < 0.70f && doc.hookStyle != com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER
+        val wantParity = old.isTruePersonShot()
         val rep = unused.firstOrNull { cand ->
             val key = "bench_${old.clipId}_${cand.id}"
             val chronoOk = cand.dayIndex in min(prevDay, nextDay)..max(prevDay, nextDay) &&
                 cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp)
-            key !in taboo && cand.shotScale != old.shotScale && chronoOk
+            key !in taboo && cand.isTruePersonShot() == wantParity && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand) && cand.shotScale != old.shotScale && chronoOk
         } ?: if (!strictChrono) {
             unused.firstOrNull { cand ->
                 val key = "bench_${old.clipId}_${cand.id}"
-                key !in taboo && cand.shotScale != old.shotScale && cand.aestheticScore >= old.aestheticScore
+                key !in taboo && cand.isTruePersonShot() == wantParity && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand) && cand.shotScale != old.shotScale && cand.aestheticScore >= old.aestheticScore
             }
         } else null
         if (rep == null) return null
@@ -1375,12 +1381,17 @@ object SelfReviewEngineV7 {
             val old = mut[idx]
             val prevGrp = mut[idx - 1].sceneGroupId
             val nextGrp = mut[idx + 1].sceneGroupId
+            val oldParity = old.isTruePersonShot()
             val repIdx = unused.indexOfFirst { cand ->
                 cand.videoId !in usedVideoIds &&
+                    cand.isTruePersonShot() == oldParity &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand) &&
                     cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp) &&
                     cand.shotScale != mut[idx - 1].shotScale
             }.takeIf { it >= 0 } ?: unused.indexOfFirst { cand ->
                 cand.videoId !in usedVideoIds &&
+                    cand.isTruePersonShot() == oldParity &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand) &&
                     cand.sceneGroupId in min(prevGrp, nextGrp)..max(prevGrp, nextGrp)
             }
             if (repIdx >= 0) {
@@ -1457,9 +1468,12 @@ object SelfReviewEngineV7 {
             return true
         }
 
+        val oldParity = old.isTruePersonShot()
         val rep = unused.firstOrNull { cand ->
             val key = "scalpel_${old.clipId}_${cand.id}"
             key !in taboo &&
+                cand.isTruePersonShot() == oldParity &&
+                !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand) &&
                 cand.dayIndex in loDay..hiDay &&
                 cand.sceneGroupId in loGrp..hiGrp &&
                 candDistinctFromNeighbors(cand) &&
@@ -1468,6 +1482,8 @@ object SelfReviewEngineV7 {
         } ?: unused.firstOrNull { cand ->
             val key = "scalpel_${old.clipId}_${cand.id}"
             key !in taboo &&
+                cand.isTruePersonShot() == oldParity &&
+                !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand) &&
                 cand.dayIndex in loDay..hiDay &&
                 cand.sceneGroupId in loGrp..hiGrp &&
                 candDistinctFromNeighbors(cand)

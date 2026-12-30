@@ -11,8 +11,8 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 164
-        versionName = "16.4.0"
+        versionCode = 165
+        versionName = "16.5.0"
         ndk {
             // All modern flagship & mid-range Android devices (Snapdragon, Dimensity, Tensor, Exynos)
             abiFilters += listOf("arm64-v8a")
@@ -98,4 +98,5 @@ dependencies {
     // Automated Unit Testing (v8.0 Regression & Flagship Verification Suite)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.11.0")
+    testImplementation("org.json:json:20231013")
 }

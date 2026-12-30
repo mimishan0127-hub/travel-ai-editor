@@ -613,6 +613,10 @@ object ChapterStoryPlanner {
             if (!isPrimaryIntent && c.personBehaviorTag == "MASK_WALK") {
                 base -= 0.18f // Never waste scarce secondary people quota on masked walking selfies when S/A smiles exist!
             }
+            // v16.5 Strict Cropped-Face / Head-Cut Quarantine: NEVER pick cropped-face clips in short/medium edits when clean clips exist!
+            if (!c.mustInclude && isSevereFaceOrHeadCrop(c)) {
+                base -= 0.48f
+            }
             if (isOrientationMatch(c)) base += orientBonus
             if (variationSeed > 0) {
                 if (!c.mustInclude && c.videoId in previousVideoIds) {

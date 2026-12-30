@@ -269,7 +269,8 @@ object BeatCutPlannerV7 {
                 val ceilD = when {
                     // v15.0 Crosswalk / Transit Hard-Cap: NEVER let an unimportant crosswalk/corridor drag for 5.7s!
                     isTransit && i != n - 1 -> min(2.25f, effAvailPlaySec)
-                    i == 0 -> min(3.4f, effAvailPlaySec)
+                    // v16.5 Allow Clip 0 up to 3.85s so it can lock directly onto an early S_CLIMAX big_hit (e.g. 3.67s)!
+                    i == 0 -> min(3.85f, effAvailPlaySec)
                     // v15.0 Long-Edit Hero Elastic Stretch: let gorgeous wide vistas breathe up to 7.4s when clip count is scarce!
                     needLongEditStretch && isHeroVista -> min(7.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                     doc.pacingDensity == PacingDensity.ULTRA_SLOW -> min(7.5f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
@@ -354,7 +355,7 @@ object BeatCutPlannerV7 {
             val stepTol = if (isHardLockedI) 0.95f else 0.08f
             for (j in 1 until m) {
                 val endT = candCues[j].timeSec
-                val endReward = cueReward(candCues[j])
+                val endReward = cueReward(candCues[j]) + (if (candCues[j].tier == CutCueTier.S_CLIMAX) 4.0f else 0f)
                 val vocalPen = if (doc.beatCutMode != BeatCutMode.RAPID_BURST && !isLast && isMidVocalCut(endT)) 1.8f else 0f
                 val targetEndPen = if (isLast) abs(endT - targetSec) * 1.45f else 0f
 

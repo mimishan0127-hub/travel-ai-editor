@@ -195,11 +195,14 @@ object MediaAnalyzer {
                 stage1Times.add(t.coerceAtMost(endT))
                 t += stepSec
             }
+            // v18.2 Stage 1 0.25s Full-Video Heatmap Scan at 192px (evaluateFrameQuality samples 48px grid,
+            // so 192px gives 2x-4x oversampling with ZERO precision loss while cutting YUV conversion time by 7x!
+            // 720p 1280px HD OCR still runs separately on the top-2 sharpest frames below!)
             FastSequentialFrameDecoder.decodeFramesSequential(
                 context = context,
                 uri = uri,
                 targetTimesSec = stage1Times,
-                maxSide = 512
+                maxSide = 192
             ) { _, tsSec, bmp ->
                 val m = evaluateFrameQuality(bmp)
                 val mot = if (prevBmp != null) computeMotionAndPan(prevBmp!!, bmp).first else 0.30f

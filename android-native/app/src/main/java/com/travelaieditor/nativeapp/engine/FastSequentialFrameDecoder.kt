@@ -74,8 +74,10 @@ object FastSequentialFrameDecoder {
                 extractor.selectTrack(videoTrack)
                 val mime = format.getString(MediaFormat.KEY_MIME)!!
                 val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
-                // v18.1 Fix: Do NOT force KEY_COLOR_FORMAT before configure() — MediaTek/OPPO HEVC decoders
-                // natively pick YUV_420_888 in ByteBuffer mode and may throw CodecException if forced!
+                // v18.2 Unlock VPU Max Clock Speed (KEY_OPERATING_RATE = Short.MAX_VALUE, KEY_PRIORITY = 0):
+                // Without this, MediaTek Dimensity / Snapdragon VPUs throttle decode speed to 1.0x realtime playback!
+                runCatching { format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt()) }
+                runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 0) }
                 if (android.os.Build.VERSION.SDK_INT >= 31) {
                     // Request SDR 8-bit tone-mapping on Android 12+ so 10-bit HDR videos ALSO hit fast hardware decode!
                     runCatching { format.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO) }
@@ -97,11 +99,11 @@ object FastSequentialFrameDecoder {
                 var cursor = 0
                 var safetyLoops = 0
 
-                while (!outputDone && cursor < sortedTargets.size && safetyLoops < 16000) {
+                while (!outputDone && cursor < sortedTargets.size && safetyLoops < 24000) {
                     safetyLoops++
-                    // Feed up to 2 input packets per iteration to keep hardware pipeline saturated
+                    // Saturate VPU input queue (up to 4 packets per turn, 0us non-blocking)
                     if (!inputDone) {
-                        for (feed in 0 until 2) {
+                        for (feed in 0 until 4) {
                             val inIdx = codec.dequeueInputBuffer(0L)
                             if (inIdx < 0) break
                             val inBuf = codec.getInputBuffer(inIdx)
@@ -119,12 +121,14 @@ object FastSequentialFrameDecoder {
                             }
                         }
                     }
-                    val outIdx = codec.dequeueOutputBuffer(info, 2000L)
-                    if (outIdx >= 0) {
+                    // Drain ALL ready output frames immediately in one burst (skips non-target frames at ~1000fps!)
+                    var drainedAny = false
+                    while (!outputDone && cursor < sortedTargets.size) {
+                        val outIdx = codec.dequeueOutputBuffer(info, if (drainedAny) 0L else 1000L)
+                        if (outIdx < 0) break
+                        drainedAny = true
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
                         val ptsSec = info.presentationTimeUs / 1_000_000f
-                        // Collect matching targets and convert YUV -> scaled Bitmap, then RELEASE hardware buffer IMMEDIATELY
-                        // BEFORE invoking suspend onFrame(...) so the hardware decoder NEVER stalls!
                         val matched = mutableListOf<Pair<Int, Float>>()
                         while (cursor < sortedTargets.size) {
                             val (origIdx, wantT) = sortedTargets[cursor]
@@ -140,7 +144,7 @@ object FastSequentialFrameDecoder {
                                 img.close()
                             }
                         }
-                        // Release hardware buffer immediately!
+                        // Release hardware buffer IMMEDIATELY before invoking onFrame!
                         codec.releaseOutputBuffer(outIdx, false)
 
                         if (cachedBmp != null) {

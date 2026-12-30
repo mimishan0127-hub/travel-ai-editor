@@ -501,26 +501,7 @@ private fun AiDirectorSection(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StudioGradientButton(
-                        text = if (state.isReviewingDirector) "🧠 20輪精修衝刺 95 分中..." else "🧠 啟動 95 分自我進化 AI 審片",
-                        onClick = { vm.runAiDirector(nextVariation = false) },
-                        enabled = !state.isReviewingDirector,
-                        modifier = Modifier.weight(1f),
-                        isTeal = true
-                    )
-                    StudioPill(
-                        label = "🎲 換變奏",
-                        selected = true,
-                        onClick = { if (!state.isReviewingDirector) vm.runAiDirector(nextVariation = true) },
-                        accentColor = BlueAccent
-                    )
-                }
-
+                // v17.0 Deduplicated Action Bar: single clean floating dock at bottom handles AI 審片 / 變奏 / 預覽!
                 if (state.isReviewingDirector) {
                     Column(
                         modifier = Modifier

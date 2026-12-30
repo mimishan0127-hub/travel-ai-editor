@@ -41,7 +41,23 @@ object SelfReviewEngineV7 {
         RX_MICRO_TRIM_DEFECT("0.1s瑕疵幀切除"),
         RX_PEOPLE_RATIO_DRIFT("人物佔比校正"),
         RX_BLINK_EXPRESSION("閉眼表情汰換"),
-        RX_SEAM_POLISH("0.1s接縫精修")
+        RX_SEAM_POLISH("0.1s接縫精修"),
+        RX_ABA_PINGPONG("消除A-B-A乒乓重複")
+    }
+
+    /** v17.0 Counts distance-2 A-B-A / A-B-A-B ping-pong echoes (e.g. #18 Omikuji -> #19 Torii -> #20 Omikuji)! */
+    fun countAbaPingPong(clips: List<TimelineClip>): Int {
+        if (clips.size < 3) return 0
+        var echoes = 0
+        for (i in 2 until clips.size) {
+            val prev2 = clips[i - 2]
+            val cur = clips[i]
+            if (prev2.clipKind != ClipKind.VIDEO || cur.clipKind != ClipKind.VIDEO) continue
+            if (prev2.isStepProgression && cur.isStepProgression) continue
+            val sameSrc = prev2.videoId == cur.videoId || (prev2.siblingGroupId > 0 && prev2.siblingGroupId == cur.siblingGroupId)
+            if (sameSrc) echoes++
+        }
+        return echoes
     }
 
     /** v16.3 0.50s Full-Film Gatekeeper Audit Scorecard (100% timeline scan via 0.10s Forensic Notebook!) */
@@ -135,6 +151,9 @@ object SelfReviewEngineV7 {
         }
         if (report.adjSemanticDupCount > 0) {
             rx.add(DirectorRx.RX_DEDUP_BATCH)
+        }
+        if (countAbaPingPong(clips) > 0) {
+            rx.add(DirectorRx.RX_ABA_PINGPONG)
         }
         if (!isMvOrHighPeople) {
             val hasWhiplash = (1 until clips.size).any { i ->
@@ -353,12 +372,15 @@ object SelfReviewEngineV7 {
             min(3.0f, (peopleDrift - 12) * 0.15f)
         } else 0f
         val seamPen = if (audit050.seamSmoothPct < 92) min(3.0f, (92 - audit050.seamSmoothPct) * 0.25f) else 0f
+        val abaEchoCount = countAbaPingPong(clips)
+        val abaEchoPen = min(8.0f, abaEchoCount * 3.5f)
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen - peopleDriftPen - seamPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen - peopleDriftPen - seamPen - abaEchoPen)
             .roundToInt().coerceIn(0, 100)
 
-        val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6 · 0.5s淨構圖${audit050.cleanFramePct}% · 0.1s接縫${audit050.seamSmoothPct}% · 實秒人物${audit050.timeWeightedPeoplePct}%"
+        val abaTag = if (abaEchoCount > 0) " · 乒乓${abaEchoCount}" else ""
+        val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6 · 0.5s淨構圖${audit050.cleanFramePct}% · 0.1s接縫${audit050.seamSmoothPct}% · 實秒人物${audit050.timeWeightedPeoplePct}%$abaTag"
         val report = DiagnosticReport(
             avgCutErrorMs = avgErrMs,
             sTierHitRatePct = sHitPct,
@@ -554,6 +576,14 @@ object SelfReviewEngineV7 {
                         candidates.add(Triple("$bPrefix${seamPolished.first}", "處方[0.1s接縫精修]${seamPolished.second}", seamPolished.third))
                     }
                 }
+
+                // Candidate U (v17.0): A-B-A / A-B-A-B Ping-Pong Echo Breaker (RX_ABA_PINGPONG!)
+                if (DirectorRx.RX_ABA_PINGPONG in prescriptions) {
+                    val abaFixed = mutateBreakABAPingPong(baseDoc, allSelects, taboo)
+                    if (abaFixed != null) {
+                        candidates.add(Triple("$bPrefix${abaFixed.first}", "處方[消除A-B-A乒乓]${abaFixed.second}", abaFixed.third))
+                    }
+                }
             }
 
             var improved = false
@@ -587,7 +617,7 @@ object SelfReviewEngineV7 {
                 // v16.1 Multi-Dim Continuous Gradient Tie-Breaker: accepts dup/whiplash/climax/outro prescription wins even on integer ties!
                 val cTie = -cReport.adjSemanticDupCount * 100 + cReport.scaleVarietyPct * 2 + cReport.breathingContrastPct
                 val wTie = -winnerReport.adjSemanticDupCount * 100 + winnerReport.scaleVarietyPct * 2 + winnerReport.breathingContrastPct
-                val isRxTieWin = rawKey.startsWith("whiplash_") || rawKey.startsWith("climax_") || rawKey.startsWith("outro_") || rawKey.startsWith("microtrim_") || rawKey.startsWith("people_") || rawKey.startsWith("seam_")
+                val isRxTieWin = rawKey.startsWith("whiplash_") || rawKey.startsWith("climax_") || rawKey.startsWith("outro_") || rawKey.startsWith("microtrim_") || rawKey.startsWith("people_") || rawKey.startsWith("seam_") || rawKey.startsWith("aba_")
                 val strictlyBetter = (cScore > winnerScore) ||
                     (cScore == winnerScore && (cReport.adjSemanticDupCount < winnerReport.adjSemanticDupCount || isRxTieWin) && cTie >= wTie)
                 if (strictlyBetter) {
@@ -614,14 +644,14 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_") || wkRaw.startsWith("outro_") || wkRaw.startsWith("microtrim_") || wkRaw.startsWith("people_") || wkRaw.startsWith("seam_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_") || wkRaw.startsWith("outro_") || wkRaw.startsWith("microtrim_") || wkRaw.startsWith("people_") || wkRaw.startsWith("seam_") || wkRaw.startsWith("aba_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
                 if (lateralDoc != null) diverseDoc = lateralDoc
                 audit.add("第${round}輪：$winnerNote → $bestScore 分")
-            } else if (lateralDoc != null && staleRounds < 5 && bestScore < 95) {
-                // v12.0 Dual-Beam Explorer: keep bestDoc untouched, advance diverseDoc for next round's 2-step breakthrough!
+            } else if (lateralDoc != null && staleRounds < 7 && bestScore < 95) {
+                // v17.0 Extended Dual-Beam Explorer: gives 3–4 min long edits 7 rounds of diverse exploration to break plateaus!
                 diverseDoc = lateralDoc
                 taboo.add(lateralKey)
                 taboo.add(lateralKey.removePrefix("b2_"))
@@ -629,7 +659,7 @@ object SelfReviewEngineV7 {
                 audit.add("第${round}輪：雙軌探索（$lateralNote，主線維持 $bestScore 分）")
             } else {
                 staleRounds++
-                if (staleRounds >= 6) {
+                if (staleRounds >= 8) {
                     audit.add("📊 終評明細：${bestReport.stopReason}")
                     bestReport = bestReport.copy(stopReason = "完成 $round 輪進化達極限 ($bestScore/100)｜${bestReport.stopReason}")
                     break
@@ -641,16 +671,18 @@ object SelfReviewEngineV7 {
             bestReport = bestReport.copy(stopReason = "完成 $actualRounds 輪結構自評 ($bestScore/100)")
         }
 
-        // v8.1 Always stamp matchedCueTier & cutErrorMs onto every final clip so the timeline displays exact beat grades!
+        // v17.0 Unified Transition-Peak-Compensated Final Cue Stamping (100% consistent with evaluateDiagnostics!)
         val finalCues = BeatCutPlannerV7.buildTimelineCues(bestDoc, musicList, targetSec)
         val stampedClips = if (finalCues.isNotEmpty()) {
             var tStamp = 0f
-            bestDoc.clips.map { cl ->
+            bestDoc.clips.mapIndexed { idx, cl ->
                 val endT = tStamp + cl.playDurationSec
-                val nearest = finalCues.minByOrNull { abs(it.timeSec + learnedCutOffsetSec - endT) }
+                val transComp = BeatCutPlannerV7.transitionPeakCompensationSec(bestDoc.clips.getOrNull(idx + 1), idx < bestDoc.clips.lastIndex)
+                val visualPeakT = endT + transComp
+                val nearest = finalCues.minByOrNull { abs(it.timeSec + learnedCutOffsetSec - visualPeakT) }
                 tStamp = endT
                 if (nearest != null) {
-                    val err = (abs(nearest.timeSec + learnedCutOffsetSec - endT) * 1000f).roundToInt()
+                    val err = (abs(nearest.timeSec + learnedCutOffsetSec - visualPeakT) * 1000f).roundToInt()
                     cl.copy(matchedCueTier = "${nearest.tier.name}:${nearest.kind}", cutErrorMs = err)
                 } else cl
             }
@@ -1280,6 +1312,90 @@ object SelfReviewEngineV7 {
                 coreEndSec = min(cur.coreEndSec, newOut)
             )
             return Triple(key, "微調 #${i + 1} 接縫 +${"%.1f".format(shift)}s", doc.copy(clips = mut))
+        }
+        return null
+    }
+
+    /**
+     * v17.0 Candidate U (RX_ABA_PINGPONG):
+     * Breaks A-B-A / A-B-A-B ping-pong echoes (e.g. #18 Omikuji -> #19 Torii -> #20 Omikuji -> #21 Torii)
+     * by replacing the 2nd echo with a clean unused bench clip in the same chapter range OR swapping it far away!
+     */
+    private fun mutateBreakABAPingPong(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Triple<String, String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4) return null
+        val usedVids = clips.map { it.videoId }.toSet()
+        for (i in 2 until clips.size) {
+            val prev2 = clips[i - 2]
+            val cur = clips[i]
+            if (isHardLocked(cur) || cur.clipKind != ClipKind.VIDEO || prev2.clipKind != ClipKind.VIDEO) continue
+            if (prev2.isStepProgression && cur.isStepProgression) continue
+            val isEcho = prev2.videoId == cur.videoId || (prev2.siblingGroupId > 0 && prev2.siblingGroupId == cur.siblingGroupId)
+            if (!isEcho) continue
+
+            val prev = clips[i - 1]
+            val next = clips.getOrNull(i + 1)
+            val loDay = min(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
+            val hiDay = max(prev.dayIndex, next?.dayIndex ?: prev.dayIndex)
+            val loGrp = min(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+            val hiGrp = max(prev.sceneGroupId, next?.sceneGroupId ?: prev.sceneGroupId)
+            val nearVids = (max(0, i - 3)..min(clips.lastIndex, i + 3)).map { clips[it].videoId }.toSet()
+
+            val usedSelectIds = clips.map { it.selectId }.toSet()
+            // Strategy 1: Replace with clean unused bench clip (or unused secondary slice >=4 slots away on 3-4m edits!)
+            val rep = allSelects
+                .filter {
+                    !it.excluded && it.videoId !in usedVids && it.videoId !in nearVids &&
+                        !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
+                        !it.isAwkwardExpr && !it.faceExpressionLabel.contains("閉眼") &&
+                        it.dayIndex in loDay..hiDay && it.sceneGroupId in loGrp..hiGrp &&
+                        "aba_rep_${cur.clipId}_${it.id}" !in taboo
+                }
+                .sortedWith(compareByDescending<SelectClip> { it.isTruePersonShot() == cur.isTruePersonShot() }.thenByDescending { it.aestheticScore })
+                .firstOrNull()
+                ?: allSelects
+                    .filter {
+                        !it.excluded && it.id !in usedSelectIds && it.videoId !in nearVids &&
+                            !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
+                            !it.isAwkwardExpr && !it.faceExpressionLabel.contains("閉眼") &&
+                            it.dayIndex in loDay..hiDay && it.sceneGroupId in loGrp..hiGrp &&
+                            "aba_rep_${cur.clipId}_${it.id}" !in taboo
+                    }
+                    .sortedWith(compareByDescending<SelectClip> { it.isTruePersonShot() == cur.isTruePersonShot() }.thenByDescending { it.aestheticScore })
+                    .firstOrNull()
+            if (rep != null) {
+                val key = "aba_rep_${cur.clipId}_${rep.id}"
+                val mut = clips.toMutableList()
+                mut[i] = replaceClipWithSelect(cur, rep)
+                return Triple(key, "替換 #${i + 1} 乒乓重複鏡", doc.copy(clips = mut))
+            }
+
+            // Strategy 2: Swap with a same-chapter clip at distance >= 3 that introduces zero new dup/echo!
+            val swapIdx = clips.indices.firstOrNull { j ->
+                if (abs(j - i) < 3 || isHardLocked(clips[j])) return@firstOrNull false
+                val cand = clips[j]
+                if (cand.dayIndex != cur.dayIndex || cand.sceneGroupId != cur.sceneGroupId) return@firstOrNull false
+                val key = "aba_swap_${cur.clipId}_${cand.clipId}"
+                if (key in taboo) return@firstOrNull false
+                val testMut = clips.toMutableList()
+                testMut[i] = cand
+                testMut[j] = cur
+                countAbaPingPong(testMut) < countAbaPingPong(clips) &&
+                    !isAdjacentDup(prev, cand) &&
+                    (next == null || !isAdjacentDup(cand, next))
+            }
+            if (swapIdx != null) {
+                val cand = clips[swapIdx]
+                val key = "aba_swap_${cur.clipId}_${cand.clipId}"
+                val mut = clips.toMutableList()
+                mut[i] = cand
+                mut[swapIdx] = cur
+                return Triple(key, "拉開 #${i + 1} 乒乓間距", doc.copy(clips = mut))
+            }
         }
         return null
     }

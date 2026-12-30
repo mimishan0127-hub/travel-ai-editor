@@ -85,6 +85,7 @@ class RealDatasetBenchmarkTest {
             Scenario("60s_50p_Stutter", 60, 0.50f, BeatCutMode.DYNAMIC_STUTTER),
             Scenario("60s_75p_Event_Visual", 60, 0.75f, BeatCutMode.DYNAMIC_STUTTER, ContentTheme.EVENT_RECORD, HookStyle.VISUAL),
             Scenario("120s_30p_Drum", 120, 0.30f, BeatCutMode.DRUM_HITS),
+            Scenario("180s_49p_Drum_StrictChrono", 180, 0.49f, BeatCutMode.DRUM_HITS),
             Scenario("240s_45p_Stutter", 240, 0.45f, BeatCutMode.DYNAMIC_STUTTER)
         )
 
@@ -119,7 +120,8 @@ class RealDatasetBenchmarkTest {
             if (sc.useMusic) {
                 org.junit.Assert.assertTrue("${sc.name}: avgCutErrorMs=${diag.avgCutErrorMs} must be <= 45ms", diag.avgCutErrorMs <= 45)
             }
-            println("[${sc.name}] SCORE=${out.reviewScore}/100 (r=${out.reviewRounds}) | clips=${out.clips.size} | play=${"%.1f".format(out.totalPlaySec)}s | S=$sCuts A=$aCuts B=$bCuts | err=${diag.avgCutErrorMs}ms(max $maxErr) | dup=${diag.adjSemanticDupCount} | clean=${audit050.cleanFramePct}% seam=${audit050.seamSmoothPct}% ppl=${audit050.timeWeightedPeoplePct}%(tgt ${(sc.peopleBias * 100).toInt()}%) def=${audit050.defectClipIndices}")
+            val abaCnt = SelfReviewEngineV7.countAbaPingPong(out.clips)
+            println("[${sc.name}] SCORE=${out.reviewScore}/100 (r=${out.reviewRounds}) | clips=${out.clips.size} | play=${"%.1f".format(out.totalPlaySec)}s | S=$sCuts A=$aCuts B=$bCuts | err=${diag.avgCutErrorMs}ms(max $maxErr) | dup=${diag.adjSemanticDupCount} aba=$abaCnt | clean=${audit050.cleanFramePct}% seam=${audit050.seamSmoothPct}% ppl=${audit050.timeWeightedPeoplePct}%(tgt ${(sc.peopleBias * 100).toInt()}%) def=${audit050.defectClipIndices}")
         }
         println("=====================================================")
     }

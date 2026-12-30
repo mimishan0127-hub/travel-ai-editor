@@ -190,8 +190,8 @@ object BeatCutPlannerV7 {
                     kind == "chord_attack" -> 8.2f // Piano / acoustic guitar chord attack!
                     kind == "melodic_swell" -> 7.8f // Flute / violin crescendo peak!
                     kind == "vocal_gap" || kind == "vocal_phrase" -> 5.8f
-                    kind == "beat" || kind == "snare" -> 0.4f * cue.strength // Steady background pulse: last-resort fallback!
-                    else -> 0.05f
+                    kind == "beat" || kind == "snare" -> 0.12f * cue.strength // v17.0 Prefer clean Bar-1 A-downbeats over off-bar B-beats!
+                    else -> 0.03f
                 }
                 BeatCutMode.DYNAMIC_STUTTER -> when {
                     kind == "user_anchor" -> 15.5f
@@ -236,8 +236,14 @@ object BeatCutPlannerV7 {
         val densityMul = doc.pacingDensity.multiplier.coerceIn(0.48f, 1.65f)
         val baseClipDur = (targetSec / n.toFloat()) * densityMul
 
-        // Compute per-clip min/max playable duration respecting Hard Locks, source bounds & v15.0 3-Tier Editorial Caps!
-        val needLongEditStretch = (n * 4.3f < targetSec)
+        // Compute per-clip min/max playable duration respecting Hard Locks, source bounds & v17.0 Supply-Aware Long-Edit Stretch!
+        val totalStdSafeSec = clips.sumOf { cl ->
+            val avail = if (cl.stableOutSec > cl.stableInSec + 1.4f && cl.stableOutSec <= cl.sourceDurationSec + 0.05f) {
+                cl.stableOutSec - cl.stableInSec
+            } else cl.sourceDurationSec
+            min(5.2f, avail / cl.speed.coerceAtLeast(0.5f)).toDouble()
+        }.toFloat()
+        val needLongEditStretch = (n * 4.8f < targetSec) || (targetSec >= 110f && totalStdSafeSec < targetSec * 1.12f)
         val minDurs = FloatArray(n)
         val maxDurs = FloatArray(n)
         for (i in 0 until n) {

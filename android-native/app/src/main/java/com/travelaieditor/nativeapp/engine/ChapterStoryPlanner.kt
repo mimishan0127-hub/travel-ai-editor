@@ -996,21 +996,34 @@ object ChapterStoryPlanner {
                 }
                 return false
             }
-            for (pass in 0..2) {
+            fun isSameSourceOrSibling(a: SelectClip, b: SelectClip): Boolean {
+                if (a.isStepProgression && b.isStepProgression) return false
+                if (a.videoId == b.videoId) return true
+                if (a.siblingGroupId > 0 && a.siblingGroupId == b.siblingGroupId) return true
+                return false
+            }
+            for (pass in 0..3) {
                 var movedAny = false
                 for (idx in 1 until finalOrdered.size - 1) {
                     val prev = finalOrdered[idx - 1]
+                    val prev2 = if (idx >= 2) finalOrdered[idx - 2] else null
                     val cur = finalOrdered[idx]
                     val dupClash = isNearDup(prev, cur)
+                    // v17.0 Anti-A-B-A Ping-Pong Detection (distance == 2 echo, e.g. Omikuji -> Torii -> Omikuji!)
+                    val abaEcho = prev2 != null && isSameSourceOrSibling(prev2, cur)
                     val wideStreak = idx >= 2 && cur.shotScale == ShotScale.WIDE &&
                         prev.shotScale == ShotScale.WIDE && finalOrdered[idx - 2].shotScale == ShotScale.WIDE
-                    if ((dupClash || wideStreak) && !cur.mustInclude) {
+                    if ((dupClash || abaEcho || wideStreak) && !cur.mustInclude) {
                         val swapIdx = (idx + 1 until finalOrdered.size).firstOrNull { j ->
                             val cand = finalOrdered[j]
                             val sameCh = cand.dayIndex == cur.dayIndex && cand.sceneGroupId == cur.sceneGroupId
                             val fixesDup = !dupClash || (!isNearDup(prev, cand) && (j + 1 >= finalOrdered.size || !isNearDup(cur, finalOrdered[j + 1])))
+                            val noAbaAtIdx = (prev2 == null || !isSameSourceOrSibling(prev2, cand)) &&
+                                (idx + 2 >= finalOrdered.size || j == idx + 2 || !isSameSourceOrSibling(cand, finalOrdered[idx + 2]))
+                            val noAbaAtJ = (j < 2 || !isSameSourceOrSibling(finalOrdered[j - 2], cur)) &&
+                                (j + 2 >= finalOrdered.size || !isSameSourceOrSibling(cur, finalOrdered[j + 2]))
                             val fixesWide = !wideStreak || cand.shotScale != ShotScale.WIDE
-                            sameCh && !cand.mustInclude && fixesDup && fixesWide
+                            sameCh && !cand.mustInclude && fixesDup && noAbaAtIdx && noAbaAtJ && fixesWide
                         }
                         if (swapIdx != null) {
                             val tmp = finalOrdered[idx]

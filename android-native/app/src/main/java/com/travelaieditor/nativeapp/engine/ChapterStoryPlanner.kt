@@ -561,7 +561,21 @@ object ChapterStoryPlanner {
         val wantTotal = targetClipCount.coerceIn(3, usable.size)
         val peopleBias = peopleFocusBias.coerceIn(0f, 1f)
         val orderBias = highlightOrderBias.coerceIn(0f, 1f)
-        val wantPeople = (wantTotal * peopleBias).roundToInt().coerceIn(0, wantTotal)
+        // v17.1 Time-Weighted Quota Planner:
+        // Scenery wide shots average ~3.9s while person close-ups/actions average ~2.8s;
+        // convert desired time percentage into clip-count quota so real time-weighted ratio matches slider!
+        val pureSceneryLock = peopleBias <= 0.04f
+        val purePeopleLock = peopleBias >= 0.96f
+        val timeAdjustedPeopleFrac = when {
+            pureSceneryLock -> 0f
+            purePeopleLock -> 1f
+            else -> {
+                val pW = peopleBias / 2.8f
+                val sW = (1f - peopleBias) / 3.9f
+                (pW / (pW + sW).coerceAtLeast(1e-5f)).coerceIn(0f, 1f)
+            }
+        }
+        val wantPeople = (wantTotal * timeAdjustedPeopleFrac).roundToInt().coerceIn(0, wantTotal)
 
         // v14.0 Unified Single Source of Truth for People Quota (shared identically with UI & SelfReviewEngineV7!)
         fun isPersonShot(c: SelectClip): Boolean = c.isTruePersonShot()
@@ -570,8 +584,8 @@ object ChapterStoryPlanner {
         // still give EVERY travel stop fair balanced budget in Pass 1B!
         val availPeopleSupply = usable.count { isPersonShot(it) }
         val availScenerySupply = usable.size - availPeopleSupply
-        val effWantPeople = wantPeople.coerceAtMost(availPeopleSupply)
-        val effWantScenery = (wantTotal - effWantPeople).coerceAtMost(availScenerySupply)
+        val effWantPeople = if (pureSceneryLock) 0 else wantPeople.coerceAtMost(availPeopleSupply)
+        val effWantScenery = if (purePeopleLock) 0 else (wantTotal - effWantPeople).coerceAtMost(availScenerySupply)
 
         fun isWalkingSelfie(c: SelectClip): Boolean =
             isPersonShot(c) && (
@@ -721,23 +735,28 @@ object ChapterStoryPlanner {
             val secondaryCands = usable
                 .filter { c ->
                     val p = isPersonShot(c)
-                    ((!p && needScenery) || (p && needPeople)) && chosenSoFar.none { it.id == c.id }
+                    val cleanOk = c.mustInclude || (!isSevereFaceOrHeadCrop(c) && !c.isAwkwardExpr && !c.faceExpressionLabel.contains("閉眼"))
+                    cleanOk && ((!p && needScenery) || (p && needPeople)) && chosenSoFar.none { it.id == c.id }
                 }
                 .sortedByDescending { seededScore(it) }
             val uniqueVideoCount = usable.map { it.videoId }.distinct().size.coerceAtLeast(1)
             val ratioBudget = kotlin.math.ceil(wantTotal.toFloat() / uniqueVideoCount.toFloat()).toInt().coerceIn(2, 6)
+            val minSliceGapSec = if (targetDurationSec >= 110f) 2.5f else 3.2f
             for (cand in secondaryCands) {
                 if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
                 val p = isPersonShot(cand)
                 if (p && pickedPeopleCnt >= effWantPeople) continue
                 if (!p && pickedSceneryCnt >= effWantScenery) continue
-                // v16.0 Dynamic Per-Video Slice Budget + Raw-Footage Re-Mining:
-                // Adapts seamlessly from 53 Kyoto clips (max 2-3 slices) to 5 long 40s GoPro one-takes (up to 6 slices)!
+                // v17.1 Clean Multi-Window Re-Mining for 2-4 min edits (mines clean non-overlapping slices BEFORE touching cropped fallbacks!)
                 val sameVidClips = chosenSoFar.filter { it.videoId == cand.videoId }
-                val longTakeExtra = if (cand.sourceDurationSec >= 24f) 1 else 0
-                val maxSlicesForVid = max(ratioBudget + longTakeExtra, if (!p && needScenery && cand.sourceDurationSec >= 14f && availScenerySupply < wantTotal) 3 else 2)
+                val longTakeExtra = when {
+                    cand.sourceDurationSec >= 24f -> 2
+                    cand.sourceDurationSec >= 12f && targetDurationSec >= 110f -> 1
+                    else -> 0
+                }
+                val maxSlicesForVid = max(ratioBudget + longTakeExtra, if (targetDurationSec >= 110f && cand.sourceDurationSec >= 10f) 4 else 2)
                 if (sameVidClips.size >= maxSlicesForVid) continue
-                val farEnough = sameVidClips.all { abs(it.inSec - cand.inSec) >= 3.2f }
+                val farEnough = sameVidClips.all { abs(it.inSec - cand.inSec) >= minSliceGapSec }
                 val chIdx = chaptersChrono.indexOfFirst { ch -> ch.any { it.dayIndex == cand.dayIndex && it.sceneGroupId == cand.sceneGroupId } }
                     .coerceIn(0, numChapters - 1)
                 val otherVidsInChapter = chosenByChapter[chIdx].map { it.videoId }.distinct().count { it != cand.videoId }
@@ -755,17 +774,19 @@ object ChapterStoryPlanner {
                 }
             }
         }
-        // Pass 1D-2: Relax sibling cap first (still honoring people quota!), then final safety fill if truly short
+        // Pass 1D-2: Relax sibling cap first (still honoring people quota & Pure Scenery/People Lock!), then clean safety fill
         if (pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
             for ((chIdx, cand) in allRemaining) {
                 if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+                if (!cand.mustInclude && isSevereFaceOrHeadCrop(cand)) continue
                 tryAddClip(chIdx, cand, enforceQuota = true, enforceSiblingCap = false)
             }
         }
-        if (pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
+        if (pickedPeopleCnt + pickedSceneryCnt < wantTotal && !pureSceneryLock && !purePeopleLock) {
             val hardPeopleCeiling = (wantPeople + max(2, (wantTotal * 0.12f).roundToInt())).coerceAtMost(wantTotal)
             for ((chIdx, cand) in allRemaining) {
                 if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+                if (!cand.mustInclude && isSevereFaceOrHeadCrop(cand)) continue
                 if (isPersonShot(cand) && pickedPeopleCnt >= hardPeopleCeiling && peopleBias < 0.70f) continue
                 tryAddClip(chIdx, cand, enforceQuota = false, enforceSiblingCap = false)
             }
@@ -783,12 +804,19 @@ object ChapterStoryPlanner {
         }
         val chorusCenterFrac = chorusRelSec?.let { (it / safeTargetDur).coerceIn(0.22f, 0.86f) } ?: 0.68f
 
-        // Step 2: Order Strictly According to Selected Narrative Skeleton + highlightOrderBias (0%..100%)!
-        val strictChronoGuard = (hookStyle == HookStyle.CHRONOLOGICAL) && orderBias < 0.70f
+        // Step 2 (v17.1 Continuous 5-Zone Narrative Spectrum — eliminates Ord40=Ord60 & Ord80=Ord100 dead zones!):
+        // Zone 1 (<=0.25): Strict Chrono (Δch=0, capturedAtMs inside chapter)
+        // Zone 2 (0.26..0.45): Chapter Cinema Grammar (Δch=0, Wide->Med->Close inside chapter)
+        // Zone 3 (0.46..0.65): Same-Day Adjacent-Stop Flex (dayIndex monotonic, allows Δch<=1 dedup cushioning!)
+        // Zone 4 (0.66..0.85): 4-Act Highlight Arc (Day-lighting flow + Hero Hook + Act-3 Chorus Climax!)
+        // Zone 5 (>0.85): Pure Aesthetic & Musical-Energy Match-Cut Montage!
+        val strictChronoGuard = (hookStyle == HookStyle.CHRONOLOGICAL) && orderBias <= 0.45f
+        val sameDayFlexZone = (hookStyle == HookStyle.CHRONOLOGICAL) && orderBias in 0.46f..0.65f
         val finalOrdered: MutableList<SelectClip> = when {
-            hookStyle == HookStyle.MONTAGE_TEASER || orderBias >= 0.70f -> {
+            hookStyle == HookStyle.MONTAGE_TEASER || orderBias > 0.65f -> {
                 val flat = chosenByChapter.flatten()
-                val arranged = if (orderBias >= 0.70f && hookStyle != HookStyle.MONTAGE_TEASER) {
+                val arranged = if (orderBias <= 0.85f && hookStyle != HookStyle.MONTAGE_TEASER) {
+                    // Zone 4: 4-Act Highlight Arc (Hero Hook + Chorus Climax + Lighting Flow!)
                     val byScore = flat.sortedByDescending { seededScore(it) }.toMutableList()
                     val arc = MutableList<SelectClip?>(byScore.size) { null }
                     if (byScore.isNotEmpty()) arc[0] = byScore.removeAt(0)
@@ -806,10 +834,10 @@ object ChapterStoryPlanner {
                     }
                     arc.filterNotNull().toMutableList()
                 } else {
+                    // Zone 5 (>0.85) or MONTAGE_TEASER: Pure Aesthetic & Energy Match-Cut Montage!
                     flat.sortedWith(
-                        compareBy<SelectClip> { it.lightingMood.order }
+                        compareByDescending<SelectClip> { seededScore(it) * 0.55f + it.emotionalEnergy * 0.45f }
                             .thenBy { it.colorTemp }
-                            .thenBy { seededScore(it) }
                     ).toMutableList()
                 }
                 enforceCinematicCloser(arranged, theme, peopleBias, sameChapterOnly = false)
@@ -817,7 +845,7 @@ object ChapterStoryPlanner {
             }
             else -> {
                 val chapterBlocks = chosenByChapter.map { chClips ->
-                    val baseCh = if (orderBias <= 0.35f) {
+                    val baseCh = if (orderBias <= 0.25f) {
                         chClips.sortedWith(compareBy<SelectClip> { if (it.capturedAtMs > 0L) it.capturedAtMs else Long.MAX_VALUE }.thenBy { it.displayName })
                     } else {
                         orderWithinChapterGrammar(chClips, theme, ::seededScore)
@@ -1016,7 +1044,11 @@ object ChapterStoryPlanner {
                     if ((dupClash || abaEcho || wideStreak) && !cur.mustInclude) {
                         val swapIdx = (idx + 1 until finalOrdered.size).firstOrNull { j ->
                             val cand = finalOrdered[j]
-                            val sameCh = cand.dayIndex == cur.dayIndex && cand.sceneGroupId == cur.sceneGroupId
+                            val sameCh = if (sameDayFlexZone) {
+                                cand.dayIndex == cur.dayIndex && abs(cand.sceneGroupId - cur.sceneGroupId) <= 1
+                            } else {
+                                cand.dayIndex == cur.dayIndex && cand.sceneGroupId == cur.sceneGroupId
+                            }
                             val fixesDup = !dupClash || (!isNearDup(prev, cand) && (j + 1 >= finalOrdered.size || !isNearDup(cur, finalOrdered[j + 1])))
                             val noAbaAtIdx = (prev2 == null || !isSameSourceOrSibling(prev2, cand)) &&
                                 (idx + 2 >= finalOrdered.size || j == idx + 2 || !isSameSourceOrSibling(cand, finalOrdered[idx + 2]))

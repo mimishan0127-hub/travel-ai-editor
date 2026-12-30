@@ -154,7 +154,7 @@ object EditorBrain {
         val lockedClips = current.clips.filter { it.locked || it.lockLevel == com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER || it.bypassSelfReview }
         val lockedDur = lockedClips.sumOf { it.playDurationSec.toDouble() }.toFloat()
         val remainingDur = (targetSec - lockedDur).coerceAtLeast(6f)
-        val targetNewClips = (remainingDur / estAvgSec).roundToInt().coerceIn(3, 60)
+        val targetNewClips = (remainingDur / estAvgSec).roundToInt().coerceIn(3, 76)
 
         val lockedVideoIds = lockedClips.map { it.videoId }.toSet()
         val prevSoftVideoIds = if (current.variationSeed > 0) {
@@ -405,7 +405,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v17.0 32項大進化×防A-B-A乒乓×11處方閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v17.1 五段敘事光譜×實秒配額×純風景鎖 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

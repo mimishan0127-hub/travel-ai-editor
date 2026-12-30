@@ -277,8 +277,8 @@ object BeatCutPlannerV7 {
                     isTransit && i != n - 1 -> min(2.25f, effAvailPlaySec)
                     // v16.5 Allow Clip 0 up to 3.85s so it can lock directly onto an early S_CLIMAX big_hit (e.g. 3.67s)!
                     i == 0 -> min(3.85f, effAvailPlaySec)
-                    // v15.0 Long-Edit Hero Elastic Stretch: let gorgeous wide vistas breathe up to 7.4s when clip count is scarce!
-                    needLongEditStretch && isHeroVista -> min(7.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                    // v17.1 Long-Edit Elastic Stretch: let ALL clean non-transit shots breathe up to 7.2s when 2-4m clip supply is scarce!
+                    needLongEditStretch && !isTransit -> min(if (isHeroVista) 7.4f else 6.6f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                     doc.pacingDensity == PacingDensity.ULTRA_SLOW -> min(7.5f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                     else -> min(5.8f, effAvailPlaySec)
                 }

@@ -483,9 +483,11 @@ private fun AiDirectorSection(
                             colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
                         )
                         val orderZoneTag = when {
-                            doc.highlightOrderBias <= 0.35f -> "嚴格時間順敘鎖定"
-                            doc.highlightOrderBias < 0.70f -> "章節內高光微調"
-                            else -> "極致神畫面排序"
+                            doc.highlightOrderBias <= 0.25f -> "嚴格時間順敘"
+                            doc.highlightOrderBias <= 0.45f -> "同站電影語法"
+                            doc.highlightOrderBias <= 0.65f -> "同日鄰站彈性"
+                            doc.highlightOrderBias <= 0.85f -> "四幕高光導向"
+                            else -> "純極致蒙太奇"
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("🕰️ 嚴格順敘", fontSize = 10.sp, color = MutedText)

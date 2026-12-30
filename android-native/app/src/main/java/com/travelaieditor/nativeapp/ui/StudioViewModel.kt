@@ -405,7 +405,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 autoSaveDraft()
                 val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
-                notify("✨ v17.0 六階段 32 項大進化審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 0.10s 紀錄本精選$regBadge$rescueNote")
+                notify("✨ v17.1 五段敘事光譜×實秒配額審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 0.10s 紀錄本精選$regBadge$rescueNote")
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")

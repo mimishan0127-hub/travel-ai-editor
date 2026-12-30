@@ -514,9 +514,9 @@ object SelfReviewEngineV7 {
                     candidates.add(Triple("$bPrefix${interleaved.first}", "同章節去重與景別交錯排程", interleaved.second))
                 }
 
-                // Candidate M (v14.4 + v16.7 Strict-Chrono Safe): Multi-Pair Batch Dedup Sweep!
+                // Candidate M (v14.4 + v17.1 5-Zone Spectrum Safe): Multi-Pair Batch Dedup Sweep!
                 if (bestReport.adjSemanticDupCount > 0) {
-                    val strictChronoMode = baseDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && baseDoc.highlightOrderBias < 0.70f
+                    val strictChronoMode = baseDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && baseDoc.highlightOrderBias <= 0.45f
                     val swept = mutateBatchDedupSweep(baseDoc, allSelects, taboo, strictChronoMode)
                     if (swept != null) {
                         candidates.add(Triple("$bPrefix${swept.first}", "全時間軸批量去重與連拍打散", swept.second))
@@ -596,12 +596,19 @@ object SelfReviewEngineV7 {
             var lateralNote = ""
             var lateralDoc: TimelineDoc? = null
 
-            val enforceStrictChrono = bestDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && bestDoc.highlightOrderBias < 0.70f
+            val strictChronoZone = bestDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && bestDoc.highlightOrderBias <= 0.45f
+            val sameDayFlexZone = bestDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && bestDoc.highlightOrderBias in 0.46f..0.65f
 
             for ((key, note, rawCandDoc) in candidates) {
                 if (key in taboo) continue
-                // v10.0 Narrative Compliance Gate: ZERO tolerance for cross-chapter teleportation in strict chronological mode!
-                if (enforceStrictChrono && hasCrossChapterTeleport(rawCandDoc)) {
+                // v17.1 5-Zone Narrative Compliance Gate:
+                // Zone 1-2 (<=0.45): ZERO cross-chapter teleport (Δch == 0);
+                // Zone 3 (0.46..0.65): Same-day adjacent-stop flex (dayIndex monotonic, allows Δch <= 1 to break dup/aba deadlocks)!
+                if (strictChronoZone && hasCrossChapterTeleport(rawCandDoc, maxSameDayDrift = 0)) {
+                    taboo.add(key)
+                    continue
+                }
+                if (sameDayFlexZone && hasCrossChapterTeleport(rawCandDoc, maxSameDayDrift = 1)) {
                     taboo.add(key)
                     continue
                 }
@@ -1374,11 +1381,17 @@ object SelfReviewEngineV7 {
                 return Triple(key, "替換 #${i + 1} 乒乓重複鏡", doc.copy(clips = mut))
             }
 
-            // Strategy 2: Swap with a same-chapter clip at distance >= 3 that introduces zero new dup/echo!
+            // Strategy 2: Swap with a same-chapter (or same-day adjacent stop in Zone 3+!) clip at distance >= 3
+            val allowAdjStop = doc.highlightOrderBias > 0.45f || doc.hookStyle != com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL
             val swapIdx = clips.indices.firstOrNull { j ->
                 if (abs(j - i) < 3 || isHardLocked(clips[j])) return@firstOrNull false
                 val cand = clips[j]
-                if (cand.dayIndex != cur.dayIndex || cand.sceneGroupId != cur.sceneGroupId) return@firstOrNull false
+                val chOk = if (allowAdjStop) {
+                    cand.dayIndex == cur.dayIndex && abs(cand.sceneGroupId - cur.sceneGroupId) <= 1
+                } else {
+                    cand.dayIndex == cur.dayIndex && cand.sceneGroupId == cur.sceneGroupId
+                }
+                if (!chOk) return@firstOrNull false
                 val key = "aba_swap_${cur.clipId}_${cand.clipId}"
                 if (key in taboo) return@firstOrNull false
                 val testMut = clips.toMutableList()
@@ -1571,13 +1584,13 @@ object SelfReviewEngineV7 {
     }
 
     /** v14.0 Bug 6 Fix: Strict Narrative Compliance Gate checking BOTH dayIndex AND sceneGroupId! */
-    private fun hasCrossChapterTeleport(doc: TimelineDoc): Boolean {
+    private fun hasCrossChapterTeleport(doc: TimelineDoc, maxSameDayDrift: Int = 0): Boolean {
         val softVideos = doc.clips.filter { it.clipKind == ClipKind.VIDEO && !it.bypassSelfReview && !isHardLocked(it) && it.sceneGroupId > 0 }
         for (i in 1 until softVideos.size) {
             val prev = softVideos[i - 1]
             val cur = softVideos[i]
             if (cur.dayIndex < prev.dayIndex) return true
-            if (cur.dayIndex == prev.dayIndex && cur.sceneGroupId < prev.sceneGroupId) return true
+            if (cur.dayIndex == prev.dayIndex && cur.sceneGroupId < prev.sceneGroupId - maxSameDayDrift) return true
         }
         return false
     }

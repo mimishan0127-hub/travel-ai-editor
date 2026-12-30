@@ -758,8 +758,22 @@ object SelfReviewEngineV7 {
         if (clips.size < 4) return null
         val mut = clips.toMutableList()
         val usedVideoIds = mut.map { it.videoId }.toMutableSet()
+        val usedSelectIds = mut.map { it.selectId }.toMutableSet()
         val unused = allSelects
-            .filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr }
+            .filter {
+                !it.excluded && it.videoId !in usedVideoIds &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
+                    !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr
+            }
+            .sortedByDescending { it.highlightScore * 0.55f + it.aestheticScore * 0.45f }
+            .toMutableList()
+        // v16.6 Secondary Clean-Slice Pool for long 4-min edits (unused selectId from a video used far away >= 4 slots!)
+        val unusedSecondary = allSelects
+            .filter {
+                !it.excluded && it.id !in usedSelectIds &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
+                    !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr
+            }
             .sortedByDescending { it.highlightScore * 0.55f + it.aestheticScore * 0.45f }
             .toMutableList()
 
@@ -808,6 +822,26 @@ object SelfReviewEngineV7 {
             if (repIdx >= 0) {
                 val rep = unused.removeAt(repIdx)
                 usedVideoIds.add(rep.videoId)
+                mut[i] = replaceClipWithSelect(cur, rep)
+                fixes++
+                continue
+            }
+
+            // Tier 2B (v16.6 Long-Edit Strict-Chrono Twin Breaker):
+            // When all unique videos are used (e.g. 4-min 54-clip edit), replace a back-to-back twin with an unused
+            // clean secondary slice in the SAME chapter range whose videoId isn't within ±3 slots!
+            val secIdx = unusedSecondary.indexOfFirst { cand ->
+                val nearVids = (max(0, i - 3)..min(mut.lastIndex, i + 3)).map { mut[it].videoId }.toSet()
+                cand.videoId !in nearVids &&
+                    cand.isTruePersonShot() == wantP &&
+                    cand.dayIndex in loDay..hiDay &&
+                    cand.sceneGroupId in loGrp..hiGrp &&
+                    !isAdjacentDup(prev, replaceClipWithSelect(cur, cand)) &&
+                    (next == null || !isAdjacentDup(replaceClipWithSelect(cur, cand), next))
+            }
+            if (secIdx >= 0) {
+                val rep = unusedSecondary.removeAt(secIdx)
+                usedSelectIds.add(rep.id)
                 mut[i] = replaceClipWithSelect(cur, rep)
                 fixes++
                 continue

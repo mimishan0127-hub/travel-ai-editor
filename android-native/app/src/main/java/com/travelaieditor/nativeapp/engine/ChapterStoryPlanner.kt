@@ -689,6 +689,8 @@ object ChapterStoryPlanner {
             }
             for (cand in list) {
                 if (chosenByChapter[chIdx].size >= basePerChapter) break
+                // v16.6 Universal Cropped-Face Quarantine: never force-pick cropped-face clips in Pass 1B when clean clips exist!
+                if (!cand.mustInclude && isSevereFaceOrHeadCrop(cand)) continue
                 tryAddClip(chIdx, cand, enforceQuota = true)
             }
         }
@@ -698,7 +700,16 @@ object ChapterStoryPlanner {
             .sortedByDescending { (_, c) -> seededScore(c) }
         for ((chIdx, cand) in allRemaining) {
             if (pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+            if (!cand.mustInclude && isSevereFaceOrHeadCrop(cand)) continue
             tryAddClip(chIdx, cand, enforceQuota = true)
+        }
+        // v16.6 Clean People Quota Top-Up: prevents people ratio from starving (e.g. 12% vs 25%) when Pass 1B favored scenery!
+        if (pickedPeopleCnt < effWantPeople && pickedPeopleCnt + pickedSceneryCnt < wantTotal) {
+            for ((chIdx, cand) in allRemaining) {
+                if (pickedPeopleCnt >= effWantPeople || pickedPeopleCnt + pickedSceneryCnt >= wantTotal) break
+                if (!isPersonShot(cand) || (!cand.mustInclude && isSevereFaceOrHeadCrop(cand))) continue
+                tryAddClip(chIdx, cand, enforceQuota = true, enforceSiblingCap = false)
+            }
         }
         // Pass 1D-1 (v14.0 Bug 4 Fix — True People/Scenery Quota Protection for Long 2-Min Edits!):
         // Before EVER relaxing quota and dumping excess walking selfies into a 30%-people edit,
@@ -732,7 +743,13 @@ object ChapterStoryPlanner {
                 val otherVidsInChapter = chosenByChapter[chIdx].map { it.videoId }.distinct().count { it != cand.videoId }
                 val allowUnbuffered = (peopleBias <= 0.25f && !p) || otherVidsInChapter >= 1 || uniqueVideoCount <= (wantTotal / 2)
                 if (farEnough && (sameVidClips.isEmpty() || allowUnbuffered)) {
-                    chosenByChapter[chIdx].add(cand)
+                    val chList = chosenByChapter[chIdx]
+                    // v16.6 Avoid placing 2nd slice of the same video back-to-back inside the chapter!
+                    if (chList.isNotEmpty() && chList.last().videoId == cand.videoId && chList.first().videoId != cand.videoId) {
+                        chList.add(0, cand)
+                    } else {
+                        chList.add(cand)
+                    }
                     chosenSoFar.add(cand)
                     if (p) pickedPeopleCnt++ else pickedSceneryCnt++
                 }

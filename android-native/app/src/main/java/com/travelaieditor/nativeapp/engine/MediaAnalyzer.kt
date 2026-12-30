@@ -154,6 +154,11 @@ object MediaAnalyzer {
                         frames = emptyList(), candidateWindows = emptyList(), cachedResult = vWithThumb to hydrated
                     )
                 }
+                // v18.6 Stage 1 Checkpoint Resume: if Stage 1 already completed earlier before an interruption, resume instantly!
+                val s1Cached = AnalysisCacheStore.loadStage1Profile(context, fp, uri, name)
+                if (s1Cached != null && s1Cached.frames.isNotEmpty()) {
+                    return@withContext s1Cached
+                }
             }
 
             val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
@@ -195,57 +200,73 @@ object MediaAnalyzer {
                 stage1Times.add(t.coerceAtMost(endT))
                 t += stepSec
             }
-            // v18.5 Stage 1 100% Full-Power 0.25s Continuous Scan at FULL 512px (ZERO resolution downscale!)
-            FastSequentialFrameDecoder.decodeFramesSequential(
+            // v18.6 Stage 1 100% Full-Power 0.25s Continuous Scan at FULL 512px + In-Pass 1280px OCR Snapshot!
+            // Captures top-2 crisp 1280px frames directly from the ALREADY-decoded hardware YUV Image (zero 4K MMR random seeks!)
+            data class HdOcrCand(val timeSec: Float, val appeal: Float, val bmp: Bitmap)
+            val hdOcrPool = mutableListOf<HdOcrCand>()
+            var lastEvalMetrics: FrameMetrics? = null
+            var lastEvalAppeal = 0f
+            var lastEvalMotion = 0.30f
+
+            FastSequentialFrameDecoder.decodeFramesWithHdSidecar(
                 context = context,
                 uri = uri,
                 targetTimesSec = stage1Times,
-                maxSide = 512
-            ) { _, tsSec, bmp ->
-                val m = evaluateFrameQuality(bmp)
-                val mot = if (prevBmp != null) computeMotionAndPan(prevBmp!!, bmp).first else 0.30f
-                val app = (m.score * 0.50f + m.centerPop * 0.25f + (1f - mot.coerceIn(0f, 1f)) * 0.15f -
-                    (if (m.emptyGround) 0.18f else 0f) - (if (m.isPocketOrBlown) 0.50f else 0f)).coerceIn(0f, 1f)
+                maxSide = 512,
+                hdMaxSide = 1280,
+                wantsHd1280 = { _, tsSec, bmp ->
+                    val m = evaluateFrameQuality(bmp)
+                    val mot = if (prevBmp != null) computeMotionAndPan(prevBmp!!, bmp).first else 0.30f
+                    val app = (m.score * 0.50f + m.centerPop * 0.25f + (1f - mot.coerceIn(0f, 1f)) * 0.15f -
+                        (if (m.emptyGround) 0.18f else 0f) - (if (m.isPocketOrBlown) 0.50f else 0f)).coerceIn(0f, 1f)
+                    lastEvalMetrics = m
+                    lastEvalMotion = mot
+                    lastEvalAppeal = app
+                    if (m.isPocketOrBlown || mot > 0.55f) false
+                    else if (hdOcrPool.size < 2 && hdOcrPool.all { abs(it.timeSec - tsSec) >= 1.5f }) true
+                    else {
+                        val worst = hdOcrPool.minByOrNull { it.appeal }
+                        worst != null && app > worst.appeal + 0.03f &&
+                            hdOcrPool.filter { it !== worst }.all { abs(it.timeSec - tsSec) >= 1.5f }
+                    }
+                }
+            ) { _, tsSec, bmp, hdBmp ->
+                val m = lastEvalMetrics ?: evaluateFrameQuality(bmp)
+                val mot = lastEvalMotion
+                val app = lastEvalAppeal
                 frames.add(VideoScanFrame(tsSec, app, mot, m.meanLuma, m.isPocketOrBlown, m.colorSig))
+                if (hdBmp != null) {
+                    if (hdOcrPool.size >= 2) {
+                        val worstIdx = hdOcrPool.indices.minByOrNull { hdOcrPool[it].appeal } ?: 0
+                        val evicted = hdOcrPool.removeAt(worstIdx)
+                        if (!evicted.bmp.isRecycled) evicted.bmp.recycle()
+                    }
+                    hdOcrPool.add(HdOcrCand(tsSec, app, hdBmp))
+                }
                 prevBmp?.recycle()
                 prevBmp = bmp
             }
             prevBmp?.recycle()
 
-            // Dual-Frame 720p (1280px) Eagle-Eye Sign OCR on top-2 crisp stable frames spaced >= 1.5s apart!
+            // Dual-Frame 720p (1280px) Eagle-Eye Sign OCR from in-pass captured frames (zero MMR seek waste!)
             var bestOcr = ""
             var bestOcrRegion = ""
-            val ocrCandidates = frames.filter { !it.isPocketOrBlown && it.motion <= 0.55f }
-                .sortedByDescending { it.appeal }
-            val pickedOcrTimes = mutableListOf<Float>()
-            for (cand in ocrCandidates) {
-                if (pickedOcrTimes.all { abs(it - cand.timeSec) >= 1.5f }) {
-                    pickedOcrTimes.add(cand.timeSec)
-                    if (pickedOcrTimes.size >= 2) break
-                }
-            }
-            for (ot in pickedOcrTimes) {
-                // v18.5 Exact OPTION_CLOSEST 1280px Eagle-Eye Sign OCR (zero keyframe offset compromise!)
-                val hdBmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                    mmr.getScaledFrameAtTime((ot * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST, 1280, 1280)
-                        ?: mmr.getScaledFrameAtTime((ot * 1_000_000L).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1280, 1280)
-                } else null
-                if (hdBmp != null) {
-                    val txt = OnDeviceVisionAI.extractSignTextHd(hdBmp)
-                    hdBmp.recycle()
-                    if (txt.isNotBlank()) {
-                        val reg = OnDeviceVisionAI.detectRegionFromOcr(txt)
-                        if (bestOcr.isBlank() || (reg.isNotBlank() && bestOcrRegion.isBlank())) {
-                            bestOcr = txt
-                            bestOcrRegion = reg
-                        }
+            for (cand in hdOcrPool.sortedByDescending { it.appeal }) {
+                val txt = OnDeviceVisionAI.extractSignTextHd(cand.bmp)
+                if (!cand.bmp.isRecycled) cand.bmp.recycle()
+                if (txt.isNotBlank()) {
+                    val reg = OnDeviceVisionAI.detectRegionFromOcr(txt)
+                    if (bestOcr.isBlank() || (reg.isNotBlank() && bestOcrRegion.isBlank())) {
+                        bestOcr = txt
+                        bestOcrRegion = reg
                     }
                 }
             }
+            hdOcrPool.clear()
 
-            // Derive initial candidate highlight windows directly from the 100% 0.5s full-video heatmap!
+            // Derive initial candidate highlight windows directly from the 100% 0.25s full-video heatmap!
             val candidateWindows = deriveCandidateWindowsFromHeatmap(durSec, frames)
-            VideoFullScanProfile(
+            val profile = VideoFullScanProfile(
                 uri = uri, displayName = name, fingerprint = fp, durationSec = durSec,
                 width = width, height = height, capturedAtMs = capturedAtMs,
                 gpsLat = gps?.first, gpsLng = gps?.second, geoSpotName = geoSpotName,
@@ -254,6 +275,8 @@ object MediaAnalyzer {
                 hdOcrSignText = bestOcr, hdOcrRegion = bestOcrRegion,
                 frames = frames, candidateWindows = candidateWindows
             )
+            AnalysisCacheStore.saveStage1Profile(context, profile)
+            profile
         } finally {
             try { mmr.release() } catch (_: Exception) {}
         }
@@ -630,10 +653,9 @@ object MediaAnalyzer {
                     }
                 }
 
-                // v18.4 Stage 3: 100% Full-Slice 0.25s Continuous 512px Scan (ZERO 6-point shortcut! ZERO 3-frame cap!)
-                // Decodes EVERY 0.25s frame from inSec to outSec at crisp 512px in ONE hardware pass,
-                // computes full-slice motion/pan/quality/NIMA-peak, AND feeds up to 12 evenly-spaced 512px frames
-                // into ML Kit Multi-Frame Consensus so Stage 3 truly watches 100% of every highlight slice!
+                // v18.6 Single-Pass Dual-Resolution Decode for Stage 3 (0.25s 512px) + Stage 4 (0.10s 384px):
+                // Decodes the 4K video slice ONCE (eliminating 50% duplicate decode!), while strictly executing
+                // Stage 3 FIRST (full 0.25s 512px Notebook + 100% all-frame ML Kit) -> THEN Stage 4 (full 0.10s 384px Refinement)!
                 val stage3TimesList = mutableListOf<Float>()
                 val s3End = outSec.coerceAtMost(max(inSec + 0.25f, durSec - 0.10f))
                 var s3t = inSec.coerceIn(0.05f, s3End)
@@ -646,16 +668,22 @@ object MediaAnalyzer {
                     stage3TimesList.add(inSec.coerceIn(0.05f, max(0.05f, durSec - 0.12f)))
                     stage3TimesList.add(s3End.coerceIn(0.05f, max(0.05f, durSec - 0.10f)))
                 }
+                val microTimes = mutableListOf<Float>()
+                var mt = inSec
+                val microEnd = outSec.coerceAtMost(max(inSec + 0.2f, durSec - 0.08f))
+                while (mt <= microEnd + 0.01f) {
+                    microTimes.add(mt.coerceAtMost(microEnd))
+                    mt += 0.10f
+                }
                 val s3Count = stage3TimesList.size
-                val stage3Bmps = Array<Bitmap?>(s3Count) { null }
-                FastSequentialFrameDecoder.decodeFramesSequential(
+                val (stage3Bmps, stage4Bmps) = FastSequentialFrameDecoder.decodeDualResolutionUnion(
                     context = context,
                     uri = uri,
-                    targetTimesSec = stage3TimesList,
-                    maxSide = 512
-                ) { idx, _, bmp ->
-                    if (idx in stage3Bmps.indices) stage3Bmps[idx] = bmp
-                }
+                    stage3TimesSec = stage3TimesList,
+                    stage4TimesSec = microTimes,
+                    stage3MaxSide = 512,
+                    stage4MaxSide = 384
+                )
 
                 val fallbackM = FrameMetrics(0.68f, 0f, 0.5f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
                 val stage3Metrics = Array<FrameMetrics?>(s3Count) { p ->
@@ -727,27 +755,17 @@ object MediaAnalyzer {
                 var metrics = stage3Metrics[bestS3Idx] ?: stage3Metrics[s3Count / 2] ?: fallbackM
                 var rawPeakBmp = stage3Bmps[bestS3Idx] ?: stage3Bmps[s3Count / 2]
 
-                // v18.4 Stage 4: 100% Full-Slice 0.10s 384px Microscope Calibration + 20-Frame Temporal Collector!
-                // Decodes EVERY 0.10s tick in ONE forward hardware pass, records pixel-accurate framing telemetry,
-                // AND captures up to 18 evenly-spaced temporal frames for 20-frame MobileCLIP2 multi-temporal consensus!
+                // v18.6 Stage 4: 100% Full-Slice 0.10s 384px Microscope Refinement (reuses single-pass stage4Bmps!)
+                // Records pixel-accurate framing telemetry on EVERY 0.10s frame AND captures 18 evenly-spaced temporal frames
+                // for full 20-frame zero-dedup FP32 MobileCLIP2 consensus!
                 val microSamples = mutableListOf<com.travelaieditor.nativeapp.model.ClipMicroSample>()
-                val microTimes = mutableListOf<Float>()
-                var mt = inSec
-                val microEnd = outSec.coerceAtMost(max(inSec + 0.2f, durSec - 0.08f))
-                while (mt <= microEnd + 0.01f) {
-                    microTimes.add(mt.coerceAtMost(microEnd))
-                    mt += 0.10f
-                }
                 val clipStride = max(1, microTimes.size / 18)
                 val clipTemporalBmps = mutableListOf<Bitmap>()
                 var prevMicroBmp: Bitmap? = null
                 var maxFgFacesInSlice = 0
-                FastSequentialFrameDecoder.decodeFramesSequential(
-                    context = context,
-                    uri = uri,
-                    targetTimesSec = microTimes,
-                    maxSide = 384
-                ) { idx, tClamped, scF ->
+                for (idx in microTimes.indices) {
+                    val scF = stage4Bmps[idx] ?: continue
+                    val tClamped = microTimes[idx]
                     val mF = evaluateFrameQuality(scF)
                     val locMot = if (prevMicroBmp != null) computeMotionAndPan(prevMicroBmp!!, scF).first else motion * 0.85f
                     val framing = OnDeviceVisionAI.analyzeFrameFraming(scF)
@@ -779,12 +797,12 @@ object MediaAnalyzer {
                     if (keepForClip) {
                         clipTemporalBmps.add(scF)
                     }
-                    if (prevMicroBmp != null && prevMicroBmp !in clipTemporalBmps) {
+                    if (prevMicroBmp != null && prevMicroBmp !in clipTemporalBmps && !prevMicroBmp!!.isRecycled) {
                         prevMicroBmp?.recycle()
                     }
                     prevMicroBmp = scF
                 }
-                if (prevMicroBmp != null && prevMicroBmp !in clipTemporalBmps) {
+                if (prevMicroBmp != null && prevMicroBmp !in clipTemporalBmps && !prevMicroBmp!!.isRecycled) {
                     prevMicroBmp?.recycle()
                 }
 
@@ -1109,8 +1127,19 @@ object MediaAnalyzer {
                 ) {
                     clipSubjectEnum
                 } else finalSubjectType
+                // v18.6 Observation-Deck-vs-Train-Window Veto:
+                // Prevents indoor observation decks (e.g. Tsutenkaku slanted windows + city skyline + protagonist selfie)
+                // from being mislabeled as secondary TRANSPORT_RIDE ("電車車廂內景") when ML Kit sees zero train/vehicle!
+                val isFalseTrainWindow = isFalseTrainWindowOnSelfieOrDeck(
+                    clipSubjectName = clipSubjectEnum?.name ?: "",
+                    clipDescZh = clipZeroShot.topDescZh,
+                    rawLabelsLower = rawLabelsLower,
+                    isForegroundPerson = isProtectedForegroundPerson,
+                    motion = motion
+                )
                 val v14SecondarySubject = if (clipSubjectEnum != null && clipSubjectEnum != v10SubjectType &&
                     clipSubjectEnum != com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT &&
+                    !isFalseTrainWindow &&
                     clipZeroShot.topConfidence >= 0.34f
                 ) clipSubjectEnum else null
 
@@ -1271,6 +1300,18 @@ object MediaAnalyzer {
                 } else baseCleanOut
                 val finalInQ = ((cleanInSec * 10f).toInt() / 10f).coerceIn(0f, durSec)
                 val finalOutQ = ((cleanOutSec * 10f).toInt() / 10f).coerceIn(finalInQ, durSec)
+                // v18.6 Heatmap-Verified Elastic Clean Window Extension:
+                // When a highlight slice is short (e.g. 2.2-3.2s) inside a longer clean video, verify adjacent 0.25s
+                // Stage 1 heatmap frames (never crossing Stage 4 trimmed head/tail defects!) so BeatCutPlannerV7
+                // can smoothly stretch to hit a major musical downbeat instead of awkward 2s flash-cutting!
+                val (elasticStableIn, elasticStableOut) = computeHeatmapExtendedSafeWindow(
+                    frames = preScannedProfile?.frames.orEmpty(),
+                    cleanInSec = finalInQ,
+                    cleanOutSec = finalOutQ,
+                    durSec = durSec,
+                    trimmedHeadBad = cal.trimmedHeadBadSec >= 0.15f,
+                    trimmedTailBad = cal.trimmedTailBadSec >= 0.15f
+                )
                 val clampedPeakQ = ((peakSec * 10f).toInt() / 10f).coerceIn(finalInQ, finalOutQ)
                 val clampedCoreStartQ = ((coreStartSec * 10f).toInt() / 10f).coerceIn(finalInQ, finalOutQ)
                 val clampedCoreEndQ = ((max(coreEndSec, actionHoldEnd) * 10f).toInt() / 10f).coerceIn(clampedCoreStartQ, finalOutQ)
@@ -1353,9 +1394,11 @@ object MediaAnalyzer {
                     if (cal.trimmedTailBadSec >= 0.25f) add("✂️自動削去結尾 ${"%.1f".format(cal.trimmedTailBadSec)}s 切頭/貼邊")
                 }.joinToString(" · ")
                 val v163Notebook = buildString {
-                    append("v18.5 滿血版 Stage1(0.25s·512px)+Stage3(0.25s×${s3Count}幀全MLKit)+Stage4(0.10s×${microSamples.size}幀·20幀無去重CLIP·3幀6輔模型)｜")
+                    append("v18.6 滿血精準版 Stage1(0.25s·512px)+Stage3(0.25s×${s3Count}幀全MLKit)+Stage4(0.10s×${microSamples.size}幀·20幀無去重CLIP·3幀6輔模型)｜")
                     append("人物佔比 ${fgPersonPct}% · 景物 ${sceneryPct}%｜")
                     append(if (trimNote.isNotBlank()) trimNote else if (cal.faceCroppedRatio >= 0.45f || cal.headCutRatio >= 0.45f) "⚠️全段存在切臉/切頭風險" else "✅全段構圖正常居中")
+                    val extSpan = (elasticStableOut - elasticStableIn) - (finalOutQ - finalInQ)
+                    if (extSpan >= 0.35f) append("｜彈性延伸+${"%.1f".format(extSpan)}s")
                 }
 
                 rawSlices.add(
@@ -1366,8 +1409,8 @@ object MediaAnalyzer {
                         sourceDurationSec = durSec,
                         inSec = finalInQ,
                         outSec = finalOutQ,
-                        stableInSec = finalInQ,
-                        stableOutSec = finalOutQ,
+                        stableInSec = elasticStableIn,
+                        stableOutSec = elasticStableOut,
                         capturedAtMs = capturedAtMs,
                         gpsLat = gpsLat,
                         gpsLng = gpsLng,
@@ -2382,6 +2425,69 @@ object MediaAnalyzer {
             cleanMedianFocusX = medianFx.coerceIn(0.15f, 0.85f),
             hasCleanMedianFocusX = fxList.isNotEmpty()
         )
+    }
+
+    /**
+     * v18.6 Observation-Deck-vs-Train-Window Veto:
+     * Prevents indoor observation decks (e.g. Tsutenkaku slanted windows + city skyline + protagonist selfie)
+     * from being falsely tagged as TRANSPORT_RIDE ("電車車廂內景") when ML Kit sees zero train/vehicle!
+     */
+    fun isFalseTrainWindowOnSelfieOrDeck(
+        clipSubjectName: String,
+        clipDescZh: String,
+        rawLabelsLower: Set<String>,
+        isForegroundPerson: Boolean,
+        motion: Float
+    ): Boolean {
+        if (clipSubjectName != com.travelaieditor.nativeapp.model.SubjectType.TRANSPORT_RIDE.name) return false
+        val isTrainWindowConcept = clipDescZh.contains("電車") || clipDescZh.contains("車廂") || clipDescZh.contains("車窗")
+        if (!isTrainWindowConcept) return false
+        val mlHasTransport = rawLabelsLower.any { lbl ->
+            lbl.contains("train") || lbl.contains("railway") || lbl.contains("subway") ||
+                lbl.contains("bus") || lbl.contains("vehicle") || lbl.contains("locomotive")
+        }
+        return !mlHasTransport && (isForegroundPerson || motion < 0.45f)
+    }
+
+    /**
+     * v18.6 Heatmap-Verified Elastic Clean Window Extension:
+     * When a highlight slice is short (< 4.5s) inside a longer video, checks adjacent Stage 1 0.25s heatmap frames
+     * up to 1.5s before/after (strictly NEVER crossing any Stage 4 trimmed cropped-head boundary!) so BeatCutPlannerV7
+     * can smoothly stretch a 2.3s slice to hit a major downbeat instead of awkward 2s flash-cutting!
+     */
+    fun computeHeatmapExtendedSafeWindow(
+        frames: List<VideoScanFrame>,
+        cleanInSec: Float,
+        cleanOutSec: Float,
+        durSec: Float,
+        trimmedHeadBad: Boolean,
+        trimmedTailBad: Boolean,
+        maxExtendEachSideSec: Float = 1.5f
+    ): Pair<Float, Float> {
+        var extIn = cleanInSec.coerceIn(0f, durSec)
+        var extOut = cleanOutSec.coerceIn(extIn, durSec)
+        if (frames.isEmpty() || (extOut - extIn) >= 4.5f) return extIn to extOut
+        val sorted = frames.sortedBy { it.timeSec }
+
+        if (!trimmedHeadBad && extIn > 0.30f) {
+            val minTarget = (extIn - maxExtendEachSideSec).coerceAtLeast(0.20f)
+            val before = sorted.filter { it.timeSec in minTarget..(extIn - 0.05f) }.sortedByDescending { it.timeSec }
+            for (f in before) {
+                if (!f.isPocketOrBlown && f.motion <= 0.52f && f.appeal >= 0.44f) {
+                    extIn = ((f.timeSec * 10f).toInt() / 10f).coerceAtLeast(minTarget)
+                } else break
+            }
+        }
+        if (!trimmedTailBad && extOut < durSec - 0.30f) {
+            val maxTarget = (extOut + maxExtendEachSideSec).coerceAtMost((durSec - 0.20f).coerceAtLeast(extOut))
+            val after = sorted.filter { it.timeSec in (extOut + 0.05f)..maxTarget }.sortedBy { it.timeSec }
+            for (f in after) {
+                if (!f.isPocketOrBlown && f.motion <= 0.52f && f.appeal >= 0.44f) {
+                    extOut = ((f.timeSec * 10f).toInt() / 10f).coerceAtMost(maxTarget)
+                } else break
+            }
+        }
+        return extIn to extOut
     }
 
     /**

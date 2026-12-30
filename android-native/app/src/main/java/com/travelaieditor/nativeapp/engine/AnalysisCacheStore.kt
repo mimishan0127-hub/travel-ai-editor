@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 22
+    const val CACHE_SCHEMA_VERSION = 23
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -547,6 +547,116 @@ object AnalysisCacheStore {
                 )
             }
             video to slices
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * v18.6 Stage 1 Persistent Checkpoint Cache:
+     * Saves each video's lightweight 0.25s heatmap & HD OCR (~6KB JSON) immediately after Stage 1 finishes
+     * so interrupted or cancelled 50+ video imports resume instantly without re-scanning completed videos!
+     */
+    fun saveStage1Profile(
+        context: Context,
+        profile: MediaAnalyzer.VideoFullScanProfile
+    ) {
+        try {
+            val obj = JSONObject().apply {
+                put("schemaVersion", CACHE_SCHEMA_VERSION)
+                put("durationSec", profile.durationSec.toDouble())
+                put("width", profile.width)
+                put("height", profile.height)
+                put("capturedAtMs", profile.capturedAtMs)
+                if (profile.gpsLat != null) put("gpsLat", profile.gpsLat)
+                if (profile.gpsLng != null) put("gpsLng", profile.gpsLng)
+                put("geoSpotName", profile.geoSpotName)
+                put("albumBucketName", profile.albumBucketName)
+                put("captureHourOfDay", profile.captureHourOfDay)
+                put("captureFps", profile.captureFps.toDouble())
+                put("isHdr10Bit", profile.isHdr10Bit)
+                put("isSilentTimelapse", profile.isSilentTimelapse)
+                put("hdOcrSignText", profile.hdOcrSignText)
+                put("hdOcrRegion", profile.hdOcrRegion)
+                val fArr = JSONArray()
+                profile.frames.forEach { f ->
+                    fArr.put(JSONObject().apply {
+                        put("t", f.timeSec.toDouble())
+                        put("a", f.appeal.toDouble())
+                        put("m", f.motion.toDouble())
+                        put("l", f.meanLuma.toDouble())
+                        if (f.isPocketOrBlown) put("p", true)
+                        put("c", JSONArray(f.colorSig.map { it.toDouble() }))
+                    })
+                }
+                put("frames", fArr)
+                val wArr = JSONArray()
+                profile.candidateWindows.forEach { (s, e) ->
+                    wArr.put(JSONArray().put(s.toDouble()).put(e.toDouble()))
+                }
+                put("candidateWindows", wArr)
+            }
+            val target = File(cacheDir(context), "stage1_${profile.fingerprint}.json")
+            val tmp = File(cacheDir(context), "stage1_${profile.fingerprint}.json.tmp")
+            tmp.writeText(obj.toString())
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeText(obj.toString())
+                tmp.delete()
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun loadStage1Profile(
+        context: Context,
+        fingerprint: String,
+        uri: Uri,
+        displayName: String
+    ): MediaAnalyzer.VideoFullScanProfile? {
+        return try {
+            val file = File(cacheDir(context), "stage1_$fingerprint.json")
+            if (!file.exists()) return null
+            val o = JSONObject(file.readText())
+            if (o.optInt("schemaVersion", 0) != CACHE_SCHEMA_VERSION) return null
+            val fArr = o.optJSONArray("frames") ?: JSONArray()
+            val frames = List(fArr.length()) { i ->
+                val fo = fArr.getJSONObject(i)
+                val cArr = fo.optJSONArray("c") ?: JSONArray()
+                MediaAnalyzer.VideoScanFrame(
+                    timeSec = fo.optDouble("t", 0.0).toFloat(),
+                    appeal = fo.optDouble("a", 0.5).toFloat(),
+                    motion = fo.optDouble("m", 0.3).toFloat(),
+                    meanLuma = fo.optDouble("l", 0.5).toFloat(),
+                    isPocketOrBlown = fo.optBoolean("p", false),
+                    colorSig = List(cArr.length()) { ci -> cArr.optDouble(ci, 0.0).toFloat() }
+                )
+            }
+            val wArr = o.optJSONArray("candidateWindows") ?: JSONArray()
+            val windows = List(wArr.length()) { i ->
+                val wa = wArr.getJSONArray(i)
+                wa.optDouble(0, 0.0).toFloat() to wa.optDouble(1, 0.0).toFloat()
+            }
+            MediaAnalyzer.VideoFullScanProfile(
+                uri = uri,
+                displayName = displayName,
+                fingerprint = fingerprint,
+                durationSec = o.optDouble("durationSec", 5.0).toFloat(),
+                width = o.optInt("width", 1920),
+                height = o.optInt("height", 1080),
+                capturedAtMs = o.optLong("capturedAtMs", 0L),
+                gpsLat = if (o.has("gpsLat")) o.optDouble("gpsLat") else null,
+                gpsLng = if (o.has("gpsLng")) o.optDouble("gpsLng") else null,
+                geoSpotName = o.optString("geoSpotName", ""),
+                albumBucketName = o.optString("albumBucketName", ""),
+                captureHourOfDay = o.optInt("captureHourOfDay", -1),
+                captureFps = o.optDouble("captureFps", 30.0).toFloat(),
+                isHdr10Bit = o.optBoolean("isHdr10Bit", false),
+                isSilentTimelapse = o.optBoolean("isSilentTimelapse", false),
+                hdOcrSignText = o.optString("hdOcrSignText", ""),
+                hdOcrRegion = o.optString("hdOcrRegion", ""),
+                frames = frames,
+                candidateWindows = windows
+            )
         } catch (_: Exception) {
             null
         }

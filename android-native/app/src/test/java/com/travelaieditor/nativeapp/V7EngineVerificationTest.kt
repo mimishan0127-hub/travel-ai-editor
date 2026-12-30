@@ -2002,8 +2002,55 @@ class V7EngineVerificationTest {
     }
 
     @Test
-    fun testV185_CacheSchemaVersionIs22ForFullPowerZeroCompromisePipeline() {
-        assertEquals("v18.5 must bump CACHE_SCHEMA_VERSION to 22 for 100% full-power zero-compromise pipeline!", 22, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    fun testV186_CacheSchemaVersionIs23AndAccuracyShieldsWork() {
+        assertEquals("v18.6 must bump CACHE_SCHEMA_VERSION to 23!", 23, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+
+        // 1. Black-Jacket Self-Portrait Shield
+        assertTrue(
+            "Foreground selfie must block false '路人黑外套背影擋死主體' critic!",
+            com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite.isPasserbyBackCriticBlocked("路人黑外套背影擋死主體", hasFace = true)
+        )
+        assertFalse(
+            "Pure scenery without foreground face must STILL detect real passerby blocking the shot!",
+            com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite.isPasserbyBackCriticBlocked("路人黑外套背影擋死主體", hasFace = false)
+        )
+
+        // 2. Observation-Deck-vs-Train-Window Veto
+        assertTrue(
+            "Indoor Tsutenkaku deck selfie with zero ML Kit train labels must veto false TRANSPORT_RIDE!",
+            MediaAnalyzer.isFalseTrainWindowOnSelfieOrDeck(
+                clipSubjectName = SubjectType.TRANSPORT_RIDE.name,
+                clipDescZh = "電車車廂內景與車窗陽光",
+                rawLabelsLower = setOf("outerwear", "jacket", "smile", "building", "window"),
+                isForegroundPerson = true,
+                motion = 0.22f
+            )
+        )
+        assertFalse(
+            "Real train ride with ML Kit 'train' label must NOT be vetoed!",
+            MediaAnalyzer.isFalseTrainWindowOnSelfieOrDeck(
+                clipSubjectName = SubjectType.TRANSPORT_RIDE.name,
+                clipDescZh = "電車車廂內景與車窗陽光",
+                rawLabelsLower = setOf("train", "railway", "window"),
+                isForegroundPerson = true,
+                motion = 0.55f
+            )
+        )
+
+        // 3. Heatmap-Verified Elastic Clean Window Extension (respects Stage 4 trimmed head/tail!)
+        val cleanFrames = (0..40).map { i ->
+            MediaAnalyzer.VideoScanFrame(timeSec = i * 0.25f, appeal = 0.78f, motion = 0.22f, meanLuma = 0.55f, isPocketOrBlown = false, colorSig = emptyList())
+        }
+        val (extIn, extOut) = MediaAnalyzer.computeHeatmapExtendedSafeWindow(
+            frames = cleanFrames,
+            cleanInSec = 3.0f,
+            cleanOutSec = 5.3f,
+            durSec = 10.0f,
+            trimmedHeadBad = false,
+            trimmedTailBad = true // Tail had cropped head trimmed -> MUST NOT extend tail!
+        )
+        assertTrue("Clean head before 3.0s should extend back to <= 1.8s (got $extIn)!", extIn <= 1.8f)
+        assertEquals("Trimmed bad tail MUST NEVER be extended!", 5.3f, extOut, 0.01f)
     }
 
     @Test

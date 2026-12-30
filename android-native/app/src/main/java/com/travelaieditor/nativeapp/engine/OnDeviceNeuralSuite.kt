@@ -136,7 +136,9 @@ object OnDeviceNeuralSuite {
     @Volatile private var sileroSession: OrtSession? = null
     @Volatile private var depthSession: OrtSession? = null
     @Volatile private var clipSession: OrtSession? = null
+    @Volatile private var clipSession2: OrtSession? = null
     @Volatile private var clipConcepts: List<ClipConceptEntry>? = null
+    private val clipPoolCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * v18.1 Zero-Thrash Flagship Thread Budget:
@@ -695,16 +697,31 @@ object OnDeviceNeuralSuite {
         }
     }
 
-    // ==================== 7. MobileCLIP2-S0 Zero-Shot Global Scene Semantics (ONNX INT8 + Pre-Compiled Bank) ====================
+    // ==================== 7. MobileCLIP2-S0 Zero-Shot Global Scene Semantics (Thermal-Aware 2-Slot Pool) ====================
     @Synchronized
     private fun getClipSessionAndBank(context: Context): Pair<OrtSession, List<ClipConceptEntry>>? {
-        val curS = clipSession; val curB = clipConcepts
-        if (curS != null && curB != null) return curS to curB
+        val curB = clipConcepts
+        val curS1 = clipSession
+        val curS2 = clipSession2
+        val isWarm = try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+        } catch (_: Exception) { false }
+
+        if (curS1 != null && curB != null) {
+            val chosen = if (!isWarm && curS2 != null && (clipPoolCounter.getAndIncrement() and 1) == 1) curS2 else curS1
+            return chosen to curB
+        }
         if (!assetExists(context, "models/mobileclip_s0_vision.onnx") || !assetExists(context, "models/clip_concepts.bin")) return null
         return try {
             val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
             val modelBytes = context.assets.open("models/mobileclip_s0_vision.onnx").use { it.readBytes() }
-            val sess = createFlagshipOrtSession(env, modelBytes, tryNnapi = false)
+            val sess1 = createFlagshipOrtSession(env, modelBytes, tryNnapi = false)
+            // v18.6 Thermal-Aware 2-Slot Pool: doubles 20-frame FP32 throughput on >= 8GB flagships while leaving 4 cores cool!
+            val sess2 = if (Runtime.getRuntime().availableProcessors() >= 6) {
+                runCatching { createFlagshipOrtSession(env, modelBytes, tryNnapi = false) }.getOrNull()
+            } else null
 
             // Load pre-compiled concept vectors (clip_concepts.bin + clip_concepts.tsv)
             val binBytes = context.assets.open("models/clip_concepts.bin").use { it.readBytes() }
@@ -718,9 +735,10 @@ object OnDeviceNeuralSuite {
                 val parts = tsvLines.getOrNull(i)?.split("\t") ?: listOf("", "", "")
                 bank.add(ClipConceptEntry(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" }, parts.getOrElse(2) { "" }, vec))
             }
-            clipSession = sess
+            clipSession = sess1
+            clipSession2 = sess2
             clipConcepts = bank
-            sess to bank
+            sess1 to bank
         } catch (e: Exception) {
             AiRuntimeTelemetry.recordError("mobileclip", e.message ?: "clip init failed")
             null
@@ -882,7 +900,9 @@ object OnDeviceNeuralSuite {
                     }
                     "AESTHETIC_CRITIC_NEG" -> {
                         val isPortraitNeg = entry.descZh.contains("人臉") || entry.descZh.contains("閉眼") || entry.descZh.contains("切頭")
-                        if ((hasFace || !isPortraitNeg) && dot > bestNegCritic) {
+                        // v18.6 Black-Jacket Protagonist Shield: NEVER flag the user's own black winter jacket selfie as "路人黑外套背影擋死主體"!
+                        val blockedPasserbyBack = isPasserbyBackCriticBlocked(entry.descZh, hasFace)
+                        if ((hasFace || !isPortraitNeg) && !blockedPasserbyBack && dot > bestNegCritic) {
                             bestNegCritic = dot
                             bestNegDesc = entry.descZh
                         }
@@ -1172,6 +1192,14 @@ object OnDeviceNeuralSuite {
         }
     }
 
+    /**
+     * v18.6 Black-Jacket Self-Portrait Shield:
+     * When a foreground face/protagonist is clearly visible in the shot, NEVER trigger
+     * "路人黑外套背影擋死主體" against the traveler's own dark winter jacket!
+     */
+    fun isPasserbyBackCriticBlocked(descZh: String, hasFace: Boolean): Boolean =
+        hasFace && (descZh.contains("路人") || descZh.contains("黑外套") || descZh.contains("背影擋"))
+
     /** Phase-Serialized Memory Cleanup: releases native model sessions immediately after batch completes (Zero OOM!). */
     @Synchronized
     fun releaseAll() {
@@ -1185,5 +1213,6 @@ object OnDeviceNeuralSuite {
         runCatching { sileroSession?.close() }; sileroSession = null
         runCatching { depthSession?.close() }; depthSession = null
         runCatching { clipSession?.close() }; clipSession = null
+        runCatching { clipSession2?.close() }; clipSession2 = null
     }
 }

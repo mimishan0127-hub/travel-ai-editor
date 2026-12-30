@@ -832,68 +832,13 @@ object OnDeviceNeuralSuite {
                 }
             }
 
-            // 2. Remaining temporal frames across the slice (up to 19 frames) via v18.1 Lossless Visual-Deduplicated Weighted Consensus:
-            // Computes a <0.05ms 16-point visual hash per frame: identical static frames merge their vote count
-            // into one representative (exact mathematical equivalence to running all 20 frames, 3-5x faster!),
-            // while dynamic/panning scenes evaluate every distinct frame cleanly!
+            // 2. Remaining temporal frames across the slice (up to 19 frames) — v18.5 100% FULL POWER:
+            // Zero deduplication, zero frame skipping! Every single temporal frame runs full independent FP32 MobileCLIP2 inference!
             if (restCount > 0) {
-                fun quickSig16(b: Bitmap): FloatArray {
-                    val out = FloatArray(16)
-                    val w = b.width
-                    val h = b.height
-                    var k = 0
-                    for (gy in 0 until 4) {
-                        val py = ((gy + 0.5f) * h / 4f).toInt().coerceIn(0, h - 1)
-                        for (gx in 0 until 4) {
-                            val px = ((gx + 0.5f) * w / 4f).toInt().coerceIn(0, w - 1)
-                            val c = b.getPixel(px, py)
-                            out[k++] = (((c shr 16) and 0xFF) * 0.30f + ((c shr 8) and 0xFF) * 0.59f + (c and 0xFF) * 0.11f) / 255f
-                        }
-                    }
-                    return out
-                }
-                fun sigDiff(a: FloatArray, b: FloatArray): Float {
-                    var s = 0f
-                    for (i in 0 until 16) s += kotlin.math.abs(a[i] - b[i])
-                    return s / 16f
-                }
-
-                // Pair each representative bitmap with its accumulated vote count
-                val repBmps = mutableListOf<Bitmap>()
-                val repSigs = mutableListOf<FloatArray>()
-                val repVotes = mutableListOf<Int>()
-                val peakSig = quickSig16(peakBmp)
-                var peakExtraVotes = 0
-
+                val perFrameW = 0.58f / restCount.toFloat()
                 for (idx in 1 until valid.size) {
-                    val b = valid[idx]
-                    val sig = quickSig16(b)
-                    if (sigDiff(sig, peakSig) < 0.020f) {
-                        peakExtraVotes++
-                        continue
-                    }
-                    var merged = false
-                    for (r in repSigs.indices) {
-                        if (sigDiff(sig, repSigs[r]) < 0.022f) {
-                            repVotes[r] = repVotes[r] + 1
-                            merged = true
-                            break
-                        }
-                    }
-                    if (!merged) {
-                        repBmps.add(b)
-                        repSigs.add(sig)
-                        repVotes.add(1)
-                    }
-                }
-
-                val perVoteW = 0.58f / restCount.toFloat()
-                if (peakExtraVotes > 0 && pEmbRaw != null) {
-                    accumulate(pEmbRaw, perVoteW * peakExtraVotes.toFloat())
-                }
-                for (r in repBmps.indices) {
-                    val e = extractClipEmbedding(sess, env, repBmps[r]) ?: continue
-                    accumulate(e, perVoteW * repVotes[r].toFloat())
+                    val e = extractClipEmbedding(sess, env, valid[idx]) ?: continue
+                    accumulate(e, perFrameW)
                 }
             }
 

@@ -2002,8 +2002,8 @@ class V7EngineVerificationTest {
     }
 
     @Test
-    fun testV184_CacheSchemaVersionIs21ForZeroShortcutFullSliceStage3() {
-        assertEquals("v18.4 must bump CACHE_SCHEMA_VERSION to 21 so old 6-point Stage 3 cache cleanly invalidates!", 21, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    fun testV185_CacheSchemaVersionIs22ForFullPowerZeroCompromisePipeline() {
+        assertEquals("v18.5 must bump CACHE_SCHEMA_VERSION to 22 for 100% full-power zero-compromise pipeline!", 22, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
     }
 
     @Test

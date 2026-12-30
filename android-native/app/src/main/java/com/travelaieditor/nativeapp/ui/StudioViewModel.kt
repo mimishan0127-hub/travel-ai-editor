@@ -414,7 +414,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
                 val hwFinal = com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.telemetrySummary()
                 val totalSec = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
-                notify("✨ v18.4 全段0.25s＋0.10s審片完成（${totalSec}s·$hwFinal）！${finalVideos.size} 支影片・${finalRawSlices.size} 段零妥協精選$regBadge$rescueNote")
+                notify("✨ v18.5 100%滿血審片完成（${totalSec}s·$hwFinal）！${finalVideos.size} 支影片・${finalRawSlices.size} 段零妥協精選$regBadge$rescueNote")
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")

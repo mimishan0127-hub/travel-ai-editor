@@ -309,7 +309,7 @@ object OnDeviceNeuralSuite {
         val hl = getHandLandmarker(context) ?: return HandActionResult()
         return try {
             val mpImage = BitmapImageBuilder(bmp).build()
-            val res = hl.detect(mpImage)
+            val res = synchronized(hl) { hl.detect(mpImage) }
             val hands = res.landmarks()
             if (hands.isEmpty()) {
                 AiRuntimeTelemetry.recordSuccess("hand", System.currentTimeMillis() - t0, "0隻手")
@@ -363,7 +363,7 @@ object OnDeviceNeuralSuite {
         val emb = getImageEmbedder(context) ?: return emptyList()
         return try {
             val mpImage = BitmapImageBuilder(bmp).build()
-            val res = emb.embed(mpImage)
+            val res = synchronized(emb) { emb.embed(mpImage) }
             val raw = res.embeddingResult().embeddings().firstOrNull()?.floatEmbedding() ?: return emptyList()
             if (raw.isEmpty()) return emptyList()
             // Down-project 1024-dim neural vector into 64-dim L2-normalized semantic signature (compact & fast cosine!)
@@ -433,12 +433,14 @@ object OnDeviceNeuralSuite {
                 inputs["h"] = hTensor
                 inputs["c"] = cTensor
             }
-            val prob = session.run(inputs).use { out ->
-                val rawOut = out[0].value
-                when (rawOut) {
-                    is Array<*> -> (rawOut[0] as? FloatArray)?.firstOrNull() ?: 0f
-                    is FloatArray -> rawOut.firstOrNull() ?: 0f
-                    else -> 0f
+            val prob = synchronized(session) {
+                session.run(inputs).use { out ->
+                    val rawOut = out[0].value
+                    when (rawOut) {
+                        is Array<*> -> (rawOut[0] as? FloatArray)?.firstOrNull() ?: 0f
+                        is FloatArray -> rawOut.firstOrNull() ?: 0f
+                        else -> 0f
+                    }
                 }
             }.coerceIn(0f, 1f)
             inTensor.close(); srTensor.close()
@@ -532,8 +534,12 @@ object OnDeviceNeuralSuite {
             buf.rewind()
             val inputName = session.inputNames.first()
             val tensor = OnnxTensor.createTensor(env, buf, longArrayOf(1, 3, sz.toLong(), sz.toLong()))
-            val depthResult = session.run(mapOf(inputName to tensor)).use { out ->
-                val flat = extractFloatGrid(out[0].value)
+            val flat = synchronized(session) {
+                session.run(mapOf(inputName to tensor)).use { out ->
+                    extractFloatGrid(out[0].value)
+                }
+            }
+            val depthResult = run {
                 if (flat.isEmpty()) DepthOnnxResult()
                 else {
                     val minD = flat.minOrNull() ?: 0f
@@ -633,7 +639,7 @@ object OnDeviceNeuralSuite {
         val fl = getFaceLandmarker(context) ?: return FaceExpressionResult()
         return try {
             val mpImg = BitmapImageBuilder(bmp).build()
-            val res = fl.detect(mpImg)
+            val res = synchronized(fl) { fl.detect(mpImg) }
             val blendOpt = res.faceBlendshapes()
             if (!blendOpt.isPresent || blendOpt.get().isEmpty()) {
                 AiRuntimeTelemetry.recordSuccess("face_expr", System.currentTimeMillis() - t0, "無人臉微表情")
@@ -743,8 +749,10 @@ object OnDeviceNeuralSuite {
         }
         val inName = sess.inputNames.firstOrNull() ?: "pixel_values"
         val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(chw), longArrayOf(1, 3, sz.toLong(), sz.toLong()))
-        val emb = sess.run(mapOf(inName to tensor)).use { res ->
-            extractFloatGrid(res[0].value)
+        val emb = synchronized(sess) {
+            sess.run(mapOf(inName to tensor)).use { res ->
+                extractFloatGrid(res[0].value)
+            }
         }
         tensor.close()
         if (emb.isEmpty()) return null
@@ -860,13 +868,13 @@ object OnDeviceNeuralSuite {
                 for (idx in 1 until valid.size) {
                     val b = valid[idx]
                     val sig = quickSig16(b)
-                    if (sigDiff(sig, peakSig) < 0.042f) {
+                    if (sigDiff(sig, peakSig) < 0.020f) {
                         peakExtraVotes++
                         continue
                     }
                     var merged = false
                     for (r in repSigs.indices) {
-                        if (sigDiff(sig, repSigs[r]) < 0.045f) {
+                        if (sigDiff(sig, repSigs[r]) < 0.022f) {
                             repVotes[r] = repVotes[r] + 1
                             merged = true
                             break
@@ -1081,7 +1089,7 @@ object OnDeviceNeuralSuite {
         val pl = getPoseLandmarker(context) ?: return PoseActionResult()
         return try {
             val mpImg = BitmapImageBuilder(bmp).build()
-            val res = pl.detect(mpImg)
+            val res = synchronized(pl) { pl.detect(mpImg) }
             val poses = res.landmarks()
             if (poses.isEmpty() || poses[0].size < 25) {
                 AiRuntimeTelemetry.recordSuccess("pose", System.currentTimeMillis() - t0, "無全身骨架")
@@ -1138,7 +1146,7 @@ object OnDeviceNeuralSuite {
         val seg = getImageSegmenter(context) ?: return SubjectSegmentResult()
         return try {
             val mpImg = BitmapImageBuilder(bmp).build()
-            val res = seg.segment(mpImg)
+            val res = synchronized(seg) { seg.segment(mpImg) }
             val masksOpt = res.confidenceMasks()
             if (!masksOpt.isPresent || masksOpt.get().isEmpty()) {
                 return SubjectSegmentResult()

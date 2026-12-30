@@ -760,7 +760,7 @@ object MusicAnalyzerV7 {
                 crossfadeSec = 0.85f
             )
         )
-        if (outroEnd - outroStart >= 3.5f && abs(outroStart - chorusEnd) >= 2.0f) {
+        if (outroEnd - outroStart >= 3.5f && outroStart >= chorusEnd + 1.0f) {
             segs.add(
                 MusicSegment(
                     musicId = music.id,
@@ -920,8 +920,13 @@ object MusicAnalyzerV7 {
                     }
                 }
             }
-            score[i] = onset[i] + max(0f, bestPrevScore)
-            backlink[i] = bestPrevIdx
+            if (bestPrevScore > 0f && bestPrevIdx >= 0) {
+                score[i] = onset[i] + bestPrevScore
+                backlink[i] = bestPrevIdx
+            } else {
+                score[i] = onset[i]
+                backlink[i] = -1
+            }
         }
 
         // Backtrack from best ending beat in last 2 beat periods
@@ -1054,22 +1059,24 @@ object MusicAnalyzerV7 {
             if (audioTrack < 0 || format == null) return frames to FloatArray(0)
             extractor.selectTrack(audioTrack)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return frames to FloatArray(0)
-            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
-            val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
-            val dsStep = (sampleRate / 16000).coerceAtLeast(1)
+            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000) else 44100
+            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1) else 1
+            // v16.7 Fractional Phase Accumulator for exact 16kHz downsampling (fixes 44.1kHz -> 22.05kHz pitch shift in YAMNet/VAD!)
+            var dsPhaseStep = sampleRate.toDouble() / 16000.0
+            var nextDsSample = 0.0
             val sampleWindowStart = (sampleRate * min(10f, maxDurSec * 0.25f)).toLong()
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val frameSamples = (sampleRate * FRAME_HOP_SEC).roundToInt().coerceAtLeast(256)
-            val maxSamples = (sampleRate * min(maxDurSec, 300f)).toLong()
+            var frameSamples = (sampleRate * FRAME_HOP_SEC).roundToInt().coerceAtLeast(256)
+            var maxSamples = (sampleRate * min(maxDurSec, 300f)).toLong()
             var totalSamples = 0L
 
             // 1st-order IIR crossover filters for Low (<160Hz), Mid (160..3400Hz), High (>3400Hz)
-            val alphaLow = (2f * Math.PI.toFloat() * 160f / sampleRate).coerceIn(0.005f, 0.25f)
-            val alphaHigh = (2f * Math.PI.toFloat() * 3400f / sampleRate).coerceIn(0.15f, 0.75f)
+            var alphaLow = (2f * Math.PI.toFloat() * 160f / sampleRate).coerceIn(0.005f, 0.25f)
+            var alphaHigh = (2f * Math.PI.toFloat() * 3400f / sampleRate).coerceIn(0.15f, 0.75f)
             var lpLow = 0f
             var lpMid = 0f
             var prevSample = 0f
@@ -1105,7 +1112,20 @@ object MusicAnalyzerV7 {
                     }
                 }
                 val outIdx = codec.dequeueOutputBuffer(info, 5000)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        dsPhaseStep = sampleRate.toDouble() / 16000.0
+                        frameSamples = (sampleRate * FRAME_HOP_SEC).roundToInt().coerceAtLeast(256)
+                        maxSamples = (sampleRate * min(maxDurSec, 300f)).toLong()
+                        alphaLow = (2f * Math.PI.toFloat() * 160f / sampleRate).coerceIn(0.005f, 0.25f)
+                        alphaHigh = (2f * Math.PI.toFloat() * 3400f / sampleRate).coerceIn(0.15f, 0.75f)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    }
+                } else if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
                         if (firstPtsSec < 0f && info.presentationTimeUs >= 0L) {
@@ -1134,8 +1154,12 @@ object MusicAnalyzerV7 {
                             midSq += mid * mid
                             highSq += high * high
 
-                            if (totalSamples >= sampleWindowStart && (totalSamples % dsStep == 0L) && bgm16kIdx < bgm16k.size) {
-                                bgm16k[bgm16kIdx++] = s
+                            if (totalSamples >= sampleWindowStart && bgm16kIdx < bgm16k.size) {
+                                if (nextDsSample < sampleWindowStart.toDouble()) nextDsSample = sampleWindowStart.toDouble()
+                                if (totalSamples.toDouble() >= nextDsSample) {
+                                    bgm16k[bgm16kIdx++] = s
+                                    nextDsSample += dsPhaseStep
+                                }
                             }
                             if ((fCnt and 3) == 0 && pIdx < pitchBuf.size) {
                                 pitchBuf[pIdx++] = mid

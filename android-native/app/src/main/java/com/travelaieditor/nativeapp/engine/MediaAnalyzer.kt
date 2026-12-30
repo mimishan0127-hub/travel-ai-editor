@@ -521,10 +521,11 @@ object MediaAnalyzer {
             val hasAudioTrack = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
             isSilentTimelapse = !hasAudioTrack
 
-            // 1. Extract real capture timestamp (MP4 Date -> Filename YYYYMMDD_HHMMSS -> MediaStore DATE_TAKEN/MODIFIED)
+            // 1. Extract real capture timestamp (v16.7 unified with Stage 1: preScanned -> Filename YYYYMMDD_HHMMSS -> MP4 Date -> MediaStore!)
             val metaDate = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
-            capturedAtMs = parseMetadataDate(metaDate)
+            capturedAtMs = preScannedProfile?.capturedAtMs?.takeIf { it > 0L }
                 ?: parseTimestampFromFilename(name)
+                ?: parseMetadataDate(metaDate)
                 ?: queryMediaStoreTimestamp(context, uri)
                 ?: 0L
             if (capturedAtMs > 946684800000L) {
@@ -556,9 +557,9 @@ object MediaAnalyzer {
             var maxScore = 0f
             val rawSlices = mutableListOf<SelectClip>()
 
-            // Smart Head/Tail Shake Margin: avoid phone raise/lower shake on clips >= 5.0s
-            val safeHead = if (durSec >= 5.0f) 0.65f else 0.15f
-            val safeTail = if (durSec >= 5.0f) (durSec - 0.65f) else durSec
+            // Smart Head/Tail Shake Margin: avoid phone raise/lower shake on clips >= 5.0s (safe for corrupt/ultra-short clips < 0.15s)
+            val safeHead = if (durSec >= 5.0f) 0.65f else min(0.15f, durSec * 0.1f)
+            val safeTail = max(safeHead, if (durSec >= 5.0f) (durSec - 0.65f) else durSec)
             val usableSpan = max(1.2f, safeTail - safeHead)
 
             // v14.0 Only run fallback shot-boundary scan if Stage 1 0.5s 512px heatmap wasn't already provided!
@@ -1077,12 +1078,12 @@ object MediaAnalyzer {
                     else -> "CASUAL_FILLER"
                 }
                 val v14StoryRole = when {
-                    v10SubjectType == com.travelaieditor.nativeapp.model.SubjectType.TRANSPORT_RIDE -> "CHAPTER_BRIDGE"
+                    v14RescuedSubject == com.travelaieditor.nativeapp.model.SubjectType.TRANSPORT_RIDE -> "CHAPTER_BRIDGE"
                     (metrics.lightingMood == LightingMood.GOLDEN_HOUR || v14EnvProfile == "SILHOUETTE_ART" ||
                         (metrics.shotScale == ShotScale.WIDE && motion <= 0.30f && !realHasPeople)) && effAesthetic >= 0.64f -> "OUTRO"
                     v14EmotionalEnergy >= 0.74f && v14PersonBehavior != "MASK_WALK" -> "CLIMAX"
                     metrics.shotScale == ShotScale.WIDE && !realHasPeople -> "ESTABLISHING"
-                    handRes.handCount > 0 || v10SubjectType == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP -> "PAYOFF_REVEAL"
+                    handRes.handCount > 0 || v14RescuedSubject == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP -> "PAYOFF_REVEAL"
                     else -> "EXPERIENCE"
                 }
                 val headLuma = probeMetrics.firstOrNull()?.meanLuma ?: metrics.meanLuma
@@ -1100,7 +1101,7 @@ object MediaAnalyzer {
                     v14StoryRole == "CHAPTER_BRIDGE" -> 1.2f
                     else -> 1.4f
                 }
-                val v14WindNoise = audioScene.audioSceneTag == "wind" || audioScene.lufsNormGain <= 0.35f
+                val v14WindNoise = audioScene.audioSceneTag == "wind_noise" || audioScene.lufsNormGain <= 0.42f
                 val v14NativeAudioPri = !v14WindNoise && (audioScene.audioSceneTag == "laughter" || audioScene.exclamationSec >= 0f || v14PersonBehavior == "TALKING")
                 val v14AudioCutFit = when {
                     v14EmotionalEnergy >= 0.72f || v14CaptureGrammar == "SPORTS_IMPACT" || v14Trajectory == "REVEAL_ARC" -> "S_IMPACT"
@@ -1154,15 +1155,22 @@ object MediaAnalyzer {
                         exprBonus
                     ).coerceIn(0.12f, 0.99f)
 
-                // v16.3 Clean Boundary Guard: merges Stage 4 0.10s Auto Framing Trim + Silero VAD tail protection!
-                val baseCleanIn = max(trimmedInSec, cal.cleanInSec)
-                val baseCleanOut = min(safeStableOut, cal.cleanOutSec).coerceAtLeast(baseCleanIn + 0.8f)
+                // v16.7 Clean Boundary Guard: strictly bounded inside [0f, durSec] so stableOutSec NEVER exceeds sourceDurationSec!
+                val baseCleanIn = max(trimmedInSec, cal.cleanInSec).coerceIn(0f, durSec)
+                val baseCleanOut = min(safeStableOut, cal.cleanOutSec).coerceAtLeast(baseCleanIn + 0.8f).coerceAtMost(durSec)
                 val cleanInSec = if (faceExpr.isEyesClosed && (baseCleanOut - (baseCleanIn + 0.18f)) >= 1.4f) {
-                    baseCleanIn + 0.18f
-                } else baseCleanIn
+                    (baseCleanIn + 0.18f).coerceAtMost(baseCleanOut)
+                } else baseCleanIn.coerceAtMost((baseCleanOut - 0.5f).coerceAtLeast(0f))
                 val cleanOutSec = if (audioScene.speechAtTail && baseCleanOut + 0.28f <= safeTail) {
-                    (baseCleanOut + 0.28f).coerceAtMost(safeTail)
+                    (baseCleanOut + 0.28f).coerceAtMost(min(safeTail, durSec))
                 } else baseCleanOut
+                val finalInQ = ((cleanInSec * 10f).toInt() / 10f).coerceIn(0f, durSec)
+                val finalOutQ = ((cleanOutSec * 10f).toInt() / 10f).coerceIn(finalInQ, durSec)
+                val clampedPeakQ = ((peakSec * 10f).toInt() / 10f).coerceIn(finalInQ, finalOutQ)
+                val clampedCoreStartQ = ((coreStartSec * 10f).toInt() / 10f).coerceIn(finalInQ, finalOutQ)
+                val clampedCoreEndQ = ((max(coreEndSec, actionHoldEnd) * 10f).toInt() / 10f).coerceIn(clampedCoreStartQ, finalOutQ)
+                val clampedActStartQ = ((max(trimmedInSec, peakSec - 0.85f) * 10f).toInt() / 10f).coerceIn(finalInQ, finalOutQ)
+                val clampedActHoldEndQ = ((actionHoldEnd * 10f).toInt() / 10f).coerceIn(clampedActStartQ, finalOutQ)
 
                 // v16.3 Clean-Window Median FocusX: prevents cropped-head intro from polluting 9:16/16:9 reframe!
                 val smartFocusX = when {
@@ -1251,10 +1259,10 @@ object MediaAnalyzer {
                         uri = uri,
                         displayName = name,
                         sourceDurationSec = durSec,
-                        inSec = (cleanInSec * 10f).toInt() / 10f,
-                        outSec = (cleanOutSec * 10f).toInt() / 10f,
-                        stableInSec = (cleanInSec * 10f).toInt() / 10f,
-                        stableOutSec = (cleanOutSec * 10f).toInt() / 10f,
+                        inSec = finalInQ,
+                        outSec = finalOutQ,
+                        stableInSec = finalInQ,
+                        stableOutSec = finalOutQ,
                         capturedAtMs = capturedAtMs,
                         gpsLat = gpsLat,
                         gpsLng = gpsLng,
@@ -1268,9 +1276,9 @@ object MediaAnalyzer {
                         visualClutter = metrics.visualClutter,
                         fastPanBlur = isFastPanBlur,
                         endsWithSettle = endsWithSettle,
-                        peakSec = (peakSec * 10f).toInt() / 10f,
-                        coreStartSec = (coreStartSec * 10f).toInt() / 10f,
-                        coreEndSec = (max(coreEndSec, actionHoldEnd) * 10f).toInt() / 10f,
+                        peakSec = clampedPeakQ,
+                        coreStartSec = clampedCoreStartQ,
+                        coreEndSec = clampedCoreEndQ,
                         rawLabels = vision.rawLabels,
                         subClusterTag = v10SubClusterInit,
                         isMemoryLocked = isMemoryLocked,
@@ -1299,8 +1307,8 @@ object MediaAnalyzer {
                         summary = v14FinalSummary,
                         thumbnail = peakThumb,
                         excluded = v14FinalExcluded,
-                        actionStartSec = (max(trimmedInSec, peakSec - 0.85f) * 10f).toInt() / 10f,
-                        actionHoldEndSec = (actionHoldEnd * 10f).toInt() / 10f,
+                        actionStartSec = clampedActStartQ,
+                        actionHoldEndSec = clampedActHoldEndQ,
                         horizonTiltDeg = depthComp.horizonTiltDeg,
                         isWhipPan = isFastPanBlur && abs(panX) >= 0.45f,
                         isBokeh = depthComp.isBokeh,
@@ -2153,11 +2161,13 @@ object MediaAnalyzer {
         outSec: Float,
         fallbackPeakSec: Float
     ): FramingCalibration {
+        val lo = min(inSec, outSec).coerceAtLeast(0f)
+        val hi = max(inSec, outSec).coerceAtLeast(lo)
         if (samples.isEmpty()) {
             return FramingCalibration(
-                cleanInSec = inSec,
-                cleanOutSec = outSec,
-                calibratedPeakSec = fallbackPeakSec.coerceIn(inSec, outSec),
+                cleanInSec = lo,
+                cleanOutSec = hi,
+                calibratedPeakSec = fallbackPeakSec.coerceIn(lo, hi),
                 trimmedHeadBadSec = 0f,
                 trimmedTailBadSec = 0f,
                 faceCroppedRatio = 0f,
@@ -2185,17 +2195,17 @@ object MediaAnalyzer {
             }
         }
 
-        var cleanIn = inSec
-        var cleanOut = outSec
+        var cleanIn = lo
+        var cleanOut = hi
         if (bestStartIdx >= 0 && bestEndIdx > bestStartIdx) {
-            val runStartT = sorted[bestStartIdx].tSec.coerceIn(inSec, outSec)
-            val runEndT = sorted[bestEndIdx].tSec.coerceIn(runStartT, outSec)
+            val runStartT = sorted[bestStartIdx].tSec.coerceIn(lo, hi)
+            val runEndT = sorted[bestEndIdx].tSec.coerceIn(runStartT, hi)
             val runSpan = runEndT - runStartT
             if (runSpan >= 1.2f) {
-                if (bestStartIdx > 0 && (runStartT - inSec) >= 0.25f) {
+                if (bestStartIdx > 0 && (runStartT - lo) >= 0.25f) {
                     cleanIn = runStartT
                 }
-                if (bestEndIdx < sorted.lastIndex && (outSec - runEndT) >= 0.25f) {
+                if (bestEndIdx < sorted.lastIndex && (hi - runEndT) >= 0.25f) {
                     cleanOut = runEndT
                 }
             }

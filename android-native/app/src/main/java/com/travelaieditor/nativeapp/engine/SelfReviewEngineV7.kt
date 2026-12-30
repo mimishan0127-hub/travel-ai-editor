@@ -30,7 +30,7 @@ import kotlin.math.sqrt
  */
 object SelfReviewEngineV7 {
 
-    /** v16.3 Gatekeeper Director Concrete Prescriptions (雙腦協作 7 大具名處方簽) */
+    /** v16.7 Gatekeeper Director Concrete Prescriptions (雙腦協作 10 大具名處方簽) */
     enum class DirectorRx(val labelZh: String) {
         RX_TRANSIT_BLOAT("過場超時瘦身"),
         RX_BG_WHIPLASH("跨背景插空景"),
@@ -38,7 +38,10 @@ object SelfReviewEngineV7 {
         RX_DEDUP_BATCH("批量去重打散"),
         RX_ELASTIC_BREATH("核外呼吸伸縮"),
         RX_OUTRO_POLISH("結尾餘韻精修"),
-        RX_MICRO_TRIM_DEFECT("0.1s瑕疵幀切除")
+        RX_MICRO_TRIM_DEFECT("0.1s瑕疵幀切除"),
+        RX_PEOPLE_RATIO_DRIFT("人物佔比校正"),
+        RX_BLINK_EXPRESSION("閉眼表情汰換"),
+        RX_SEAM_POLISH("0.1s接縫精修")
     }
 
     /** v16.3 0.50s Full-Film Gatekeeper Audit Scorecard (100% timeline scan via 0.10s Forensic Notebook!) */
@@ -108,13 +111,24 @@ object SelfReviewEngineV7 {
         )
     }
 
-    /** v16.3 Diagnoses concrete prescriptions for the Editor Brain to execute this round! */
+    /** v16.7 Diagnoses concrete prescriptions for the Editor Brain to execute this round! */
     fun diagnosePrescriptions(doc: TimelineDoc, report: DiagnosticReport): List<DirectorRx> {
         val rx = mutableListOf<DirectorRx>()
         val clips = doc.clips
         val isMvOrHighPeople = doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER || doc.peopleFocusBias >= 0.70f
-        if (auditFullFilmAt050s(doc).defectClipIndices.isNotEmpty()) {
+        val audit050 = auditFullFilmAt050s(doc)
+        if (audit050.defectClipIndices.isNotEmpty()) {
             rx.add(DirectorRx.RX_MICRO_TRIM_DEFECT)
+        }
+        val targetPeoplePct = (doc.peopleFocusBias * 100f).roundToInt().coerceIn(0, 100)
+        if (abs(audit050.timeWeightedPeoplePct - targetPeoplePct) >= 12) {
+            rx.add(DirectorRx.RX_PEOPLE_RATIO_DRIFT)
+        }
+        if (clips.any { !isHardLocked(it) && (it.faceExpressionLabel.contains("閉眼") || it.isAwkwardExpr) }) {
+            rx.add(DirectorRx.RX_BLINK_EXPRESSION)
+        }
+        if (audit050.seamSmoothPct < 95) {
+            rx.add(DirectorRx.RX_SEAM_POLISH)
         }
         if (clips.dropLast(1).any { ChapterStoryPlanner.isTransitBroll(it) && it.playDurationSec > 2.35f }) {
             rx.add(DirectorRx.RX_TRANSIT_BLOAT)
@@ -281,16 +295,16 @@ object SelfReviewEngineV7 {
         val eyeScore = (eyePct / 100f) * 6f
         val colorScore = (colorPct / 100f) * 6f
         val breathScore = (min(100, (breathPct * 1.35f).roundToInt()) / 100f) * 8f
-        // v14.0 Closed-Eyes & Awkward-Expression Hunter Penalty (Axis 6 Face 52-Blendshape synergy!)
+        // v16.7 Length-Scaled Fair Penalty Caps (prevents 4-min 54-clip films from getting uncapped -18pt blink/transit collapse!)
         val closedEyesCount = clips.count { it.faceExpressionLabel.contains("閉眼") || it.isAwkwardExpr }
-        val blinkPen = closedEyesCount * 4.5f
+        val blinkPen = min(9.0f, closedEyesCount * 3.5f)
         // v16.0 4-Scenario Dynamic Strict Rubric Matrix:
         // - MONTAGE_TEASER or High-People MV (>= 70%): exempt from Background Whiplash (allows Match-Cut!), prioritizes S-tier & Energy!
         // - FOOD_EXPLORE / EVENT_RECORD: prioritizes Action-Completion & Native Audio!
         // - Chronological TRAVEL_VLOG / ATTRACTION_GUIDE: enforces strict Spatial Continuity + Transit Cap + Dedup!
         val isMvOrHighPeople = doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER || doc.peopleFocusBias >= 0.70f
         val transitBloatCount = clips.dropLast(1).count { ChapterStoryPlanner.isTransitBroll(it) && it.playDurationSec > 2.45f }
-        val transitPen = transitBloatCount * 3.5f
+        val transitPen = min(7.0f, transitBloatCount * 3.0f)
         var bgWhiplashCount = 0
         if (!isMvOrHighPeople) {
             for (i in 1 until clips.size) {
@@ -322,7 +336,8 @@ object SelfReviewEngineV7 {
         }.toFloat()
         val baseEffTarget = if (availMusicSec != null && availMusicSec < targetSec - 2.0f) availMusicSec else targetSec
         val effTargetSec = min(baseEffTarget, maxPhysicalSec.coerceAtLeast(10f))
-        val durPen = (abs(doc.totalPlaySec - effTargetSec) - 2.8f).coerceAtLeast(0f) * 1.2f
+        val durTol = max(2.8f, effTargetSec * 0.05f)
+        val durPen = min(12.0f, (abs(doc.totalPlaySec - effTargetSec) - durTol).coerceAtLeast(0f) * 0.8f)
 
         val climaxWeakCount = clips.count { (it.actLabel.contains("高潮") || it.matchedCueTier.startsWith("S_CLIMAX")) && it.aestheticScore < 0.65f }
         val climaxPen = min(4.0f, climaxWeakCount * 2.0f)
@@ -330,9 +345,17 @@ object SelfReviewEngineV7 {
         val outroPen = if (!isMvOrHighPeople && lastClip != null && (lastClip.personBehaviorTag == "MASK_WALK" || lastClip.isAwkwardExpr)) 3.5f else 0f
         val audit050 = auditFullFilmAt050s(doc)
         val framingDefectPen = min(12.0f, audit050.defectClipIndices.size * 4.5f)
+        // v16.7 Real Time-Weighted People-Ratio & 0.1s Seam Smoothness Closed-Loop Integration!
+        // Never penalize pure-scenery timelines (0% people) when user left default <=55% slider, and cap at 3.0f so Outro/Framing fixes always win!
+        val targetPeoplePct = (doc.peopleFocusBias * 100f).roundToInt().coerceIn(0, 100)
+        val peopleDrift = abs(audit050.timeWeightedPeoplePct - targetPeoplePct)
+        val peopleDriftPen = if (peopleDrift >= 14 && (audit050.timeWeightedPeoplePct > 0 || targetPeoplePct >= 65)) {
+            min(3.0f, (peopleDrift - 12) * 0.15f)
+        } else 0f
+        val seamPen = if (audit050.seamSmoothPct < 92) min(3.0f, (92 - audit050.seamSmoothPct) * 0.25f) else 0f
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen - peopleDriftPen - seamPen)
             .roundToInt().coerceIn(0, 100)
 
         val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6 · 0.5s淨構圖${audit050.cleanFramePct}% · 0.1s接縫${audit050.seamSmoothPct}% · 實秒人物${audit050.timeWeightedPeoplePct}%"
@@ -469,9 +492,10 @@ object SelfReviewEngineV7 {
                     candidates.add(Triple("$bPrefix${interleaved.first}", "同章節去重與景別交錯排程", interleaved.second))
                 }
 
-                // Candidate M (v14.4): Multi-Pair Batch Dedup Sweep (escapes flat dupScore==0 plateau in 1 atomic pass!)
+                // Candidate M (v14.4 + v16.7 Strict-Chrono Safe): Multi-Pair Batch Dedup Sweep!
                 if (bestReport.adjSemanticDupCount > 0) {
-                    val swept = mutateBatchDedupSweep(baseDoc, allSelects, taboo)
+                    val strictChronoMode = baseDoc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && baseDoc.highlightOrderBias < 0.70f
+                    val swept = mutateBatchDedupSweep(baseDoc, allSelects, taboo, strictChronoMode)
                     if (swept != null) {
                         candidates.add(Triple("$bPrefix${swept.first}", "全時間軸批量去重與連拍打散", swept.second))
                     }
@@ -514,6 +538,22 @@ object SelfReviewEngineV7 {
                         candidates.add(Triple("$bPrefix${microTrimmed.first}", "處方[0.1s削頭精修]${microTrimmed.second}", microTrimmed.third))
                     }
                 }
+
+                // Candidate S (v16.7): Real Time-Weighted People-Ratio Corrector (RX_PEOPLE_RATIO_DRIFT!)
+                if (DirectorRx.RX_PEOPLE_RATIO_DRIFT in prescriptions) {
+                    val peopleFixed = mutateCorrectPeopleRatio(baseDoc, allSelects, taboo)
+                    if (peopleFixed != null) {
+                        candidates.add(Triple("$bPrefix${peopleFixed.first}", "處方[人物佔比校正]${peopleFixed.second}", peopleFixed.third))
+                    }
+                }
+
+                // Candidate T (v16.7): 0.10s Cut-Seam Continuity Polisher (RX_SEAM_POLISH!)
+                if (DirectorRx.RX_SEAM_POLISH in prescriptions) {
+                    val seamPolished = mutatePolishCutSeam(baseDoc, taboo)
+                    if (seamPolished != null) {
+                        candidates.add(Triple("$bPrefix${seamPolished.first}", "處方[0.1s接縫精修]${seamPolished.second}", seamPolished.third))
+                    }
+                }
             }
 
             var improved = false
@@ -547,7 +587,7 @@ object SelfReviewEngineV7 {
                 // v16.1 Multi-Dim Continuous Gradient Tie-Breaker: accepts dup/whiplash/climax/outro prescription wins even on integer ties!
                 val cTie = -cReport.adjSemanticDupCount * 100 + cReport.scaleVarietyPct * 2 + cReport.breathingContrastPct
                 val wTie = -winnerReport.adjSemanticDupCount * 100 + winnerReport.scaleVarietyPct * 2 + winnerReport.breathingContrastPct
-                val isRxTieWin = rawKey.startsWith("whiplash_") || rawKey.startsWith("climax_") || rawKey.startsWith("outro_") || rawKey.startsWith("microtrim_")
+                val isRxTieWin = rawKey.startsWith("whiplash_") || rawKey.startsWith("climax_") || rawKey.startsWith("outro_") || rawKey.startsWith("microtrim_") || rawKey.startsWith("people_") || rawKey.startsWith("seam_")
                 val strictlyBetter = (cScore > winnerScore) ||
                     (cScore == winnerScore && (cReport.adjSemanticDupCount < winnerReport.adjSemanticDupCount || isRxTieWin) && cTie >= wTie)
                 if (strictlyBetter) {
@@ -574,7 +614,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_") || wkRaw.startsWith("outro_") || wkRaw.startsWith("microtrim_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_") || wkRaw.startsWith("outro_") || wkRaw.startsWith("microtrim_") || wkRaw.startsWith("people_") || wkRaw.startsWith("seam_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -752,7 +792,8 @@ object SelfReviewEngineV7 {
     private fun mutateBatchDedupSweep(
         doc: TimelineDoc,
         allSelects: List<SelectClip>,
-        taboo: Set<String>
+        taboo: Set<String>,
+        enforceStrictChrono: Boolean = false
     ): Pair<String, TimelineDoc>? {
         val clips = doc.clips
         if (clips.size < 4) return null
@@ -847,20 +888,23 @@ object SelfReviewEngineV7 {
                 continue
             }
 
-            // Tier 3 (v15.0): Adjacent Same-Day Chapter Rescue (abs(sceneGroupId diff) <= 1) when same-chapter has NO swap partner!
-            val adjSwapIdx = (0 until mut.size).firstOrNull { j ->
-                if (j == i || j == i - 1) return@firstOrNull false
-                val cand = mut[j]
-                if (isHardLocked(cand)) return@firstOrNull false
-                if (cand.dayIndex != cur.dayIndex || abs(cand.sceneGroupId - cur.sceneGroupId) > 1) return@firstOrNull false
-                val okAtI = !isAdjacentDup(prev, cand) && (i + 1 >= mut.size || !isAdjacentDup(cand, mut[i + 1]))
-                val okAtJ = (j == 0 || !isAdjacentDup(mut[j - 1], cur)) && (j + 1 >= mut.size || !isAdjacentDup(cur, mut[j + 1]))
-                okAtI && okAtJ
-            }
-            if (adjSwapIdx != null) {
-                mut[i] = mut[adjSwapIdx]
-                mut[adjSwapIdx] = cur
-                fixes++
+            // Tier 3 (v15.0 + v16.7 Strict-Chrono Guard): Adjacent Same-Day Chapter Rescue ONLY when NOT in strict-chrono mode!
+            // (In strict-chrono mode, swapping across sceneGroupId would trigger hasCrossChapterTeleport and discard ALL Tier 1/2/2B fixes!)
+            if (!enforceStrictChrono) {
+                val adjSwapIdx = (0 until mut.size).firstOrNull { j ->
+                    if (j == i || j == i - 1) return@firstOrNull false
+                    val cand = mut[j]
+                    if (isHardLocked(cand)) return@firstOrNull false
+                    if (cand.dayIndex != cur.dayIndex || abs(cand.sceneGroupId - cur.sceneGroupId) > 1) return@firstOrNull false
+                    val okAtI = !isAdjacentDup(prev, cand) && (i + 1 >= mut.size || !isAdjacentDup(cand, mut[i + 1]))
+                    val okAtJ = (j == 0 || !isAdjacentDup(mut[j - 1], cur)) && (j + 1 >= mut.size || !isAdjacentDup(cur, mut[j + 1]))
+                    okAtI && okAtJ
+                }
+                if (adjSwapIdx != null) {
+                    mut[i] = mut[adjSwapIdx]
+                    mut[adjSwapIdx] = cur
+                    fixes++
+                }
             }
         }
         if (fixes == 0) return null
@@ -923,7 +967,7 @@ object SelfReviewEngineV7 {
         if (clips.size < 4 || doc.peopleFocusBias >= 0.85f) return null
         val usedVideoIds = clips.map { it.videoId }.toSet()
         val unusedScenery = allSelects
-            .filter { !it.excluded && !it.isTruePersonShot() && it.videoId !in usedVideoIds && !it.isAwkwardExpr }
+            .filter { !it.excluded && !it.isTruePersonShot() && it.videoId !in usedVideoIds && !it.isAwkwardExpr && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) }
             .sortedByDescending { it.highlightScore * 0.6f + it.aestheticScore * 0.4f }
 
         for (i in 1 until clips.size) {
@@ -1009,6 +1053,7 @@ object SelfReviewEngineV7 {
             .filter {
                 !it.excluded && it.videoId !in usedVids && !it.isAwkwardExpr &&
                     !it.faceExpressionLabel.contains("閉眼") && !ChapterStoryPlanner.isTransitBroll(it) &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
                     it.aestheticScore >= max(0.70f, old.aestheticScore + 0.06f) &&
                     it.dayIndex in loDay..hiDay && it.sceneGroupId in loGrp..hiGrp &&
                     "climax_${old.clipId}_${it.id}" !in taboo
@@ -1046,6 +1091,7 @@ object SelfReviewEngineV7 {
             .filter {
                 !it.excluded && it.videoId !in usedVids && !it.isTruePersonShot() &&
                     !it.isAwkwardExpr && !ChapterStoryPlanner.isTransitBroll(it) &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
                     it.dayIndex == last.dayIndex && it.sceneGroupId == last.sceneGroupId &&
                     "outro_rep_${last.clipId}_${it.id}" !in taboo
             }
@@ -1136,7 +1182,109 @@ object SelfReviewEngineV7 {
         return null
     }
 
-    /** v14.0 Unified 10-Axis Swap Helper: replaces a TimelineClip with a bench SelectClip while copying 100% of 10-Axis DNA fields! */
+    /**
+     * v16.7 Candidate S (RX_PEOPLE_RATIO_DRIFT):
+     * Actively steers real time-weighted people percentage toward user's peopleFocusBias slider
+     * by swapping the weakest soft clip of the over-represented class with a clean unused bench clip
+     * of the under-represented class inside the same chronological chapter range!
+     */
+    private fun mutateCorrectPeopleRatio(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Triple<String, String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4 || allSelects.isEmpty()) return null
+        val audit = auditFullFilmAt050s(doc)
+        val targetPct = (doc.peopleFocusBias * 100f).roundToInt().coerceIn(0, 100)
+        val diff = audit.timeWeightedPeoplePct - targetPct
+        if (abs(diff) < 12) return null
+        val needMorePeople = diff < 0
+        val usedVids = clips.map { it.videoId }.toSet()
+        val bench = allSelects
+            .filter {
+                !it.excluded && it.videoId !in usedVids &&
+                    it.isTruePersonShot() == needMorePeople &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
+                    !it.isAwkwardExpr && !it.faceExpressionLabel.contains("閉眼") &&
+                    !ChapterStoryPlanner.isTransitBroll(it)
+            }
+            .sortedByDescending { it.highlightScore * 0.55f + it.aestheticScore * 0.45f }
+        if (bench.isEmpty()) return null
+
+        val strictChrono = doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && doc.highlightOrderBias < 0.70f
+        val candidatesIdx = (1 until clips.lastIndex)
+            .filter { !isHardLocked(clips[it]) && clips[it].isTruePersonShot() != needMorePeople }
+            .sortedBy { clips[it].aestheticScore }
+
+        for (idx in candidatesIdx) {
+            val old = clips[idx]
+            val prev = clips[idx - 1]
+            val next = clips[idx + 1]
+            val loDay = min(prev.dayIndex, next.dayIndex)
+            val hiDay = max(prev.dayIndex, next.dayIndex)
+            val loGrp = min(prev.sceneGroupId, next.sceneGroupId)
+            val hiGrp = max(prev.sceneGroupId, next.sceneGroupId)
+            val rep = bench.firstOrNull { cand ->
+                val key = "people_${old.clipId}_${cand.id}"
+                val chronoOk = !strictChrono || (cand.dayIndex in loDay..hiDay && cand.sceneGroupId in loGrp..hiGrp)
+                val repClip = replaceClipWithSelect(old, cand)
+                key !in taboo && chronoOk && !isAdjacentDup(prev, repClip) && !isAdjacentDup(repClip, next)
+            }
+            if (rep != null) {
+                val key = "people_${old.clipId}_${rep.id}"
+                val mut = clips.toMutableList()
+                mut[idx] = replaceClipWithSelect(old, rep)
+                val dir = if (needMorePeople) "補人" else "補景"
+                return Triple(key, "$dir(${audit.timeWeightedPeoplePct}%→目標$targetPct%)", doc.copy(clips = mut))
+            }
+        }
+        return null
+    }
+
+    /**
+     * v16.7 Candidate T (RX_SEAM_POLISH):
+     * Pinpoints the first adjacent cut seam flagged by 0.10s continuity check (luma jump > 0.38, focusX jump > 0.42, or bad entry frame)
+     * and nudges cur.inSec forward by 0.10s–0.40s (preserving duration if headroom exists) to land on a smoother 0.10s microSample!
+     */
+    private fun mutatePolishCutSeam(doc: TimelineDoc, taboo: Set<String>): Triple<String, String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 2) return null
+        for (i in 1 until clips.size) {
+            val prev = clips[i - 1]
+            val cur = clips[i]
+            if (prev.clipKind != ClipKind.VIDEO || cur.clipKind != ClipKind.VIDEO || isHardLocked(cur)) continue
+            if (cur.microSamples.size < 4) continue
+            val pOut = prev.microSamples.minByOrNull { abs(it.tSec - prev.outSec) } ?: continue
+            val cIn = cur.microSamples.minByOrNull { abs(it.tSec - cur.inSec) } ?: continue
+            val seamBad = abs(pOut.luma - cIn.luma) > 0.38f || abs(pOut.focusX - cIn.focusX) > 0.42f || cIn.faceCropped || cIn.headCut
+            if (!seamBad) continue
+
+            val span = cur.outSec - cur.inSec
+            val maxShift = min(0.50f, (cur.stableOutSec - cur.outSec).coerceAtLeast(0f))
+            if (maxShift < 0.10f) continue
+            val better = cur.microSamples
+                .filter { it.tSec in (cur.inSec + 0.08f)..(cur.inSec + maxShift + 0.02f) && !it.faceCropped && !it.headCut }
+                .minByOrNull { abs(pOut.luma - it.luma) + abs(pOut.focusX - it.focusX) }
+                ?: continue
+            val shift = (better.tSec - cur.inSec).coerceIn(0.10f, maxShift)
+            val newIn = ((cur.inSec + shift) * 10f).roundToInt() / 10f
+            val newOut = (newIn + span).coerceAtMost(cur.sourceDurationSec)
+            val key = "seam_${cur.clipId}_${(newIn * 10).toInt()}"
+            if (key in taboo) continue
+            val mut = clips.toMutableList()
+            mut[i] = cur.copy(
+                inSec = newIn,
+                outSec = newOut,
+                coreStartSec = max(cur.coreStartSec, newIn),
+                coreEndSec = min(cur.coreEndSec, newOut)
+            )
+            return Triple(key, "微調 #${i + 1} 接縫 +${"%.1f".format(shift)}s", doc.copy(clips = mut))
+        }
+        return null
+    }
+
+    /** v14.0 + v16.7 Unified 10-Axis Swap Helper: copies 100% of 10-Axis DNA + updates cropPanX/cropPanEndX from rep! */
     private fun replaceClipWithSelect(old: TimelineClip, rep: SelectClip): TimelineClip = old.copy(
         selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
         sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
@@ -1163,6 +1311,8 @@ object SelfReviewEngineV7 {
         headCutRatio = rep.headCutRatio,
         forensicNotebook = rep.forensicNotebook,
         microSamples = rep.microSamples,
+        cropPanX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusStartX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,
+        cropPanEndX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusEndX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,
         exposure = if (rep.isBacklitDarkSubject && rep.envProfile != "SILHOUETTE_ART") 0.08f else 0f,
         thumbnail = rep.thumbnail
     )
@@ -1171,7 +1321,7 @@ object SelfReviewEngineV7 {
         val clips = doc.clips
         if (clips.size < 3 || allSelects.isEmpty()) return null
         val usedVideoIds = clips.map { it.videoId }.toSet()
-        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr }
+        val unused = allSelects.filter { !it.excluded && it.videoId !in usedVideoIds && !it.faceExpressionLabel.contains("閉眼") && !it.isAwkwardExpr && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) }
             .sortedByDescending { it.highlightScore + it.aestheticScore * 0.4f }
         if (unused.isEmpty()) return null
 

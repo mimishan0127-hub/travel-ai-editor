@@ -978,9 +978,21 @@ object ChapterStoryPlanner {
                 if (a.siblingGroupId > 0 && a.siblingGroupId == b.siblingGroupId) return true
                 if (a.semanticSig.isNotEmpty() && b.semanticSig.isNotEmpty()) {
                     val m = min(a.semanticSig.size, b.semanticSig.size)
-                    var d = 0f
-                    for (k in 0 until m) d += abs(a.semanticSig[k] - b.semanticSig[k])
-                    if (m > 0 && d / m < 0.18f) return true
+                    if (m >= 48) {
+                        // v16.7 Cosine Distance for 64/128-dim MobileNetV3 embeddings (matches SelfReviewEngineV7.l1Dist!)
+                        var dot = 0f; var na = 0f; var nb = 0f
+                        for (k in 0 until m) {
+                            dot += a.semanticSig[k] * b.semanticSig[k]
+                            na += a.semanticSig[k] * a.semanticSig[k]
+                            nb += b.semanticSig[k] * b.semanticSig[k]
+                        }
+                        val den = kotlin.math.sqrt((na * nb).coerceAtLeast(1e-6f))
+                        if ((1f - (dot / den).coerceIn(-1f, 1f)) < 0.18f) return true
+                    } else if (m > 0) {
+                        var d = 0f
+                        for (k in 0 until m) d += abs(a.semanticSig[k] - b.semanticSig[k])
+                        if (d / m < 0.18f) return true
+                    }
                 }
                 return false
             }

@@ -197,8 +197,6 @@ object AudioMixerStudioEngine {
     /** Pure-Kotlin Equal-Power Cosine Crossfade + Soft-Clip Limiter (also directly unit-testable on JVM!). */
     fun mixTracksWithCrossfade(tracks: List<FloatArray>, xfadeFrames: Int, sampleRate: Int = 44100): FloatArray {
         if (tracks.isEmpty()) return FloatArray(0)
-        if (tracks.size == 1) return tracks[0]
-
         val ch = 2
         val effectiveXfade = xfadeFrames.coerceAtLeast(0)
         var totalFrames = tracks[0].size / ch
@@ -211,7 +209,7 @@ object AudioMixerStudioEngine {
         var cursorFrame = 0
         tracks.forEachIndexed { idx, buf ->
             val frames = buf.size / ch
-            val overlap = if (idx == 0) 0 else min(effectiveXfade, min(cursorFrame, frames / 2))
+            val overlap = if (idx == 0) 0 else min(effectiveXfade, min(cursorFrame / 2, frames / 2))
             val startFrame = (cursorFrame - overlap).coerceAtLeast(0)
             for (f in 0 until frames) {
                 val dst = startFrame + f
@@ -230,19 +228,27 @@ object AudioMixerStudioEngine {
             }
             cursorFrame = startFrame + frames
         }
-        // Gentle 0.4s intro fade-in & 1.2s outro fade-out + tanh soft limiter
-        val fadeInF = min(totalFrames / 4, (sampleRate * 0.4f).toInt())
-        val fadeOutF = min(totalFrames / 3, (sampleRate * 1.2f).toInt())
-        for (f in 0 until totalFrames) {
+        val validFrames = cursorFrame.coerceIn(0, totalFrames)
+        // v16.7 Gentle 0.4s intro fade-in & 1.2s outro fade-out + continuous soft-knee limiter (zero 0.92 step click!)
+        val fadeInF = min(validFrames / 4, (sampleRate * 0.4f).toInt())
+        val fadeOutF = min(validFrames / 3, (sampleRate * 1.2f).toInt())
+        fun softKneeLimit(x: Float): Float {
+            val knee = 0.90f
+            val a = kotlin.math.abs(x)
+            if (a <= knee) return x
+            val sign = if (x >= 0f) 1f else -1f
+            return sign * (knee + (1f - knee) * tanh(((a - knee) / (1f - knee)).toDouble()).toFloat())
+        }
+        for (f in 0 until validFrames) {
             var env = 1f
             if (f < fadeInF) env *= (f.toFloat() / max(1, fadeInF))
-            if (f >= totalFrames - fadeOutF) env *= ((totalFrames - 1 - f).toFloat() / max(1, fadeOutF)).coerceAtLeast(0f)
+            if (f >= validFrames - fadeOutF) env *= ((validFrames - 1 - f).toFloat() / max(1, fadeOutF)).coerceAtLeast(0f)
             val l = out[f * ch] * env
             val r = out[f * ch + 1] * env
-            out[f * ch] = if (kotlin.math.abs(l) > 0.92f) tanh(l.toDouble()).toFloat() else l
-            out[f * ch + 1] = if (kotlin.math.abs(r) > 0.92f) tanh(r.toDouble()).toFloat() else r
+            out[f * ch] = softKneeLimit(l)
+            out[f * ch + 1] = softKneeLimit(r)
         }
-        return out
+        return if (validFrames == totalFrames) out else out.copyOf(validFrames * ch)
     }
 
     /**
@@ -356,8 +362,8 @@ object AudioMixerStudioEngine {
             }
             if (trackIdx < 0 || format == null) return FloatArray(0)
             extractor.selectTrack(trackIdx)
-            val srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val srcCh = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+            var srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            var srcCh = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
             val startUs = (startSec * 1_000_000f).toLong().coerceAtLeast(0L)
             val endUs = (endSec * 1_000_000f).toLong().coerceAtLeast(startUs + 1_000_000L)
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -374,7 +380,8 @@ object AudioMixerStudioEngine {
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            val ratio = srcRate.toDouble() / targetRate.toDouble()
+            var ratio = srcRate.toDouble() / targetRate.toDouble()
+            var fracPos = 0.0
 
             while (!outputDone && outFrames < estFrames - 2048) {
                 if (!inputDone) {
@@ -393,7 +400,16 @@ object AudioMixerStudioEngine {
                     }
                 }
                 val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        ratio = srcRate.toDouble() / targetRate.toDouble()
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        srcCh = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    }
+                } else if (outIdx >= 0) {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
                     if (info.size > 0 && info.presentationTimeUs >= startUs - 50_000L) {
                         val ob = codec.getOutputBuffer(outIdx)!!
@@ -402,15 +418,27 @@ object AudioMixerStudioEngine {
                         val shorts = ShortArray(info.size / 2)
                         ob.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
                         val srcFrames = shorts.size / srcCh
-                        val dstFrames = (srcFrames / ratio).toInt().coerceAtLeast(1)
-                        for (df in 0 until dstFrames) {
-                            if (outFrames >= estFrames) break
-                            val sf = (df * ratio).toInt().coerceIn(0, srcFrames - 1)
-                            val l = (shorts[sf * srcCh] / 32768f) * gain
-                            val r = (if (srcCh >= 2) shorts[sf * srcCh + 1] / 32768f else l) * gain
-                            outList[outFrames * 2] = l
-                            outList[outFrames * 2 + 1] = r
-                            outFrames++
+                        if (srcFrames > 0) {
+                            // v16.7 Phase-continuous linear interpolation resampler (fixes 48kHz click & mono gain² bug!)
+                            var pos = fracPos
+                            while (pos < srcFrames && outFrames < estFrames) {
+                                val sf0 = pos.toInt().coerceIn(0, srcFrames - 1)
+                                val sf1 = min(sf0 + 1, srcFrames - 1)
+                                val frac = (pos - sf0).toFloat()
+                                val l0 = shorts[sf0 * srcCh] / 32768f
+                                val l1 = shorts[sf1 * srcCh] / 32768f
+                                val l = (l0 + (l1 - l0) * frac) * gain
+                                val r = if (srcCh >= 2) {
+                                    val r0 = shorts[sf0 * srcCh + 1] / 32768f
+                                    val r1 = shorts[sf1 * srcCh + 1] / 32768f
+                                    (r0 + (r1 - r0) * frac) * gain
+                                } else l
+                                outList[outFrames * 2] = l
+                                outList[outFrames * 2 + 1] = r
+                                outFrames++
+                                pos += ratio
+                            }
+                            fracPos = (pos - srcFrames).coerceAtLeast(0.0)
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)

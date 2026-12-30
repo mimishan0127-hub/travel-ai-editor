@@ -405,7 +405,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v16.6 通用全矩陣精校×零缺陷閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v16.7 全管線 22 項公式校正×10 大處方閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,
@@ -450,6 +450,8 @@ object EditorBrain {
                                 stableInSec = max(c.stableInSec, cal.cleanInSec),
                                 stableOutSec = min(c.stableOutSec, cal.cleanOutSec),
                                 peakSec = cal.calibratedPeakSec,
+                                coreStartSec = max(c.coreStartSec, cal.cleanInSec),
+                                coreEndSec = min(c.coreEndSec, cal.cleanOutSec),
                                 faceCroppedRatio = cal.faceCroppedRatio,
                                 headCutRatio = cal.headCutRatio
                             )

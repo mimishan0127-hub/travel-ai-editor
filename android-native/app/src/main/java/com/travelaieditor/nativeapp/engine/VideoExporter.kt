@@ -155,14 +155,18 @@ object VideoExporter {
 
         val hasMusic = doc.musicPlan.segments.isNotEmpty() || doc.musicPlan.musicItem != null
         val targetAspect = outW.toFloat() / outH.toFloat()
+        // v16.7 Single Source of Truth for Effective Export Duration (syncs SpeedRamp, speed>2x, and safeMode across video/BGM/ducking/overlays!)
+        val effClipDursSec = FloatArray(doc.clips.size) { i ->
+            effectiveExportDurationSec(doc.clips[i], doc, safeMode)
+        }
         val clipStartOffsetsSec = FloatArray(doc.clips.size).also { arr ->
             var acc = 0f
-            doc.clips.forEachIndexed { i, c ->
+            effClipDursSec.forEachIndexed { i, d ->
                 arr[i] = acc
-                acc += c.playDurationSec
+                acc += d
             }
         }
-        val totalFilmSec = doc.totalPlaySec.coerceAtLeast(1f)
+        val totalFilmSec = effClipDursSec.sum().coerceAtLeast(1f)
         // SINGLE shared reusable work canvas across ALL clips (prevents 800MB+ OOM on 4K 25-clip exports!)
         var sharedAnimWorkBmp: android.graphics.Bitmap? = null
         fun obtainSharedAnimBmp(): android.graphics.Bitmap {
@@ -280,7 +284,7 @@ object VideoExporter {
                 val safeBaseZoom = maxOf(clip.cropZoom, 1f + maxPan * 2.08f)
                 perClipVideoEffects.add(
                     CinematicMotionTransitionGlEffect(
-                        clipDurationSec = clip.playDurationSec,
+                        clipDurationSec = effClipDursSec[idx],
                         transitionInId = transIn,
                         transitionOutId = transOut,
                         kenBurnsEnabled = doc.kenBurnsEnabled,
@@ -299,7 +303,7 @@ object VideoExporter {
                 perClipVideoEffects.add(globalOverlayEffect)
             } else if (hasTimedOrAnimatedOverlay) {
                 val clipStartSec = clipStartOffsetsSec[idx]
-                val clipEndSec = clipStartSec + clip.playDurationSec
+                val clipEndSec = clipStartSec + effClipDursSec[idx]
                 val relevantOverlays = effectiveOverlays.filter { ov ->
                     ov.enabled && ov.text.isNotBlank() && run {
                         val s = ov.startSec.coerceAtLeast(0f)
@@ -327,14 +331,14 @@ object VideoExporter {
                             val bucket = if (inAnimWindow) {
                                 (globalSec * 24f).toInt() + idx * 100_000
                             } else {
-                                // Static hold bucket changes only when active overlay visibility set changes
-                                var visMask = idx * 100_000 + 99_999
+                                // v16.7 Clean Bitmask Static Hold Key (eliminates 99_999 bit collision that froze overlays 0..4!)
+                                var visBits = 0
                                 relevantOverlays.forEachIndexed { oi, ov ->
                                     val s = ov.startSec
                                     val e = if (ov.durationSec > 0.05f) s + ov.durationSec else totalFilmSec
-                                    if (globalSec in s..e) visMask = visMask or (1 shl (oi % 16))
+                                    if (globalSec in s..e) visBits = visBits or (1 shl (oi % 16))
                                 }
-                                -visMask
+                                -(((idx shl 16) or visBits) + 1)
                             }
                             if (bucket != lastBucket) {
                                 lastBucket = bucket
@@ -385,7 +389,7 @@ object VideoExporter {
                         gain = (clip.originalAudioGain * duckFactor * voiceBoost * lufsGain * windAtten).coerceIn(0.05f, 1.45f),
                         fadeInSec = audioFadeIn,
                         fadeOutSec = audioFadeOut,
-                        totalDurationSec = clip.playDurationSec,
+                        totalDurationSec = effClipDursSec[idx],
                         highPassWindFilter = isWindy
                     )
                 )
@@ -406,13 +410,13 @@ object VideoExporter {
         sequences.add(EditedMediaItemSequence(videoItems))
 
         // Optional Background Music Track (Supports Multi-Segment Chaining for 10m+ films OR single track!)
-        val totalVideoMs = (doc.totalPlaySec * 1000f).toLong().coerceAtLeast(2000L)
+        val totalVideoMs = (totalFilmSec * 1000f).toLong().coerceAtLeast(2000L)
         // v7.0 Build smooth sidechain ducking windows for speech / laughter clips when original audio is active
         val timelineDuckWindows = mutableListOf<Pair<Float, Float>>()
         if (!doc.muteAllOriginalAudio && doc.musicPlan.duckingEnabled) {
             var tCur = 0f
-            doc.clips.forEach { cl ->
-                val dur = cl.playDurationSec
+            doc.clips.forEachIndexed { i, cl ->
+                val dur = effClipDursSec[i]
                 if (cl.keepOriginalAudio && (cl.hasSpeech || cl.audioSceneTag == "laughter" || cl.audioSceneTag == "speech")) {
                     timelineDuckWindows.add(tCur to (tCur + dur))
                 }
@@ -696,6 +700,32 @@ object VideoExporter {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * v16.7 Exact Piecewise Effective Export Duration:
+     * Integrates the active SpeedRamp / clamped constant speed / safeMode fallback so video, BGM,
+     * ducking windows, animated overlays, and audio fade envelopes stay 100% locked with 0ms drift!
+     */
+    fun effectiveExportDurationSec(clip: TimelineClip, doc: TimelineDoc, safeMode: Boolean): Float {
+        val raw = clip.rawDurationSec.coerceAtLeast(0.4f)
+        if (safeMode) return raw
+        val isStatic = clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.SOLID_COLOR ||
+            clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT
+        if (isStatic) return clip.playDurationSec.coerceAtLeast(0.5f)
+        val effectiveRamp = if (clip.speedRamp != "none") clip.speedRamp
+            else if (doc.speedRampEnabled && (clip.transitionIn.contains("whip") || clip.transitionIn.contains("zoom"))) "whip_in_out"
+            else "none"
+        if (effectiveRamp != "none" && raw >= 1.8f) {
+            val totalSec = raw.coerceAtLeast(1.5f)
+            val edgeSec = (if (effectiveRamp == "hero_slowmo") 0.40f else 0.35f).coerceAtMost(totalSec / 3f)
+            val t2 = (totalSec - edgeSec).coerceAtLeast(edgeSec + 0.30f)
+            val edgeSpd = if (effectiveRamp == "hero_slowmo") 1.5f else 2.0f
+            val midSpd = if (effectiveRamp == "hero_slowmo") 0.65f else clip.speed.coerceIn(0.5f, 1.5f)
+            return (edgeSec / edgeSpd + (t2 - edgeSec) / midSpd + (totalSec - t2) / edgeSpd).coerceAtLeast(0.4f)
+        }
+        val clampedSpd = if (kotlin.math.abs(clip.speed - 1.0f) > 0.02f) clip.speed.coerceIn(0.5f, 2.0f) else 1.0f
+        return (raw / clampedSpd).coerceAtLeast(0.4f)
     }
 
     /**

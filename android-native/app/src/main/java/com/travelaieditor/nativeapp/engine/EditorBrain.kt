@@ -381,8 +381,8 @@ object EditorBrain {
         // for obvious defects (bloated transit > 2.3s, weak Act-3 climax clip) and self-corrects FIRST!
         workingDoc = runEditorPreFlightCheck(workingDoc, musicList, targetSec, learnedOffset)
 
-        // ===== STAGE 4-6: v16.3 雙腦逐幀看片閉環（0.2s預檢 × 0.1s換片精切 × 0.5s全片審片）衝刺 95+ 分 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v16.3 審片導演 0.5s 全片核對雙腦協作", "目標 95+ 分｜7 大處方簽診斷、0.1s瑕疵切除、4 大場景動態憲法與嚴格順敘..."))
+        // ===== STAGE 4-6: v18.0 雙腦逐幀看片閉環（0.2s預檢 × 0.1s換片精切 × 0.5s全片審片）衝刺 95+ 分 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v18.0 審片導演 0.5s 全片核對雙腦協作", "目標 95+ 分｜7 大處方簽診斷、0.1s瑕疵切除、0/50/100 敘事與實秒配額..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -397,7 +397,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v16.3 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v18.0 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -405,7 +405,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v17.1 五段敘事光譜×實秒配額×純風景鎖 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v18.0 旗艦硬體極速×20幀共識×4色雷達 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

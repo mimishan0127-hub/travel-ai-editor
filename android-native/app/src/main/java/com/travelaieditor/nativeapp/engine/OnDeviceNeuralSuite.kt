@@ -138,6 +138,29 @@ object OnDeviceNeuralSuite {
     @Volatile private var clipSession: OrtSession? = null
     @Volatile private var clipConcepts: List<ClipConceptEntry>? = null
 
+    /** v18.0 Universal Flagship Accelerator Builder: unlocks NNAPI FP16 (Dimensity NPU / Snapdragon NPU / Tensor) + dynamic CPU cores! */
+    private fun flagshipThreadCount(): Int =
+        (Runtime.getRuntime().availableProcessors() - 2).coerceIn(4, 6)
+
+    private fun createFlagshipOrtSession(env: OrtEnvironment, modelBytes: ByteArray, tryNnapi: Boolean = true): OrtSession {
+        if (tryNnapi && android.os.Build.VERSION.SDK_INT >= 29) {
+            val nnapiSess = runCatching {
+                val opts = OrtSession.SessionOptions().apply {
+                    setIntraOpNumThreads(flagshipThreadCount())
+                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    addNnapi(java.util.EnumSet.of(ai.onnxruntime.providers.NNAPIFlags.USE_FP16))
+                }
+                env.createSession(modelBytes, opts)
+            }.getOrNull()
+            if (nnapiSess != null) return nnapiSess
+        }
+        val cpuOpts = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(flagshipThreadCount())
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        }
+        return env.createSession(modelBytes, cpuOpts)
+    }
+
     private fun assetExists(context: Context, path: String): Boolean {
         return try {
             context.assets.open(path).use { true }
@@ -156,7 +179,7 @@ object OnDeviceNeuralSuite {
             buf.put(bytes)
             buf.rewind()
             val opts = Interpreter.Options().apply {
-                setNumThreads(4)
+                setNumThreads(flagshipThreadCount())
                 setUseXNNPACK(true)
             }
             yamnetInterpreter = Interpreter(buf, opts)
@@ -369,7 +392,7 @@ object OnDeviceNeuralSuite {
             if (!assetExists(context, "models/silero_vad.onnx")) return null
             val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
             val bytes = context.assets.open("models/silero_vad.onnx").use { it.readBytes() }
-            sileroSession = env.createSession(bytes, OrtSession.SessionOptions())
+            sileroSession = createFlagshipOrtSession(env, bytes, tryNnapi = false)
             sileroSession
         } catch (e: Exception) {
             AiRuntimeTelemetry.recordError("silero_vad", e.message ?: "init failed")
@@ -466,7 +489,7 @@ object OnDeviceNeuralSuite {
             }
             val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
             val bytes = context.assets.open("models/depth_anything_v2_small.onnx").use { it.readBytes() }
-            depthSession = env.createSession(bytes, OrtSession.SessionOptions())
+            depthSession = createFlagshipOrtSession(env, bytes, tryNnapi = true)
             depthSession
         } catch (e: Exception) {
             AiRuntimeTelemetry.recordFallback("depth", e.message ?: "fallback")
@@ -669,11 +692,7 @@ object OnDeviceNeuralSuite {
         return try {
             val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
             val modelBytes = context.assets.open("models/mobileclip_s0_vision.onnx").use { it.readBytes() }
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(4)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            }
-            val sess = env.createSession(modelBytes, opts)
+            val sess = createFlagshipOrtSession(env, modelBytes, tryNnapi = true)
 
             // Load pre-compiled concept vectors (clip_concepts.bin + clip_concepts.tsv)
             val binBytes = context.assets.open("models/clip_concepts.bin").use { it.readBytes() }
@@ -734,10 +753,12 @@ object OnDeviceNeuralSuite {
         classifyZeroShotClipMultiFrame(context, listOf(bmp), geoPriorHint = "", hasFace = true, lockedRegionCode = "AUTO")
 
     /**
-     * v14.0 Region-Aware & Face-Aware Multi-Frame MobileCLIP2 Consensus:
+     * v18.0 Region-Aware & Face-Aware 20-Frame Multi-Temporal + Dual-View Center-50% Crop MobileCLIP2 Consensus:
+     * - Consumes up to 20 temporal frames across the highlight slice (zero 3-frame cap!)
+     * - Synthesizes a Center-50% detail crop on the peak frame so distant landmarks, dishes, shrines, and signs
+     *   get crystal-clear zoomed recognition without background distraction!
      * - hasFace=false filters out smile/portrait aesthetic critic entries (fixes empty shrine "燦爛笑容" bug!)
-     * - lockedRegionCode ("JP"|"KR"|"TH"|"VN"|"HK"|"US"|"TW") boosts same-country scenes & physically suppresses
-     *   wrong-country concepts by -0.085 dot (~-45% confidence) so Kyoto streets NEVER become "首爾明洞"!
+     * - lockedRegionCode ("JP"|"KR"|"TH"|"VN"|"HK"|"US"|"TW") boosts same-country scenes & suppresses wrong-country concepts.
      */
     fun classifyZeroShotClipMultiFrame(
         context: Context,
@@ -747,24 +768,19 @@ object OnDeviceNeuralSuite {
         lockedRegionCode: String = "AUTO",
         isForegroundSmile: Boolean = false
     ): ClipZeroShotResult {
-        val valid = bmps.filter { !it.isRecycled && it.width >= 32 && it.height >= 32 }.take(3)
+        val valid = bmps.filter { !it.isRecycled && it.width >= 32 && it.height >= 32 }.take(20)
         if (valid.isEmpty()) return ClipZeroShotResult()
         val t0 = System.currentTimeMillis()
         val pair = getClipSessionAndBank(context) ?: return ClipZeroShotResult()
         val (sess, bank) = pair
         val env = ortEnv ?: return ClipZeroShotResult()
         return try {
-            val weights = when (valid.size) {
-                1 -> floatArrayOf(1.0f)
-                2 -> floatArrayOf(0.70f, 0.30f)
-                else -> floatArrayOf(0.60f, 0.20f, 0.20f)
-            }
+            val restCount = (valid.size - 1).coerceAtLeast(0)
             var peakEmb: FloatArray? = null
+            var centerEmb: FloatArray? = null
             var fused: FloatArray? = null
-            valid.forEachIndexed { idx, b ->
-                val e = extractClipEmbedding(sess, env, b) ?: return@forEachIndexed
-                if (idx == 0) peakEmb = e
-                val w = weights[idx]
+
+            fun accumulate(e: FloatArray, w: Float) {
                 if (fused == null) {
                     fused = FloatArray(e.size) { i -> e[i] * w }
                 } else {
@@ -773,14 +789,53 @@ object OnDeviceNeuralSuite {
                     for (i in 0 until len) f[i] += e[i] * w
                 }
             }
+
+            // 1. Peak frame (full view) + Dual-View Center-50% Detail Crop
+            val peakBmp = valid[0]
+            val pEmbRaw = extractClipEmbedding(sess, env, peakBmp)
+            if (pEmbRaw != null) {
+                peakEmb = pEmbRaw
+                val peakWeight = if (restCount == 0) 0.65f else 0.26f
+                accumulate(pEmbRaw, peakWeight)
+            }
+            if (peakBmp.width >= 96 && peakBmp.height >= 96) {
+                val cw = (peakBmp.width * 0.50f).toInt().coerceAtLeast(48)
+                val ch = (peakBmp.height * 0.50f).toInt().coerceAtLeast(48)
+                val cx = ((peakBmp.width - cw) / 2).coerceAtLeast(0)
+                val cy = ((peakBmp.height - ch) / 2).coerceAtLeast(0)
+                val cropBmp = try { Bitmap.createBitmap(peakBmp, cx, cy, cw, ch) } catch (_: Exception) { null }
+                if (cropBmp != null) {
+                    try {
+                        val cEmb = extractClipEmbedding(sess, env, cropBmp)
+                        if (cEmb != null) {
+                            centerEmb = cEmb
+                            val cropWeight = if (restCount == 0) 0.35f else 0.16f
+                            accumulate(cEmb, cropWeight)
+                        }
+                    } finally {
+                        if (cropBmp != peakBmp && !cropBmp.isRecycled) cropBmp.recycle()
+                    }
+                }
+            }
+
+            // 2. Remaining temporal frames across the slice (up to 19 frames) share 0.58f consensus weight
+            if (restCount > 0) {
+                val perFrameW = 0.58f / restCount.toFloat()
+                for (idx in 1 until valid.size) {
+                    val e = extractClipEmbedding(sess, env, valid[idx]) ?: continue
+                    accumulate(e, perFrameW)
+                }
+            }
+
             val emb = fused ?: return ClipZeroShotResult()
             var normSq = 0f
             for (v in emb) normSq += v * v
             val invNorm = 1f / sqrt(normSq.coerceAtLeast(1e-6f))
             for (i in emb.indices) emb[i] *= invNorm
 
-            // v13.0 Separate Scene Bank (164 concepts) from Cinematography Aesthetic Positive (16) & Negative (12) Critic!
+            // v18.0 Separate Scene Bank from Cinematography Aesthetic Positive & Negative Critic!
             val pEmb = peakEmb ?: emb
+            val cEmb = centerEmb ?: emb
             var bestPosCritic = -1f
             var bestPosDesc = ""
             var bestNegCritic = -1f
@@ -790,12 +845,15 @@ object OnDeviceNeuralSuite {
             for (entry in bank) {
                 var dotFused = 0f
                 var dotPeak = 0f
+                var dotCenter = 0f
                 val d = min(emb.size, entry.vec.size)
                 for (k in 0 until d) {
                     dotFused += emb[k] * entry.vec[k]
                     dotPeak += pEmb[k] * entry.vec[k]
+                    dotCenter += cEmb[k] * entry.vec[k]
                 }
-                var dot = max(dotPeak, dotFused)
+                // Fused 10-20 frame consensus is primary; peak & center-crop can rescue crisp focal subjects!
+                var dot = max(dotFused, max(dotPeak * 0.97f, dotCenter * 0.96f))
                 when (entry.subjectName) {
                     "AESTHETIC_CRITIC_POS" -> {
                         // v14.1 Bug C Fix: Smile praise requires REAL foreground smile; portrait praise requires foreground face!
@@ -884,7 +942,7 @@ object OnDeviceNeuralSuite {
             buf.put(bytes)
             buf.rewind()
             val opts = Interpreter.Options().apply {
-                setNumThreads(4)
+                setNumThreads(flagshipThreadCount())
                 setUseXNNPACK(true)
             }
             nimaInterpreter = Interpreter(buf, opts)

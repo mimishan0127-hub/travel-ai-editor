@@ -45,12 +45,12 @@ class RealDatasetBenchmarkTest {
             when {
                 f.name.startsWith("music_") && f.name.endsWith(".json") -> {
                     val fp = f.name.removePrefix("music_").removeSuffix(".json")
-                    val m = AnalysisCacheStore.loadMusicCache(mockCtx, fp, dummyUri, "怪獣の花唄_Vaundy.mp3")
+                    val m = AnalysisCacheStore.loadMusicCache(mockCtx, fp, dummyUri, "怪獣の花唄_Vaundy.mp3", allowLegacySchema = true)
                     if (m != null) realSong = m
                 }
                 f.name.startsWith("video_") && f.name.endsWith(".json") -> {
                     val fp = f.name.removePrefix("video_").removeSuffix(".json")
-                    val pair = AnalysisCacheStore.loadVideoCache(mockCtx, fp, dummyUri, "vid_${fp.take(6)}.mp4")
+                    val pair = AnalysisCacheStore.loadVideoCache(mockCtx, fp, dummyUri, "vid_${fp.take(6)}.mp4", allowLegacySchema = true)
                     if (pair != null) allSelects.addAll(pair.second)
                 }
             }

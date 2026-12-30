@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
+import com.travelaieditor.nativeapp.engine.DirectorFeasibilityEngine
 import com.travelaieditor.nativeapp.model.AspectRatioMode
 import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ContentTheme
@@ -233,25 +234,75 @@ private fun AiDirectorSection(
                 }
 
                 var showCustomDur by remember { mutableStateOf(doc.targetDurationSec > 300) }
+                var showRadarDetails by remember { mutableStateOf(false) }
+                val durationPresets = remember { listOf(15, 30, 45, 60, 90, 120, 180, 240, 300) }
+                val musicItem = doc.musicPlan.musicItem
+                val feasibilityMap = remember(
+                    state.selects,
+                    doc.peopleFocusBias,
+                    doc.highlightOrderBias,
+                    doc.pacingDensity,
+                    musicItem?.id,
+                    musicItem?.durationSec
+                ) {
+                    if (state.selects.isEmpty()) emptyMap()
+                    else DirectorFeasibilityEngine.evaluateAllDurations(
+                        selects = state.selects,
+                        durations = (durationPresets + doc.targetDurationSec).distinct(),
+                        peopleFocusBias = doc.peopleFocusBias,
+                        highlightOrderBias = doc.highlightOrderBias,
+                        pacingDensity = doc.pacingDensity,
+                        musicItem = musicItem
+                    )
+                }
+                val currentFeas = feasibilityMap[doc.targetDurationSec]
+                val goldenPlans = remember(state.selects, musicItem?.id, musicItem?.durationSec) {
+                    if (state.selects.isEmpty()) emptyList()
+                    else DirectorFeasibilityEngine.recommendThreeGoldenPlans(
+                        selects = state.selects,
+                        musicItem = musicItem
+                    )
+                }
+
+                fun supplyColor(light: DirectorFeasibilityEngine.SupplyLight): Color = Color(light.colorHex)
+
                 val durDisplay = if (doc.targetDurationSec >= 60) {
                     val m = doc.targetDurationSec / 60
                     val s = doc.targetDurationSec % 60
                     if (s == 0) "${m} 分鐘（${doc.targetDurationSec} 秒）" else "${m} 分 ${s} 秒"
                 } else "${doc.targetDurationSec} 秒"
-                Text("期望成片時長：$durDisplay", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("期望成片時長：$durDisplay", fontSize = 12.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                    if (currentFeas != null) {
+                        Text(
+                            "${currentFeas.light.icon} ${currentFeas.light.labelZh}・預估 ${currentFeas.estScoreRange}",
+                            fontSize = 11.sp,
+                            color = supplyColor(currentFeas.light),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(15, 30, 45, 60, 90, 120, 180, 240, 300).forEach { sec ->
-                        val lbl = if (sec >= 60 && sec % 60 == 0) "${sec / 60}分" else "${sec}s"
+                    durationPresets.forEach { sec ->
+                        val baseLbl = if (sec >= 60 && sec % 60 == 0) "${sec / 60}分" else "${sec}s"
+                        val feas = feasibilityMap[sec]
+                        val lbl = if (feas != null) "${feas.light.icon} $baseLbl" else baseLbl
+                        val pillAccent = feas?.let { supplyColor(it.light) } ?: BlueAccent
                         StudioPill(
                             label = lbl,
                             selected = !showCustomDur && doc.targetDurationSec == sec,
                             onClick = {
                                 showCustomDur = false
                                 vm.updateTimeline { it.copy(targetDurationSec = sec) }
-                            }
+                            },
+                            accentColor = pillAccent
                         )
                     }
                     StudioPill(
@@ -260,6 +311,102 @@ private fun AiDirectorSection(
                         onClick = { showCustomDur = !showCustomDur },
                         accentColor = AmberAccent
                     )
+                }
+
+                // v18.0 Director Feasibility Radar: Live 4-Color Wood-Barrel Supply Diagnostic + 1-Tap Fix + 3 Golden Plans
+                if (currentFeas != null) {
+                    val radarCol = supplyColor(currentFeas.light)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(radarCol.copy(alpha = 0.08f))
+                            .border(1.dp, radarCol.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                            .clickable { showRadarDetails = !showRadarDetails }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${currentFeas.light.icon} ${currentFeas.headlineZh}",
+                                fontSize = 11.sp,
+                                color = radarCol,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                if (showRadarDetails) "收合明細 ▲" else "庫存明細 ▼",
+                                fontSize = 10.sp,
+                                color = MutedText
+                            )
+                        }
+                        Text(
+                            currentFeas.detailZh,
+                            fontSize = 10.sp,
+                            color = TextPrimary.copy(alpha = 0.88f),
+                            lineHeight = 14.sp
+                        )
+                        if (currentFeas.canOneTapFix) {
+                            StudioPill(
+                                label = currentFeas.fixLabelZh.ifBlank { "✨ 一鍵套用安全配比" },
+                                selected = false,
+                                onClick = {
+                                    vm.updateTimeline { cur ->
+                                        cur.copy(
+                                            targetDurationSec = currentFeas.suggestedDurSec,
+                                            peopleFocusBias = currentFeas.suggestedPeopleBias,
+                                            highlightOrderBias = currentFeas.suggestedOrderBias
+                                        )
+                                    }
+                                },
+                                accentColor = TealAccent
+                            )
+                        }
+                        if (showRadarDetails) {
+                            val inv = currentFeas.inventory
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("🏔️風景 ${inv.cleanSceneryHeroSec.roundToInt()}s (${inv.uniqueSceneryVids}支)", fontSize = 10.sp, color = TealAccent)
+                                Text("🥰人物 ${inv.cleanPeopleHeroSec.roundToInt()}s (${inv.uniquePeopleVids}支)", fontSize = 10.sp, color = AmberAccent)
+                                Text("🎞️含次精華 ${inv.totalWithRemineSec.roundToInt()}s", fontSize = 10.sp, color = BlueAccent)
+                            }
+                            if (goldenPlans.isNotEmpty()) {
+                                Text("🏆 AI 依目前素材庫存推薦 3 套黃金方案（點擊套用）", fontSize = 10.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    goldenPlans.forEach { plan ->
+                                        StudioPill(
+                                            label = "${plan.title}（${plan.subtitle}）",
+                                            selected = doc.targetDurationSec == plan.targetSec &&
+                                                abs(doc.peopleFocusBias - plan.peopleBias) < 0.06f &&
+                                                abs(doc.highlightOrderBias - plan.orderBias) < 0.1f,
+                                            onClick = {
+                                                showCustomDur = false
+                                                vm.updateTimeline { cur ->
+                                                    cur.copy(
+                                                        targetDurationSec = plan.targetSec,
+                                                        peopleFocusBias = plan.peopleBias,
+                                                        highlightOrderBias = plan.orderBias
+                                                    )
+                                                }
+                                            },
+                                            accentColor = supplyColor(plan.light)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if (showCustomDur) {
                     Column(
@@ -466,40 +613,61 @@ private fun AiDirectorSection(
                             )
                         }
 
-                        // Dual-Axis Director Bias Sliders + v14.0 Unified Single-Source-of-Truth Measured Ratio
+                        // v18.0 Simplified Precision Director Controls:
+                        // 1. Scenery/People Slider with crisp 10% discrete snapping (0 / 10 / 20 / ... / 100%)
                         val videoClipsOnly = doc.clips.filter { it.clipKind == com.travelaieditor.nativeapp.model.ClipKind.VIDEO }
                         val actualPeoplePct = if (videoClipsOnly.isNotEmpty()) {
-                            (videoClipsOnly.count { it.isTruePersonShot() }.toFloat() / videoClipsOnly.size * 100f).roundToInt()
-                        } else (doc.peopleFocusBias * 100).toInt()
+                            val totalDur = videoClipsOnly.sumOf { (it.outSec - it.inSec).coerceAtLeast(0.1f).toDouble() }.toFloat().coerceAtLeast(0.1f)
+                            val peopleDur = videoClipsOnly.filter { it.isTruePersonShot() }.sumOf { (it.outSec - it.inSec).coerceAtLeast(0.1f).toDouble() }.toFloat()
+                            ((peopleDur / totalDur) * 100f).roundToInt()
+                        } else (doc.peopleFocusBias * 100).roundToInt()
+                        val snappedPeoplePct = ((doc.peopleFocusBias * 10f).roundToInt() * 10).coerceIn(0, 100)
+                        val snappedSceneryPct = 100 - snappedPeoplePct
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("🏔️ 風景建築", fontSize = 10.sp, color = MutedText)
-                            Text("目標 ${(doc.peopleFocusBias * 100).toInt()}% 人物 · 實測 $actualPeoplePct%", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
-                            Text("🥰 人物情緒", fontSize = 10.sp, color = MutedText)
+                            Text("🏔️ 風景 $snappedSceneryPct%", fontSize = 10.sp, color = MutedText)
+                            Text("目標人物 $snappedPeoplePct% · 實測 $actualPeoplePct%", fontSize = 10.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
+                            Text("🥰 人物 $snappedPeoplePct%", fontSize = 10.sp, color = MutedText)
                         }
                         Slider(
-                            value = doc.peopleFocusBias,
-                            onValueChange = { v -> vm.updateTimeline { it.copy(peopleFocusBias = v) } },
+                            value = snappedPeoplePct / 100f,
+                            onValueChange = { v ->
+                                val snapped = ((v * 10f).roundToInt() / 10f).coerceIn(0f, 1f)
+                                vm.updateTimeline { it.copy(peopleFocusBias = snapped) }
+                            },
                             valueRange = 0f..1f,
+                            steps = 9,
                             colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
                         )
-                        val orderZoneTag = when {
-                            doc.highlightOrderBias <= 0.25f -> "嚴格時間順敘"
-                            doc.highlightOrderBias <= 0.45f -> "同站電影語法"
-                            doc.highlightOrderBias <= 0.65f -> "同日鄰站彈性"
-                            doc.highlightOrderBias <= 0.85f -> "四幕高光導向"
-                            else -> "純極致蒙太奇"
+                        // 2. Narrative Order simplified to 3 crisp, unmistakable modes: 0 / 50 / 100
+                        val activeOrderTier = when {
+                            doc.highlightOrderBias <= 0.25f -> 0
+                            doc.highlightOrderBias >= 0.75f -> 100
+                            else -> 50
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("🕰️ 嚴格順敘", fontSize = 10.sp, color = MutedText)
-                            Text("$orderZoneTag（${(doc.highlightOrderBias * 100).toInt()}%）", fontSize = 10.sp, color = BlueAccent, fontWeight = FontWeight.SemiBold)
-                            Text("🔥 極致神畫面", fontSize = 10.sp, color = MutedText)
+                        val activeOrderDesc = when (activeOrderTier) {
+                            0 -> "0 嚴格順敘（100% 依拍攝時間先後，絕不亂跳站）"
+                            100 -> "100 極致高光（打破時間序，按音樂節奏與畫面張力組 MV）"
+                            else -> "50 智慧順敘（按日分站順敘，同日鄰站彈性穿插）"
                         }
-                        Slider(
-                            value = doc.highlightOrderBias,
-                            onValueChange = { v -> vm.updateTimeline { it.copy(highlightOrderBias = v) } },
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
-                        )
+                        Text("📖 敘事模式：$activeOrderDesc", fontSize = 10.sp, color = BlueAccent, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                Triple(0, 0.0f, "🕰️ 0 嚴格順敘"),
+                                Triple(50, 0.50f, "✨ 50 智慧順敘"),
+                                Triple(100, 1.0f, "🔥 100 極致高光")
+                            ).forEach { (tier, biasVal, lbl) ->
+                                StudioPill(
+                                    label = lbl,
+                                    selected = activeOrderTier == tier,
+                                    onClick = { vm.updateTimeline { it.copy(highlightOrderBias = biasVal) } },
+                                    accentColor = BlueAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
 

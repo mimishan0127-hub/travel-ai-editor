@@ -2002,8 +2002,108 @@ class V7EngineVerificationTest {
     }
 
     @Test
-    fun testV163_CacheSchemaVersionIs19ForForensicNotebookPersistence() {
-        assertEquals("v16.3 must bump CACHE_SCHEMA_VERSION to 19 for 0.10s Forensic Notebook persistence!", 19, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    fun testV180_CacheSchemaVersionIs20ForFlagship20FrameConsensus() {
+        assertEquals("v18.0 must bump CACHE_SCHEMA_VERSION to 20 so old v19 cache cleanly refreshes!", 20, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    }
+
+    @Test
+    fun testV180_DirectorFeasibilityEngineFourColorLightsAndOneTapFix() {
+        // 10 clean scenery videos (3.5s each = 35s) + 4 clean people videos (3.5s each = 14s) => ~49s Hero supply
+        val selects = mutableListOf<SelectClip>()
+        for (i in 1..10) {
+            selects.add(
+                SelectClip(
+                    id = "sc_$i", videoId = "vsc_$i", uri = dummyUri, displayName = "sc_$i.mp4",
+                    sourceDurationSec = 6f, inSec = 0f, outSec = 3.5f, stableInSec = 0f, stableOutSec = 3.5f,
+                    peakSec = 1.7f, colorTag = ColorTag.BLUE, rollType = "B",
+                    qualityScore = 0.85f, highlightScore = 0.85f, aestheticScore = 0.85f,
+                    hasPeople = false, subjectType = SubjectType.ARCHITECTURE_LANDMARK, summary = "sc_$i"
+                )
+            )
+        }
+        for (i in 1..4) {
+            selects.add(
+                SelectClip(
+                    id = "pp_$i", videoId = "vpp_$i", uri = dummyUri, displayName = "pp_$i.mp4",
+                    sourceDurationSec = 6f, inSec = 0f, outSec = 3.5f, stableInSec = 0f, stableOutSec = 3.5f,
+                    peakSec = 1.7f, colorTag = ColorTag.YELLOW, rollType = "A",
+                    qualityScore = 0.88f, highlightScore = 0.88f, aestheticScore = 0.86f,
+                    hasPeople = true, faceAreaRatio = 0.08f, subjectType = SubjectType.PEOPLE_INTERACTION, summary = "pp_$i"
+                )
+            )
+        }
+        // 15s at 30% people -> GREEN (plenty of both scenery & people!)
+        val f15 = com.travelaieditor.nativeapp.engine.DirectorFeasibilityEngine.evaluateDuration(selects, 15, peopleFocusBias = 0.3f, highlightOrderBias = 0.5f)
+        assertEquals("15s with 49s supply must be GREEN!", com.travelaieditor.nativeapp.engine.DirectorFeasibilityEngine.SupplyLight.GREEN, f15.light)
+
+        // 240s at 30% people -> RED (severe shortage) with 1-tap fix enabled!
+        val f240 = com.travelaieditor.nativeapp.engine.DirectorFeasibilityEngine.evaluateDuration(selects, 240, peopleFocusBias = 0.3f, highlightOrderBias = 0.5f)
+        assertEquals("240s with only 49s supply must be RED!", com.travelaieditor.nativeapp.engine.DirectorFeasibilityEngine.SupplyLight.RED, f240.light)
+        assertTrue("RED duration must offer 1-tap fix!", f240.canOneTapFix)
+        assertTrue("RED 1-tap fix must suggest a shorter safe duration (< 240s)!", f240.suggestedDurSec < 240)
+
+        // 3 Golden Plans must always return 3 valid cards
+        val plans = com.travelaieditor.nativeapp.engine.DirectorFeasibilityEngine.recommendThreeGoldenPlans(selects, null)
+        assertEquals(3, plans.size)
+    }
+
+    @Test
+    fun testV180_TemporalMedianFilterIgnoresIsolatedSingleFrameFlickerButTrimsRealHeadCut() {
+        // Case 1: Clean 4.0s clip with ONLY ONE isolated 0.10s flicker frame at t=0.5s -> must NOT trim!
+        val flickerSamples = (0..40).map { idx ->
+            val t = idx * 0.10f
+            com.travelaieditor.nativeapp.model.ClipMicroSample(
+                tSec = t, appeal = 0.85f, motion = 0.2f, luma = 0.5f, focusX = 0.5f,
+                faceCropped = (idx == 5), headCut = false
+            )
+        }
+        val calFlicker = MediaAnalyzer.calibrateFramingAndTrim(flickerSamples, 0f, 4.0f, 2.0f)
+        assertEquals("Isolated 1-frame flicker must be denoised to 0% faceCroppedRatio!", 0f, calFlicker.faceCroppedRatio, 0.001f)
+        assertEquals("Isolated 1-frame flicker must NOT trim clip start!", 0f, calFlicker.cleanInSec, 0.05f)
+
+        // Case 2: Real 1.5s head-cut intro (frames 0..14) followed by clean 2.5s (frames 15..40) -> MUST trim!
+        val realCutSamples = (0..40).map { idx ->
+            val t = idx * 0.10f
+            com.travelaieditor.nativeapp.model.ClipMicroSample(
+                tSec = t, appeal = 0.85f, motion = 0.2f, luma = 0.5f, focusX = 0.5f,
+                faceCropped = false, headCut = (idx < 15)
+            )
+        }
+        val calReal = MediaAnalyzer.calibrateFramingAndTrim(realCutSamples, 0f, 4.0f, 0.8f)
+        assertTrue("Real 1.5s head-cut intro must be trimmed to >= 1.4s (got ${calReal.cleanInSec})!", calReal.cleanInSec >= 1.4f)
+        assertTrue("Peak must move into clean zone >= 1.5s (got ${calReal.calibratedPeakSec})!", calReal.calibratedPeakSec >= 1.5f)
+    }
+
+    @Test
+    fun testV180_VipProtagonistFaceClusteringCertifiesRecurringHeroAndClearsPasserbyPenalty() {
+        val heroSig = List(20) { i -> 0.5f + (i % 4) * 0.1f }
+        val passerbySig = List(20) { i -> if (i % 2 == 0) 0.05f else 0.95f }
+        val c1 = SelectClip(
+            id = "h1", videoId = "v1", uri = dummyUri, displayName = "v1.mp4",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, peakSec = 1.5f,
+            colorTag = ColorTag.YELLOW, rollType = "A", qualityScore = 0.85f, summary = "h1",
+            dayIndex = 1, faceAreaRatio = 0.06f, faceSig = heroSig, hasPeople = true
+        )
+        val c2 = SelectClip(
+            id = "h2", videoId = "v2", uri = dummyUri, displayName = "v2.mp4",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, peakSec = 1.5f,
+            colorTag = ColorTag.YELLOW, rollType = "A", qualityScore = 0.85f, summary = "h2",
+            dayIndex = 2, faceAreaRatio = 0.05f, faceSig = heroSig, hasPeople = true
+        )
+        val passer = SelectClip(
+            id = "p1", videoId = "v3", uri = dummyUri, displayName = "v3.mp4",
+            sourceDurationSec = 6f, inSec = 0f, outSec = 3f, peakSec = 1.5f,
+            colorTag = ColorTag.BLUE, rollType = "B", qualityScore = 0.80f, summary = "p1",
+            dayIndex = 1, faceAreaRatio = 0.012f, faceSig = passerbySig, hasPeople = true,
+            faceCroppedRatio = 0.65f, headCutRatio = 0.55f,
+            subjectType = SubjectType.PEOPLE_INTERACTION
+        )
+        val res = MediaAnalyzer.applyVipProtagonistFaceClustering(listOf(c1, c2, passer))
+        assertEquals("Recurring hero in v1 must be PROTAGONIST!", com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, res[0].personRole)
+        assertEquals("Recurring hero in v2 across days must be PROTAGONIST!", com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST, res[1].personRole)
+        assertEquals("Isolated tiny face in v3 must be PASSERBY!", com.travelaieditor.nativeapp.model.PersonRole.PASSERBY, res[2].personRole)
+        assertFalse("PASSERBY must not pollute hasPeople!", res[2].hasPeople)
+        assertEquals("PASSERBY must clear false cropped-face penalty!", 0f, res[2].faceCroppedRatio, 0.001f)
     }
 
     @Test

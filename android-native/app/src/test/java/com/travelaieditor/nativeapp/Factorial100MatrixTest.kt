@@ -44,11 +44,11 @@ class Factorial100MatrixTest {
             when {
                 f.name.startsWith("music_") && f.name.endsWith(".json") -> {
                     val fp = f.name.removePrefix("music_").removeSuffix(".json")
-                    AnalysisCacheStore.loadMusicCache(mockCtx, fp, dummyUri, "怪獣の花唄_Vaundy.mp3")?.let { realSong = it }
+                    AnalysisCacheStore.loadMusicCache(mockCtx, fp, dummyUri, "怪獣の花唄_Vaundy.mp3", allowLegacySchema = true)?.let { realSong = it }
                 }
                 f.name.startsWith("video_") && f.name.endsWith(".json") -> {
                     val fp = f.name.removePrefix("video_").removeSuffix(".json")
-                    AnalysisCacheStore.loadVideoCache(mockCtx, fp, dummyUri, "vid_${fp.take(6)}.mp4")?.let { allSelects.addAll(it.second) }
+                    AnalysisCacheStore.loadVideoCache(mockCtx, fp, dummyUri, "vid_${fp.take(6)}.mp4", allowLegacySchema = true)?.let { allSelects.addAll(it.second) }
                 }
             }
         }

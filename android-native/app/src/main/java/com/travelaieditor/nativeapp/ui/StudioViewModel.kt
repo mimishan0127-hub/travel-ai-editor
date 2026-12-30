@@ -246,11 +246,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * v14.0 True 6-Stage Human-Director Review Pipeline (shared by importVideos & reanalyzeAllVideos!):
-     * Stage 1/6: 512px 0.5s Zero-Blind-Spot Full-Video Scan + Dual-Frame 720p HD OCR (with duplicate fingerprint guard)
+     * v18.0 Universal Flagship 6-Stage Human-Director Review Pipeline (shared by importVideos & reanalyzeAllVideos!):
+     * Stage 1/6: 512px 0.25s Single-Pass Hardware Full-Video Scan + Dual-Frame 720p HD OCR
      * Stage 2/6: Per-Day + Trip-Wide Zero-GPS 5-Layer Region & World Consensus
-     * Stage 3-4/6: 13-Engine 512px Deep Review + 10-Axis Full-Spectrum DNA + 0.1s Golden-Core Micro-Scan
-     * Stage 5-6/6: Dual-Pass Full-Trip Missed-Fish Rescue Loop + Axis 8 Sibling/Uniqueness + Stop Consensus
+     * Stage 3-4/6: 13-Engine 512px Deep Review + 20-Frame Dual-View CLIP Consensus + 0.1s Temporal-Median Micro-Scan
+     * Stage 5-6/6: Dual-Pass Missed-Fish Rescue + Cross-Video VIP Protagonist Face Clustering + Stop Consensus
      */
     private suspend fun runSixStageVideoReview(
         ctx: Application,
@@ -270,7 +270,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         try {
             // === STAGE 1/6: 100% Zero-Blind-Spot 512px Full-Video Scan + Dual-Frame 720p OCR ===
             val s1Done = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：512px 全片通看＋720p看板掃描 (0 / $total)・可鎖屏") }
+            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：0.25s 旗艦硬體全片通看＋720p看板 (0 / $total)・可鎖屏") }
             val profiles = coroutineScope {
                 uris.map { uri ->
                     async(Dispatchers.Default) {
@@ -405,7 +405,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 autoSaveDraft()
                 val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
-                notify("✨ v17.1 五段敘事光譜×實秒配額審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 0.10s 紀錄本精選$regBadge$rescueNote")
+                notify("✨ v18.0 旗艦硬體極速×20幀共識審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 0.10s 紀錄本精選$regBadge$rescueNote")
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")

@@ -341,7 +341,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v16.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v16.3", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -850,6 +850,7 @@ private fun SelectsSubScreen(
     var dynamicClusterFilter by remember { mutableStateOf("all") }
     var dayFilter by remember { mutableIntStateOf(0) }
     var highScoreOnly by remember { mutableStateOf(false) }
+    var gradeFilter by remember { mutableStateOf<com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade?>(null) }
     var hideExcluded by remember { mutableStateOf(false) }
     var sortByScore by remember { mutableStateOf(false) }
     var peekSelectId by remember { mutableStateOf<String?>(null) }
@@ -867,13 +868,10 @@ private fun SelectsSubScreen(
             .sortedByDescending { it.value }
             .take(12)
     }
-    val projectTierThresholds = remember(state.selects) {
-        com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.computeProjectTierThresholds(state.selects.filter { !it.excluded })
+    val gradeMap = remember(state.selects) {
+        com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.computeStratifiedGrades(state.selects)
     }
-    val gradeMap = remember(state.selects, projectTierThresholds) {
-        state.selects.associate { it.id to com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.gradeClip(it, projectTierThresholds) }
-    }
-    val filtered = remember(state.selects, gradeMap, colorFilter, aiQuickFilter, dynamicClusterFilter, dayFilter, highScoreOnly, hideExcluded, sortByScore) {
+    val filtered = remember(state.selects, gradeMap, colorFilter, aiQuickFilter, dynamicClusterFilter, dayFilter, highScoreOnly, gradeFilter, hideExcluded, sortByScore) {
         state.selects
             .filter { colorFilter == null || it.colorTag == colorFilter }
             .filter { dynamicClusterFilter == "all" || it.subClusterTag == dynamicClusterFilter }
@@ -893,6 +891,7 @@ private fun SelectsSubScreen(
                 }
             }
             .filter { dayFilter == 0 || it.dayIndex == dayFilter }
+            .filter { s -> gradeFilter == null || gradeMap[s.id] == gradeFilter }
             .filter { s ->
                 if (!highScoreOnly) true else {
                     val g = gradeMap[s.id]
@@ -914,6 +913,7 @@ private fun SelectsSubScreen(
         (if (aiQuickFilter != "all") 1 else 0) +
         (if (dynamicClusterFilter != "all") 1 else 0) +
         (if (dayFilter != 0) 1 else 0) +
+        (if (gradeFilter != null) 1 else 0) +
         (if (highScoreOnly) 1 else 0) +
         (if (hideExcluded) 1 else 0)
 
@@ -943,6 +943,7 @@ private fun SelectsSubScreen(
                             aiQuickFilter = "all"
                             dynamicClusterFilter = "all"
                             dayFilter = 0
+                            gradeFilter = null
                             highScoreOnly = false
                             hideExcluded = false
                         },
@@ -997,6 +998,26 @@ private fun SelectsSubScreen(
                             accentColor = TealAccent
                         )
                     }
+                }
+            }
+            // v16.3 6-Grade Quick Filter Row (細分池×拍攝日雙維分級快速篩選)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioPill(label = "全部等級", selected = gradeFilter == null, onClick = { gradeFilter = null }, accentColor = TealAccent)
+                listOf(
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.S_CROWN to ("👑S極好" to AmberAccent),
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.A_CORE to ("🔥A很好" to TealAccent),
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.B_SUPPORT to ("✨B好" to BlueAccent),
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.C_RESERVE to ("👌C尚可" to Color(0xFFD1D5DB)),
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.T_TRANSIT to ("🚶T過場" to MutedText),
+                    com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.X_REJECT to ("⛔X不可用" to DangerRed)
+                ).forEach { (g, pair) ->
+                    val cnt = gradeMap.values.count { it == g }
+                    StudioPill(
+                        label = "${pair.first} ($cnt)",
+                        selected = gradeFilter == g,
+                        onClick = { gradeFilter = if (gradeFilter == g) null else g },
+                        accentColor = pair.second
+                    )
                 }
             }
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

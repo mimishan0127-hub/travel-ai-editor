@@ -230,27 +230,186 @@ object ChapterStoryPlanner {
     )
 
     /**
-     * v16.0 Project-Relative 6-Grade Classifier (S/A/B/C/T/X):
-     * Works identically on sunny Kyoto, rainy overcast days, dim izakayas, and bright ski slopes!
+     * v16.3 Person Framing 4 Hard Redlines (Single Source of Truth across Stratified Pyramid & Single-Clip Grading!):
+     * - Edge-Cropped Face: faceCroppedRatio >= 45% OR foreground face center outside [0.22..0.78]
+     * - Head-Cut Framing: headCutRatio >= 45% OR foreground face top < 0.04
+     * - Oversized Big-Head: faceAreaRatio >= 0.11 (capped at A with genuine smile, B without smile!)
+     * - Negative Behavior: phone-gazing, masked walk, awkward/closed-eyes, harsh side-yaw >= 32 deg without smile
+     */
+    fun isSevereFaceOrHeadCrop(c: SelectClip): Boolean {
+        if (!c.isTruePersonShot()) return false
+        val edgeCropped = c.faceCroppedRatio >= 0.45f || (c.faceAreaRatio >= 0.03f && (c.focusX < 0.22f || c.focusX > 0.78f))
+        val headCut = c.headCutRatio >= 0.45f || (c.faceAreaRatio >= 0.03f && c.subjectTopY < 0.04f)
+        return edgeCropped || headCut
+    }
+
+    fun isOversizedBigHead(c: SelectClip): Boolean =
+        c.isTruePersonShot() && c.faceAreaRatio >= 0.11f
+
+    fun hasGenuinePersonSmile(c: SelectClip): Boolean =
+        c.faceExpressionLabel.contains("微笑") || c.faceExpressionLabel.contains("大笑") ||
+            c.personBehaviorTag == "SMILE_BONDING" ||
+            c.clipTopSummary.substringBefore("·").contains("微笑看鏡頭") ||
+            c.clipTopSummary.substringBefore("·").contains("甜蜜合照")
+
+    fun hasNegativePersonBehavior(c: SelectClip): Boolean {
+        if (!c.isTruePersonShot()) return false
+        val topConcept = c.clipTopSummary.substringBefore("·")
+        val lookingAtPhone = topConcept.contains("低頭看手機")
+        val casualWalkSelfie = topConcept.contains("邊走邊拍") && !hasGenuinePersonSmile(c)
+        val harshSideYaw = abs(c.headYawDeg) >= 32f && !hasGenuinePersonSmile(c)
+        return c.personBehaviorTag == "MASK_WALK" || c.isAwkwardExpr ||
+            c.faceExpressionLabel.contains("閉眼") || lookingAtPhone || casualWalkSelfie || harshSideYaw
+    }
+
+    /**
+     * v16.3 Single-Clip 6-Grade Classifier (S/A/B/C/T/X) with 4 Hard Person Framing Redlines
+     * and ZERO blind laughter/passerby S-tier backdoors!
      */
     fun gradeClip(c: SelectClip, th: ProjectTierThresholds = ProjectTierThresholds()): EditorialGrade {
         if (c.excluded || c.subjectType == SubjectType.NO_SUBJECT_DEFECT) return EditorialGrade.X_REJECT
+        if (c.mustInclude) return EditorialGrade.S_CROWN
         val isTransit = isTransitBroll(c, th.nimaP50)
-        val hasSoftFlaw = c.personBehaviorTag == "MASK_WALK" || c.isAwkwardExpr || c.faceExpressionLabel.contains("閉眼")
-        return when {
-            c.mustInclude -> EditorialGrade.S_CROWN
-            isTransit -> EditorialGrade.T_TRANSIT
-            !hasSoftFlaw && (
-                c.colorTag == ColorTag.RED ||
-                    c.highlightScore >= th.p85 ||
-                    (c.nimaScore10 > 0f && c.nimaScore10 >= th.nimaP75) ||
-                    c.trajectoryType == "REVEAL_ARC" ||
-                    c.isGroupHero || c.isAnimalHero || c.audioSceneTag == "laughter"
+        if (isTransit) return EditorialGrade.T_TRANSIT
+
+        // Hard Person Framing Redlines: cropped face/head NEVER enters S or A!
+        if (isSevereFaceOrHeadCrop(c)) {
+            return if (c.faceCroppedRatio >= 0.78f || c.headCutRatio >= 0.78f) EditorialGrade.X_REJECT else EditorialGrade.C_RESERVE
+        }
+        val negBehavior = hasNegativePersonBehavior(c)
+        val bigHead = isOversizedBigHead(c)
+        val smile = hasGenuinePersonSmile(c)
+        val trueGroupHero = c.isGroupHero && (c.foregroundFaceCount == 0 || c.foregroundFaceCount >= 3)
+
+        val rawGrade = when {
+            !negBehavior && !bigHead && (
+                c.highlightScore >= th.p85 ||
+                    (c.nimaScore10 > 0f && c.nimaScore10 >= th.nimaP75 && c.highlightScore >= th.p55) ||
+                    trueGroupHero || c.isAnimalHero
                 ) -> EditorialGrade.S_CROWN
-            !hasSoftFlaw && c.highlightScore >= th.p55 -> EditorialGrade.A_CORE
+            !negBehavior && c.highlightScore >= th.p55 -> EditorialGrade.A_CORE
             c.highlightScore >= th.p25 -> EditorialGrade.B_SUPPORT
             else -> EditorialGrade.C_RESERVE
         }
+        // Oversized Big-Head Cap: max A with genuine smile, max B without smile!
+        return when {
+            bigHead && !smile && rawGrade.tierRank < EditorialGrade.B_SUPPORT.tierRank -> EditorialGrade.B_SUPPORT
+            bigHead && smile && rawGrade == EditorialGrade.S_CROWN -> EditorialGrade.A_CORE
+            negBehavior && rawGrade == EditorialGrade.S_CROWN -> EditorialGrade.B_SUPPORT
+            else -> rawGrade
+        }
+    }
+
+    /**
+     * v16.3 2D Stratified 6-Grade Pyramid (10 Fine-Grained Subject Pools × Per-Day Light Calibration + Sibling S-Cap!):
+     * - Grades each fine SubjectType independently so People NEVER eat Scenery & sunlit Torii NEVER buries Kamogawa Night!
+     * - Blends 70% fine-pool percentile + 30% per-day percentile so rainy/night days remain fairly represented.
+     * - Enforces Quality Floor on small pools (<=3 clips) to prevent inflating poor footage to S-tier.
+     * - Enforces Sibling S-Cap: at most 1 clip per videoId / siblingGroupId can hold S_CROWN inside each fine pool!
+     * - Enforces all 4 Hard Person Framing Redlines + strict top-18% S scarcity cap per pool!
+     */
+    fun computeStratifiedGrades(allSelects: List<SelectClip>): Map<String, EditorialGrade> {
+        if (allSelects.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, EditorialGrade>()
+        val usable = allSelects.filter { !it.excluded && it.subjectType != SubjectType.NO_SUBJECT_DEFECT }
+        val globalTh = computeProjectTierThresholds(usable)
+
+        // First classify hard rejects, mustInclude, transit, and severe cropped-face/head redlines
+        val gradeable = mutableListOf<SelectClip>()
+        for (c in allSelects) {
+            when {
+                c.excluded || c.subjectType == SubjectType.NO_SUBJECT_DEFECT -> result[c.id] = EditorialGrade.X_REJECT
+                c.mustInclude -> result[c.id] = EditorialGrade.S_CROWN
+                isTransitBroll(c, globalTh.nimaP50) -> result[c.id] = EditorialGrade.T_TRANSIT
+                isSevereFaceOrHeadCrop(c) -> result[c.id] =
+                    if (c.faceCroppedRatio >= 0.78f || c.headCutRatio >= 0.78f) EditorialGrade.X_REJECT else EditorialGrade.C_RESERVE
+                else -> gradeable.add(c)
+            }
+        }
+        if (gradeable.isEmpty()) return result
+
+        fun clipCompositeQuality(c: SelectClip): Float {
+            var q = c.highlightScore * 0.55f + c.aestheticScore * 0.30f + c.subjectClarity * 0.15f
+            if (c.nimaScore10 > 0f) q += ((c.nimaScore10 - 4.5f) * 0.04f).coerceIn(-0.08f, 0.12f)
+            if (c.isTruePersonShot() && hasGenuinePersonSmile(c)) q += 0.10f
+            if (c.isAnimalHero) q += 0.08f
+            if (hasNegativePersonBehavior(c)) q -= 0.16f
+            if (isOversizedBigHead(c) && !hasGenuinePersonSmile(c)) q -= 0.12f
+            return q
+        }
+
+        // Per-Day relative percentile map (0.0..1.0 within each dayIndex)
+        val dayPctMap = mutableMapOf<String, Float>()
+        gradeable.groupBy { it.dayIndex }.values.forEach { dayList ->
+            val sorted = dayList.sortedBy { clipCompositeQuality(it) }
+            val denom = (sorted.size - 1).coerceAtLeast(1).toFloat()
+            sorted.forEachIndexed { idx, clip ->
+                dayPctMap[clip.id] = if (sorted.size == 1) 0.70f else idx / denom
+            }
+        }
+
+        // 10 Fine-Grained Subject Pools (People strictly separated from all Scenery/Food/Event pools!)
+        fun finePoolKey(c: SelectClip): SubjectType =
+            if (c.isTruePersonShot()) SubjectType.PEOPLE_INTERACTION else c.subjectType
+
+        gradeable.groupBy { finePoolKey(it) }.values.forEach { pool ->
+            val sortedAsc = pool.sortedBy { clipCompositeQuality(it) }
+            val denom = (sortedAsc.size - 1).coerceAtLeast(1).toFloat()
+            val poolPctMap = sortedAsc.withIndex().associate { (idx, clip) ->
+                clip.id to (if (sortedAsc.size == 1) 0.75f else idx / denom)
+            }
+            val rankedDesc = pool.sortedByDescending { c ->
+                val pPct = poolPctMap[c.id] ?: 0.5f
+                val dPct = dayPctMap[c.id] ?: 0.5f
+                pPct * 0.70f + dPct * 0.30f + clipCompositeQuality(c) * 0.05f
+            }
+
+            // Strict S-tier scarcity cap: top 18% of each fine pool (min 1 when pool >= 2 and passes quality floor)
+            val maxSInPool = when {
+                pool.size == 1 -> 1
+                pool.size <= 5 -> 1
+                else -> max(1, (pool.size * 0.20f).roundToInt())
+            }
+            var sCount = 0
+            val sUsedVideos = mutableSetOf<String>()
+            val sUsedSiblings = mutableSetOf<Int>()
+            val smallPool = pool.size <= 3
+
+            rankedDesc.forEachIndexed { rankIdx, c ->
+                val fracFromTop = if (pool.size == 1) 0f else rankIdx.toFloat() / pool.size.toFloat()
+                val negBehavior = hasNegativePersonBehavior(c)
+                val bigHead = isOversizedBigHead(c)
+                val smile = hasGenuinePersonSmile(c)
+                val qualityFloorS = !smallPool || (c.highlightScore >= 0.58f && c.aestheticScore >= 0.58f)
+                val qualityFloorA = !smallPool || (c.highlightScore >= 0.46f && c.aestheticScore >= 0.46f)
+                val siblingAlreadyS = c.videoId in sUsedVideos || (c.siblingGroupId > 0 && c.siblingGroupId in sUsedSiblings)
+
+                var g = when {
+                    sCount < maxSInPool && !negBehavior && !bigHead && qualityFloorS && !siblingAlreadyS &&
+                        (fracFromTop < 0.22f || (pool.size == 1 && c.highlightScore >= 0.62f)) -> {
+                        sCount++
+                        sUsedVideos.add(c.videoId)
+                        if (c.siblingGroupId > 0) sUsedSiblings.add(c.siblingGroupId)
+                        EditorialGrade.S_CROWN
+                    }
+                    !negBehavior && qualityFloorA && fracFromTop < 0.52f -> EditorialGrade.A_CORE
+                    fracFromTop < 0.80f -> EditorialGrade.B_SUPPORT
+                    else -> EditorialGrade.C_RESERVE
+                }
+
+                // Final Redline Caps (Big-Head & Negative Behavior)
+                if (bigHead && !smile && g.tierRank < EditorialGrade.B_SUPPORT.tierRank) {
+                    g = EditorialGrade.B_SUPPORT
+                } else if (bigHead && smile && g == EditorialGrade.S_CROWN) {
+                    g = EditorialGrade.A_CORE
+                }
+                if (negBehavior && g == EditorialGrade.S_CROWN) {
+                    g = EditorialGrade.B_SUPPORT
+                }
+                result[c.id] = g
+            }
+        }
+        return result
     }
 
     /** Backward-compatible 1..5 tier rank wrapper backed by v16.0 Project-Relative 6-Grade Pyramid! */
@@ -433,11 +592,11 @@ object ChapterStoryPlanner {
         val matchingOrientCount = usable.count { isOrientationMatch(it) }
         val orientBonus = if (matchingOrientCount >= (wantTotal * 0.50f).roundToInt().coerceAtLeast(2)) 0.36f else 0.14f
 
-        // v16.0 6-Grade Project-Relative Waterfall Scoring (S -> A -> B -> C -> T):
-        // Strictly prioritizes S -> A -> B of the user's primary intent BEFORE C Reserve Vault / T Transit!
+        // v16.3 2D Stratified 6-Grade Pyramid (10 Fine-Grained Subject Pools × Per-Day Calibration + Sibling S-Cap!)
+        val stratifiedGrades = computeStratifiedGrades(usable)
         fun seededScore(c: SelectClip): Float {
             var base = editorialScore(c, theme, nimaP75)
-            val grade = gradeClip(c, projTh)
+            val grade = stratifiedGrades[c.id] ?: gradeClip(c, projTh)
             val isP = isPersonShot(c)
             val isPrimaryIntent = (peopleBias <= 0.42f && !isP) || (peopleBias >= 0.58f && isP)
             base += when (grade) {

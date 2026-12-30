@@ -3,12 +3,15 @@ package com.travelaieditor.nativeapp
 import android.net.Uri
 import com.travelaieditor.nativeapp.engine.AnalysisCacheStore
 import com.travelaieditor.nativeapp.engine.BeatCutPlannerV7
+import com.travelaieditor.nativeapp.engine.ChapterStoryPlanner
+import com.travelaieditor.nativeapp.engine.MediaAnalyzer
 import com.travelaieditor.nativeapp.engine.MusicAnalyzerV7
 import com.travelaieditor.nativeapp.engine.SelfReviewEngineV7
 import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ClipLockLevel
 import com.travelaieditor.nativeapp.model.ColorTag
 import com.travelaieditor.nativeapp.model.CutCueTier
+import com.travelaieditor.nativeapp.model.LightingMood
 import com.travelaieditor.nativeapp.model.MusicItem
 import com.travelaieditor.nativeapp.model.MusicPlan
 import com.travelaieditor.nativeapp.model.MusicalCutCue
@@ -1366,7 +1369,7 @@ class V7EngineVerificationTest {
 
     @Test
     fun testV143_CacheSchemaVersionBumpedTo18ForSegmentedBeatLockRefresh() {
-        assertEquals("v14.3 must bump CACHE_SCHEMA_VERSION to 18 so songs refresh with segmented 16-beat phase lock!", 18, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+        assertTrue("v14.3+ must have CACHE_SCHEMA_VERSION >= 18!", AnalysisCacheStore.CACHE_SCHEMA_VERSION >= 18)
     }
 
     @Test
@@ -1878,5 +1881,128 @@ class V7EngineVerificationTest {
         assertTrue("Director must prescribe RX_OUTRO_POLISH for MASK_WALK closer!", SelfReviewEngineV7.DirectorRx.RX_OUTRO_POLISH in SelfReviewEngineV7.diagnosePrescriptions(doc, rep))
         val out = SelfReviewEngineV7.runClosedLoopReview(doc, bench, emptyList(), 10f, maxRounds = 8)
         assertEquals("v16.1 Candidate Q must replace MASK_WALK closer with scenic_outro!", "voutro", out.timeline.clips.last().videoId)
+    }
+
+    @Test
+    fun testV163_StratifiedFineSubjectPoolsAndSiblingSCapProtectKamogawaNight() {
+        val selects = listOf(
+            // 4 high-saturation Torii Landmark clips (2 from same video -> Sibling S-Cap must allow ONLY 1 S_CROWN!)
+            SelectClip(id = "t1", videoId = "vt1", uri = dummyUri, displayName = "torii1.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 4f, dayIndex = 1, colorTag = ColorTag.BLUE, rollType = "B", subjectType = SubjectType.ARCHITECTURE_LANDMARK, qualityScore = 0.90f, highlightScore = 0.92f, aestheticScore = 0.90f, summary = "t1"),
+            SelectClip(id = "t2", videoId = "vt1", uri = dummyUri, displayName = "torii1_b.mp4", sourceDurationSec = 10f, inSec = 5f, outSec = 9f, dayIndex = 1, colorTag = ColorTag.BLUE, rollType = "B", subjectType = SubjectType.ARCHITECTURE_LANDMARK, qualityScore = 0.89f, highlightScore = 0.91f, aestheticScore = 0.89f, summary = "t2"),
+            SelectClip(id = "t3", videoId = "vt2", uri = dummyUri, displayName = "torii2.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 4f, dayIndex = 1, colorTag = ColorTag.BLUE, rollType = "B", subjectType = SubjectType.ARCHITECTURE_LANDMARK, qualityScore = 0.82f, highlightScore = 0.82f, aestheticScore = 0.80f, summary = "t3"),
+            SelectClip(id = "t4", videoId = "vt3", uri = dummyUri, displayName = "torii3.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 4f, dayIndex = 1, colorTag = ColorTag.BLUE, rollType = "B", subjectType = SubjectType.ARCHITECTURE_LANDMARK, qualityScore = 0.72f, highlightScore = 0.72f, aestheticScore = 0.72f, summary = "t4"),
+            // 2 Kamogawa River Night clips (lower raw score than sunlit Torii, in NATURE_WATER pool on Day 3!)
+            SelectClip(id = "k1", videoId = "vk1", uri = dummyUri, displayName = "kamo_night.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 4f, dayIndex = 3, colorTag = ColorTag.BLUE, rollType = "B", subjectType = SubjectType.NATURE_WATER, lightingMood = LightingMood.NIGHT, qualityScore = 0.70f, highlightScore = 0.70f, aestheticScore = 0.74f, summary = "k1"),
+            SelectClip(id = "k2", videoId = "vk2", uri = dummyUri, displayName = "kamo_dusk.mp4", sourceDurationSec = 10f, inSec = 0f, outSec = 4f, dayIndex = 3, colorTag = ColorTag.BLUE, rollType = "B", subjectType = SubjectType.NATURE_WATER, lightingMood = LightingMood.NIGHT, qualityScore = 0.62f, highlightScore = 0.62f, aestheticScore = 0.64f, summary = "k2"),
+            // 1 poor small-pool Food clip -> Quality Floor must prevent inflating poor footage to S_CROWN!
+            SelectClip(id = "f_bad", videoId = "vf1", uri = dummyUri, displayName = "blur_food.mp4", sourceDurationSec = 6f, inSec = 0f, outSec = 3f, dayIndex = 2, colorTag = ColorTag.GREEN, rollType = "B", subjectType = SubjectType.FOOD_SHOP, qualityScore = 0.42f, highlightScore = 0.42f, aestheticScore = 0.40f, summary = "fb")
+        )
+        val grades = ChapterStoryPlanner.computeStratifiedGrades(selects)
+        assertEquals("Kamogawa Night in its own NATURE_WATER pool must earn S_CROWN!", ChapterStoryPlanner.EditorialGrade.S_CROWN, grades["k1"])
+        assertEquals("Top Torii clip earns S_CROWN!", ChapterStoryPlanner.EditorialGrade.S_CROWN, grades["t1"])
+        assertTrue("Sibling S-Cap must demote duplicate slice from same video vt1 below S_CROWN!", grades["t2"] != ChapterStoryPlanner.EditorialGrade.S_CROWN)
+        assertTrue("Quality floor must prevent poor 0.42 single-clip pool from inflating to S_CROWN!", grades["f_bad"] != ChapterStoryPlanner.EditorialGrade.S_CROWN)
+    }
+
+    @Test
+    fun testV163_PersonFramingFourHardRedlinesBlockCroppedAndBigHeadAndPhoneFromSTier() {
+        val edgeCropped = SelectClip(
+            id = "p_crop", videoId = "vp1", uri = dummyUri, displayName = "edge.mp4", sourceDurationSec = 6f, inSec = 0f, outSec = 4f,
+            colorTag = ColorTag.YELLOW, rollType = "A", subjectType = SubjectType.PEOPLE_INTERACTION, hasPeople = true,
+            faceAreaRatio = 0.08f, focusX = 0.12f, faceCroppedRatio = 0.60f, qualityScore = 0.88f, highlightScore = 0.90f, aestheticScore = 0.88f, summary = "edge"
+        )
+        val bigHeadNoSmile = SelectClip(
+            id = "p_big", videoId = "vp2", uri = dummyUri, displayName = "bighead.mp4", sourceDurationSec = 6f, inSec = 0f, outSec = 4f,
+            colorTag = ColorTag.YELLOW, rollType = "A", subjectType = SubjectType.PEOPLE_INTERACTION, hasPeople = true,
+            faceAreaRatio = 0.15f, focusX = 0.50f, faceExpressionLabel = "自然神態", qualityScore = 0.88f, highlightScore = 0.90f, aestheticScore = 0.88f, summary = "big"
+        )
+        val phoneLaughter = SelectClip(
+            id = "p_phone", videoId = "vp3", uri = dummyUri, displayName = "phone.mp4", sourceDurationSec = 6f, inSec = 0f, outSec = 4f,
+            colorTag = ColorTag.YELLOW, rollType = "A", subjectType = SubjectType.PEOPLE_INTERACTION, hasPeople = true,
+            faceAreaRatio = 0.06f, focusX = 0.50f, audioSceneTag = "laughter", clipTopSummary = "低頭看手機或調整設備(62%)",
+            qualityScore = 0.86f, highlightScore = 0.88f, aestheticScore = 0.85f, summary = "phone"
+        )
+        val cleanSmile = SelectClip(
+            id = "p_hero", videoId = "vp4", uri = dummyUri, displayName = "tower_smile.mp4", sourceDurationSec = 6f, inSec = 0f, outSec = 4f,
+            colorTag = ColorTag.YELLOW, rollType = "A", subjectType = SubjectType.PEOPLE_INTERACTION, hasPeople = true,
+            faceAreaRatio = 0.06f, focusX = 0.52f, faceExpressionLabel = "微笑", clipTopSummary = "主角開心微笑看鏡頭(68%)",
+            qualityScore = 0.86f, highlightScore = 0.88f, aestheticScore = 0.88f, summary = "hero"
+        )
+        val grades = ChapterStoryPlanner.computeStratifiedGrades(listOf(edgeCropped, bigHeadNoSmile, phoneLaughter, cleanSmile))
+        assertEquals("Edge-cropped face must be capped at C_RESERVE!", ChapterStoryPlanner.EditorialGrade.C_RESERVE, grades["p_crop"])
+        assertTrue("Big-head unsmiling selfie must be capped at B_SUPPORT or lower!", (grades["p_big"]?.tierRank ?: 1) >= ChapterStoryPlanner.EditorialGrade.B_SUPPORT.tierRank)
+        assertTrue("Phone-gazing with laughter must NEVER get S_CROWN!", grades["p_phone"] != ChapterStoryPlanner.EditorialGrade.S_CROWN)
+        assertEquals("Clean centered smiling hero earns S_CROWN!", ChapterStoryPlanner.EditorialGrade.S_CROWN, grades["p_hero"])
+    }
+
+    @Test
+    fun testV163_Stage4AutoTrimsTwoSecHeadCutIntroAndKeepsCleanThreeSecWindow() {
+        // Simulates user's exact 5-second clip: 0.0s..1.9s cropped head, 2.0s..5.0s clean centered framing!
+        val samples = (0..50).map { idx ->
+            val t = idx * 0.10f
+            val isBadIntro = t < 2.0f
+            com.travelaieditor.nativeapp.model.ClipMicroSample(
+                tSec = t,
+                appeal = if (isBadIntro) 0.40f else if (t in 3.2f..3.6f) 0.94f else 0.80f,
+                focusX = if (isBadIntro) 0.12f else 0.52f,
+                faceCropped = isBadIntro,
+                headCut = isBadIntro,
+                eyesOpenProb = 0.95f
+            )
+        }
+        val cal = MediaAnalyzer.calibrateFramingAndTrim(samples, inSec = 0f, outSec = 5f, fallbackPeakSec = 1.2f)
+        assertTrue("Stage 4 must trim off the 2.0s cropped-head intro (cleanIn=${cal.cleanInSec})!", cal.cleanInSec >= 1.9f)
+        assertTrue("Stage 4 must keep the clean 3.0s tail (cleanOut=${cal.cleanOutSec})!", cal.cleanOutSec >= 4.8f)
+        assertTrue("Stage 4 must move peakSec into the clean zone (peak=${cal.calibratedPeakSec})!", cal.calibratedPeakSec >= 2.0f)
+        assertEquals("Kept clean window must have 0% faceCroppedRatio!", 0f, cal.faceCroppedRatio, 0.01f)
+        assertEquals("Clean median focusX must center on 0.52 (ignoring 0.12 bad intro)!", 0.52f, cal.cleanMedianFocusX, 0.02f)
+    }
+
+    @Test
+    fun testV163_BeatCutPlannerStrictlyRespectsStableInSecSafeWindow() {
+        val clips = listOf(
+            TimelineClip(
+                selectId = "s0", videoId = "vs0", uri = dummyUri, displayName = "trimmed.mp4",
+                sourceDurationSec = 6f, inSec = 2.0f, outSec = 5.0f,
+                stableInSec = 2.0f, stableOutSec = 5.0f,
+                peakSec = 3.5f, coreStartSec = 2.8f, coreEndSec = 4.2f, actionHoldEndSec = 4.2f
+            ),
+            TimelineClip(
+                selectId = "s1", videoId = "vs1", uri = dummyUri, displayName = "next.mp4",
+                sourceDurationSec = 6f, inSec = 0f, outSec = 3.0f,
+                stableInSec = 0f, stableOutSec = 6f,
+                peakSec = 1.5f, coreStartSec = 0.8f, coreEndSec = 2.2f, actionHoldEndSec = 2.2f
+            )
+        )
+        val doc = TimelineDoc(clips = clips, targetDurationSec = 6)
+        val planned = BeatCutPlannerV7.planGlobalBeatCuts(doc, emptyList(), 6f)
+        assertTrue("BeatCutPlannerV7 must NEVER pull inSec back below stableInSec=2.0s (got ${planned.timeline.clips[0].inSec})!", planned.timeline.clips[0].inSec >= 1.95f)
+    }
+
+    @Test
+    fun testV163_SelfReview050sAuditAndCandidateRMicroTrimFixesCroppedHeadClip() {
+        val badSamples = (0..50).map { idx ->
+            val t = idx * 0.10f
+            val bad = t < 2.0f
+            com.travelaieditor.nativeapp.model.ClipMicroSample(
+                tSec = t, appeal = if (bad) 0.4f else 0.88f, focusX = if (bad) 0.12f else 0.50f,
+                faceCropped = bad, headCut = bad, eyesOpenProb = 0.95f
+            )
+        }
+        val clips = listOf(
+            TimelineClip(selectId = "m0", videoId = "vm0", uri = dummyUri, displayName = "open.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 2.4f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.WIDE, aestheticScore = 0.85f, coreStartSec = 0.5f, coreEndSec = 1.8f, actionHoldEndSec = 1.8f),
+            TimelineClip(selectId = "m1", videoId = "vm1", uri = dummyUri, displayName = "cropped_intro.mp4", sourceDurationSec = 6f, inSec = 0f, outSec = 5f, stableInSec = 0f, stableOutSec = 5f, dayIndex = 1, sceneGroupId = 1, shotScale = ShotScale.MEDIUM, aestheticScore = 0.82f, peakSec = 3.5f, coreStartSec = 2.6f, coreEndSec = 4.2f, actionHoldEndSec = 4.2f, microSamples = badSamples),
+            TimelineClip(selectId = "m2", videoId = "vm2", uri = dummyUri, displayName = "close.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3.6f, dayIndex = 1, sceneGroupId = 2, shotScale = ShotScale.WIDE, aestheticScore = 0.86f, coreStartSec = 0.5f, coreEndSec = 2.2f, actionHoldEndSec = 2.2f)
+        )
+        val doc = TimelineDoc(clips = clips, targetDurationSec = 9)
+        val (_, rep) = SelfReviewEngineV7.evaluateDiagnostics(doc, emptyList(), 9f)
+        assertTrue("0.50s Audit must diagnose RX_MICRO_TRIM_DEFECT!", SelfReviewEngineV7.DirectorRx.RX_MICRO_TRIM_DEFECT in SelfReviewEngineV7.diagnosePrescriptions(doc, rep))
+        val out = SelfReviewEngineV7.runClosedLoopReview(doc, emptyList(), emptyList(), 9f, maxRounds = 8)
+        assertTrue("Candidate R must trim cropped intro to >= 1.9s (got ${out.timeline.clips[1].inSec})!", out.timeline.clips[1].inSec >= 1.9f)
+    }
+
+    @Test
+    fun testV163_CacheSchemaVersionIs19ForForensicNotebookPersistence() {
+        assertEquals("v16.3 must bump CACHE_SCHEMA_VERSION to 19 for 0.10s Forensic Notebook persistence!", 19, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
     }
 }

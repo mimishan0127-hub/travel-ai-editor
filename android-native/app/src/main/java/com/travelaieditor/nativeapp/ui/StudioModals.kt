@@ -856,7 +856,10 @@ fun SelectPeekBottomSheet(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("🔬 v16.2 導演 6 級分級 × 10 軸全息 DNA 透視卡（13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text("🔬 v16.3 雙維 6 級分級 × 0.10s 精華紀錄本（13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                if (select.forensicNotebook.isNotBlank()) {
+                    Text("📝 精華紀錄本：${select.forensicNotebook}", fontSize = 10.sp, color = AmberAccent, fontWeight = FontWeight.Medium)
+                }
                 val secSubStr = select.secondarySubject?.let { " ＋ 次：${it.icon}${it.label}" } ?: ""
                 val regStr = if (select.regionCode != "AUTO") " ｜ 🌏${select.regionCode}(${select.regionSource.ifBlank { "共識" }})" else ""
                 Text(
@@ -918,7 +921,7 @@ fun SelectPeekBottomSheet(
                     color = MutedText
                 )
                 Text(
-                    "🎯 黃金核：${"%.1f".format(select.coreStartSec)}s → ${"%.1f".format(select.coreEndSec)}s ｜ 分級：${editorialGrade.labelZh}（專案相對百分位金字塔）",
+                    "🎯 黃金核：${"%.1f".format(select.coreStartSec)}s → ${"%.1f".format(select.coreEndSec)}s ｜ 分級：${editorialGrade.labelZh}（10 大細分池 × 拍攝日雙維金字塔）",
                     fontSize = 10.sp,
                     color = AmberAccent
                 )

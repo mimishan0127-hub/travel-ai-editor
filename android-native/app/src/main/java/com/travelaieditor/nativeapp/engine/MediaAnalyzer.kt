@@ -133,9 +133,11 @@ object MediaAnalyzer {
                     val hydrated = cached.second.map { sl ->
                         val tsUs = (sl.peakSec * 1_000_000L).toLong().coerceAtLeast(100_000L)
                         val th = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                            mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 260, 260)
+                            mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST, 320, 320)
+                                ?: mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
                         } else {
-                            mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { scaleThumb(it, 260) }
+                            (mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                                ?: mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC))?.let { scaleThumb(it, 320) }
                         }
                         sl.copy(thumbnail = th)
                     }
@@ -182,7 +184,7 @@ object MediaAnalyzer {
             val gps = parseIso6709Location(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION))
             val geoSpotName = if (gps != null) OfflineGeoLocator.resolveSpotName(context, gps.first, gps.second) else ""
 
-            // Zero-Blind-Spot Continuous Full-Video Scan at 512px (0.25s for <4s, 0.50s for >=4s — NO 14-frame cap!)
+            // v16.3 Zero-Compromise Continuous Full-Video Scan at 512px using TRUE OPTION_CLOSEST (0.25s for <4s, 0.50s for >=4s)!
             val stepSec = if (durSec < 4.0f) 0.25f else 0.50f
             val frames = mutableListOf<VideoScanFrame>()
             var prevBmp: Bitmap? = null
@@ -191,9 +193,11 @@ object MediaAnalyzer {
             while (t <= endT + 0.01f) {
                 val tsUs = (t.coerceAtMost(endT) * 1_000_000L).toLong()
                 val bmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                    mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 512, 512)
+                    mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST, 512, 512)
+                        ?: mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 512, 512)
                 } else {
-                    mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { scaleThumb(it, 512) }
+                    (mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC))?.let { scaleThumb(it, 512) }
                 }
                 if (bmp != null) {
                     val m = evaluateFrameQuality(bmp)
@@ -479,9 +483,11 @@ object MediaAnalyzer {
                     val hydratedSlices = cached.second.map { sl ->
                         val tsUs = (sl.peakSec * 1_000_000L).toLong().coerceAtLeast(100_000L)
                         val th = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                            mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 260, 260)
+                            mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST, 320, 320)
+                                ?: mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
                         } else {
-                            mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { scaleThumb(it, 260) }
+                            (mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                                ?: mmr.getFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC))?.let { scaleThumb(it, 320) }
                         }
                         sl.copy(thumbnail = th)
                     }
@@ -622,15 +628,15 @@ object MediaAnalyzer {
                     }
                 }
 
-                // Sample 6 high-precision moments inside [inSec, outSec]: 15% / 30% / 45% / 50% / 75% / 90%
-                // to pinpoint the TRUE Golden Peak Center (peakSec) before trimming/extending front or back!
+                // v16.3 Stage 3: Full 512px OPTION_CLOSEST 0.25s Precision Slice Scan!
+                // Keeps 6 canonical probe anchors for pairwise motion/consensus + builds true 0.25s coverage!
                 val probeFracs = floatArrayOf(0.15f, 0.30f, 0.45f, 0.50f, 0.75f, 0.90f)
                 val probeTimes = FloatArray(probeFracs.size) { p ->
                     (inSec + (outSec - inSec) * probeFracs[p]).coerceIn(0.1f, max(0.1f, durSec - 0.12f))
                 }
                 val probeBmps = Array<Bitmap?>(probeFracs.size) { p ->
                     val tsUs = (probeTimes[p] * 1_000_000L).toLong()
-                    extractScaledFrame(tsUs, if (p == 3 || p == 1 || p == 4) 320 else 224)
+                    extractScaledFrame(tsUs, 512)
                 }
 
                 val fallbackM = FrameMetrics(0.68f, 0f, 0.5f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
@@ -704,36 +710,71 @@ object MediaAnalyzer {
                 var metrics = probeMetrics[bestProbeIdx] ?: probeMetrics[3] ?: fallbackM
                 var rawPeakBmp = probeBmps[bestProbeIdx] ?: probeBmps[3]
 
-                // v14.0 Stage 4: 0.1s Precision Golden-Core Micro-Scan (-0.3s..+0.3s around coarse peak!)
+                // v16.3 Stage 3 (0.25s 512px) + Stage 4 (Full-Slice 0.10s 384px Microscope Calibration & Auto Head/Tail Framing Trim!)
+                // Scans EVERY 0.10s tick of the highlight slice at crisp 384px (OPPO Find X8 zero-compromise precision!),
+                // records pixel-accurate 4-edge face crop / head-cut / big-head / smile / eyes-open / luma / motion,
+                // trims cropped-head intro/outro automatically, and repositions peakSec + Golden Core into the clean zone!
                 val sliceSpan = (outSec - inSec).coerceAtLeast(1.0f)
-                val fineStep = 0.10f
-                var bestFineAppeal = bestProbeAppeal
-                var fineMoved = false
-                val fineOffsets = floatArrayOf(-3f, -2f, -1f, 1f, 2f, 3f)
-                for (k in fineOffsets) {
-                    val candT = (peakSec + k * fineStep).coerceIn(inSec + 0.1f, max(inSec + 0.15f, outSec - 0.12f))
-                    val scF = extractScaledFrame((candT * 1_000_000L).toLong(), 256)
+                val microSamples = mutableListOf<com.travelaieditor.nativeapp.model.ClipMicroSample>()
+                var prevMicroBmp: Bitmap? = null
+                var maxFgFacesInSlice = 0
+                var mt = inSec
+                val microEnd = outSec.coerceAtMost(max(inSec + 0.2f, durSec - 0.08f))
+                while (mt <= microEnd + 0.01f) {
+                    val tClamped = mt.coerceAtMost(microEnd)
+                    val isQuarterTick = ((kotlin.math.round((tClamped - inSec) * 100f).toInt()) % 25) <= 5
+                    val targetSide = if (isQuarterTick) 512 else 384
+                    val scF = extractScaledFrame((tClamped * 1_000_000L).toLong(), targetSide)
                     if (scF != null) {
                         val mF = evaluateFrameQuality(scF)
-                        val appF = momentAppeal(mF, motion * 0.85f)
-                        if (appF > bestFineAppeal + 0.015f) {
-                            bestFineAppeal = appF
-                            peakSec = candT
-                            metrics = mF
-                            fineMoved = true
-                        }
-                        scF.recycle()
+                        val locMot = if (prevMicroBmp != null) computeMotionAndPan(prevMicroBmp, scF).first else motion * 0.85f
+                        val framing = OnDeviceVisionAI.analyzeFrameFraming(scF)
+                        if (framing.foregroundFaceCount > maxFgFacesInSlice) maxFgFacesInSlice = framing.foregroundFaceCount
+                        val appF = (momentAppeal(mF, locMot) +
+                            (if (framing.smileProb >= 0.55f) 0.14f else 0f) -
+                            (if (framing.faceCropped) 0.35f else 0f) -
+                            (if (framing.headCut) 0.35f else 0f) -
+                            (if (framing.bigHead && framing.smileProb < 0.45f) 0.18f else 0f) -
+                            (if (framing.eyesOpenProb < 0.35f) 0.25f else 0f)).coerceIn(0f, 1.2f)
+                        microSamples.add(
+                            com.travelaieditor.nativeapp.model.ClipMicroSample(
+                                tSec = (tClamped * 10f).toInt() / 10f,
+                                appeal = appF,
+                                motion = locMot.coerceIn(0f, 1f),
+                                luma = mF.meanLuma.coerceIn(0f, 1f),
+                                focusX = if (framing.faceCount > 0) framing.focusX else mF.focusX,
+                                faceTopY = if (framing.faceCount > 0) framing.faceTopY else 0.28f,
+                                faceAreaRatio = framing.faceAreaRatio,
+                                faceCropped = framing.faceCropped,
+                                headCut = framing.headCut,
+                                bigHead = framing.bigHead,
+                                smileProb = framing.smileProb,
+                                eyesOpenProb = framing.eyesOpenProb,
+                                speechActive = videoHasSpeech
+                            )
+                        )
+                        prevMicroBmp?.recycle()
+                        prevMicroBmp = scF
                     }
+                    mt += 0.10f
                 }
-                val coreHalfWin = (sliceSpan * 0.18f).coerceIn(0.45f, 0.75f)
-                val coreStartSec = (peakSec - coreHalfWin).coerceIn(inSec, max(inSec, outSec - 0.6f))
-                val coreEndSec = (peakSec + coreHalfWin).coerceIn(min(outSec, coreStartSec + 0.6f), outSec)
+                prevMicroBmp?.recycle()
 
-                // v14.0 True Native-Sharp 512px Peak Frame for MobileCLIP2 / Face 52-Blendshape / NIMA / Depth V2!
+                val cal = calibrateFramingAndTrim(microSamples, inSec, outSec, peakSec)
+                val fineMoved = kotlin.math.abs(cal.calibratedPeakSec - peakSec) >= 0.08f
+                peakSec = cal.calibratedPeakSec
+                val coreHalfWin = ((cal.cleanOutSec - cal.cleanInSec).coerceAtLeast(1.0f) * 0.18f).coerceIn(0.42f, 0.72f)
+                val coreStartSec = (peakSec - coreHalfWin).coerceIn(cal.cleanInSec, max(cal.cleanInSec, cal.cleanOutSec - 0.55f))
+                val coreEndSec = (peakSec + coreHalfWin).coerceIn(min(cal.cleanOutSec, coreStartSec + 0.55f), cal.cleanOutSec)
+
+                // v16.3 Clean-Peak 512px Thumbnail & Metrics Refresh: NEVER uses a cropped-head frame as card thumbnail!
                 val peakThumb = if (fineMoved || (rawPeakBmp?.width ?: 0) < 384) {
                     extractScaledFrame((peakSec * 1_000_000L).toLong(), 512) ?: rawPeakBmp
                 } else {
                     rawPeakBmp
+                }
+                if (peakThumb != null && fineMoved) {
+                    metrics = evaluateFrameQuality(peakThumb)
                 }
                 // Track dynamic subject horizontal movement (Start 15% -> End 90%) BEFORE recycling probe bitmaps!
                 val focusStartX = OnDeviceVisionAI.detectQuickFocusX(probeBmps[0] ?: rawPeakBmp)
@@ -843,7 +884,7 @@ object MediaAnalyzer {
                 }
                 val hintTag = if (vision.tagHint.isNotBlank() && !isAutoUnusable) "(${vision.tagHint})" else ""
                 val audioTagStr = if (audioScene.displayLabel.isNotBlank()) " · ${audioScene.displayLabel}" else ""
-                val summary = "${subjectType.icon}${subjectType.label}$hintTag · ${(highlightScore * 100).toInt()}分 · $motTag$audioTagStr$warnTag"
+                val summary = "${subjectType.icon}${subjectType.label}$hintTag · $motTag$audioTagStr$warnTag"
 
                 val trimmedInSec = max(
                     safeStableIn,
@@ -877,7 +918,7 @@ object MediaAnalyzer {
                 } else realHasPeople
                 val memBadge = if (isMemoryLocked) "📌記憶·" else ""
                 val finalSummary = if (isMemoryLocked) {
-                    "$memBadge${finalSubjectType.icon}${finalSubjectType.label} · ${(highlightScore * 100).toInt()}分 · $motTag"
+                    "$memBadge${finalSubjectType.icon}${finalSubjectType.label} · $motTag"
                 } else {
                     geoSpotName.takeIf { it.isNotBlank() }?.let { "📍$it·$summary" } ?: summary
                 }
@@ -984,7 +1025,7 @@ object MediaAnalyzer {
                 } else v10SubjectType
 
                 // v14.0 10-Axis Full-Spectrum DNA Computation (100% derived from our 13 offline engines + metadata!)
-                val v14IsGroupHero = vision.faceCount >= 3
+                val v14IsGroupHero = maxFgFacesInSlice >= 3
                 val v14IsAnimalHero = v14RescuedSubject == com.travelaieditor.nativeapp.model.SubjectType.ANIMAL_PET && !v14FinalExcluded
                 val v14IsAwkwardExpr = faceExpr.isEyesClosed || (faceExpr.mouthOpenScore >= 0.55f && !faceExpr.isGenuineSmile && !faceExpr.isWowSurprise)
                 val v14PrivacyCaution = OnDeviceVisionAI.isPrivacySensitiveOcr(effectiveOcrSign)
@@ -1077,7 +1118,7 @@ object MediaAnalyzer {
                 // v12.1 Sync card summary text AFTER MobileCLIP2 rescue so card never says "其他特寫(Vehicle)" when badge says "🏯地標"!
                 val syncedSummary = if (!isMemoryLocked && v10SubjectType != finalSubjectType && !finalExcluded) {
                     val clipShortHint = if (isUrbanArchVeto) "(日本商店街)" else clipZeroShot.topDescZh.take(8).takeIf { it.isNotBlank() }?.let { "($it)" } ?: ""
-                    val rebuilt = "${v10SubjectType.icon}${v10SubjectType.label}$clipShortHint · ${(highlightScore * 100).toInt()}分 · $motTag$audioTagStr"
+                    val rebuilt = "${v10SubjectType.icon}${v10SubjectType.label}$clipShortHint · $motTag$audioTagStr"
                     geoSpotName.takeIf { it.isNotBlank() }?.let { "📍$it·$rebuilt" } ?: rebuilt
                 } else finalSummary
 
@@ -1113,17 +1154,20 @@ object MediaAnalyzer {
                         exprBonus
                     ).coerceIn(0.12f, 0.99f)
 
-                // v13.0 Clean Boundary Guard (protects spoken sentence endings via Silero VAD + nudges away from blinks!)
-                val cleanInSec = if (faceExpr.isEyesClosed && (safeStableOut - (trimmedInSec + 0.18f)) >= 1.4f) {
-                    trimmedInSec + 0.18f
-                } else trimmedInSec
-                val cleanOutSec = if (audioScene.speechAtTail && safeStableOut + 0.28f <= safeTail) {
-                    (safeStableOut + 0.28f).coerceAtMost(safeTail)
-                } else safeStableOut
+                // v16.3 Clean Boundary Guard: merges Stage 4 0.10s Auto Framing Trim + Silero VAD tail protection!
+                val baseCleanIn = max(trimmedInSec, cal.cleanInSec)
+                val baseCleanOut = min(safeStableOut, cal.cleanOutSec).coerceAtLeast(baseCleanIn + 0.8f)
+                val cleanInSec = if (faceExpr.isEyesClosed && (baseCleanOut - (baseCleanIn + 0.18f)) >= 1.4f) {
+                    baseCleanIn + 0.18f
+                } else baseCleanIn
+                val cleanOutSec = if (audioScene.speechAtTail && baseCleanOut + 0.28f <= safeTail) {
+                    (baseCleanOut + 0.28f).coerceAtMost(safeTail)
+                } else baseCleanOut
 
-                // v14.0 Group-Hero / Animal-Hero / 3-Tier 9:16 Smart Auto-Reframe Focus!
+                // v16.3 Clean-Window Median FocusX: prevents cropped-head intro from polluting 9:16/16:9 reframe!
                 val smartFocusX = when {
-                    v14IsGroupHero -> 0.50f // Center-lock group photos so outer faces aren't cropped!
+                    v14IsGroupHero -> 0.50f
+                    cal.hasCleanMedianFocusX -> cal.cleanMedianFocusX
                     v14IsAnimalHero && segRes.usedSegmenter && segRes.subjectAreaRatio >= 0.05f -> segRes.subjectCenterX
                     faceExpr.hasFace -> faceExpr.faceCenterX
                     vision.faceCount > 0 -> vision.focusX
@@ -1180,15 +1224,25 @@ object MediaAnalyzer {
                     else -> ColorTag.GREEN
                 }
                 val v14Roll = if (isTrueForegroundPersonNow || v14ColorTag == ColorTag.RED) "A" else "B"
-                val unifiedScoreInt = (unifiedScore * 100).toInt()
                 val v14FinalSummary = when {
-                    isMemoryLocked -> "$memBadge${v14RescuedSubject.icon}${v14RescuedSubject.label} · ${unifiedScoreInt}分 · $motTag"
-                    v14FinalExcluded -> "⚠️無效淘汰 · ${unifiedScoreInt}分 · $motTag"
+                    isMemoryLocked -> "$memBadge${v14RescuedSubject.icon}${v14RescuedSubject.label} · $motTag"
+                    v14FinalExcluded -> "⚠️無效淘汰 · $motTag"
                     else -> {
                         val hint = if (isUrbanArchVeto) "(日本商店街)" else clipZeroShot.topDescZh.take(8).takeIf { it.isNotBlank() }?.let { "($it)" } ?: hintTag
-                        val base = "${v14RescuedSubject.icon}${v14RescuedSubject.label}$hint · ${unifiedScoreInt}分 · $motTag$audioTagStr"
+                        val base = "${v14RescuedSubject.icon}${v14RescuedSubject.label}$hint · $motTag$audioTagStr"
                         geoSpotName.takeIf { it.isNotBlank() }?.let { "📍$it·$base" } ?: base
                     }
+                }
+                val fgPersonPct = (vision.faceAreaRatio * 100f).toInt().coerceIn(0, 100)
+                val sceneryPct = (100 - fgPersonPct).coerceIn(0, 100)
+                val trimNote = buildList {
+                    if (cal.trimmedHeadBadSec >= 0.25f) add("✂️自動削去開頭 ${"%.1f".format(cal.trimmedHeadBadSec)}s 切頭/貼邊")
+                    if (cal.trimmedTailBadSec >= 0.25f) add("✂️自動削去結尾 ${"%.1f".format(cal.trimmedTailBadSec)}s 切頭/貼邊")
+                }.joinToString(" · ")
+                val v163Notebook = buildString {
+                    append("Stage3(0.25s)+Stage4(0.10s×${microSamples.size}幀)校準完成｜")
+                    append("人物佔比 ${fgPersonPct}% · 景物 ${sceneryPct}%｜")
+                    append(if (trimNote.isNotBlank()) trimNote else if (cal.faceCroppedRatio >= 0.45f || cal.headCutRatio >= 0.45f) "⚠️全段存在切臉/切頭風險" else "✅全段構圖正常居中")
                 }
 
                 rawSlices.add(
@@ -1288,7 +1342,14 @@ object MediaAnalyzer {
                         windClippedNoise = v14WindNoise,
                         envProfile = v14EnvProfile,
                         captureGrammar = v14CaptureGrammar,
-                        rescuedInStage56 = rescuedInStage56
+                        rescuedInStage56 = rescuedInStage56,
+                        faceCroppedRatio = cal.faceCroppedRatio,
+                        headCutRatio = cal.headCutRatio,
+                        foregroundFaceCount = maxFgFacesInSlice,
+                        trimmedHeadBadSec = cal.trimmedHeadBadSec,
+                        trimmedTailBadSec = cal.trimmedTailBadSec,
+                        forensicNotebook = v163Notebook,
+                        microSamples = microSamples
                     )
                 )
             }
@@ -2065,6 +2126,104 @@ object MediaAnalyzer {
         }
         if (cnt == 0) return 0.65f
         return (edgeSum / cnt * 5.2).toFloat().coerceIn(0.25f, 0.98f)
+    }
+
+    data class FramingCalibration(
+        val cleanInSec: Float,
+        val cleanOutSec: Float,
+        val calibratedPeakSec: Float,
+        val trimmedHeadBadSec: Float,
+        val trimmedTailBadSec: Float,
+        val faceCroppedRatio: Float,
+        val headCutRatio: Float,
+        val cleanMedianFocusX: Float,
+        val hasCleanMedianFocusX: Boolean
+    )
+
+    /**
+     * v16.3 Stage 4 0.10s Auto Head/Tail Framing Calibration:
+     * Given the full-slice 0.10s ClipMicroSample timeline, locates the longest contiguous clean-framing run
+     * (no edge-cropped face, no top-cut head), trims off cropped-head leading/trailing waste (>= 0.25s)
+     * whenever >= 1.2s of clean footage remains, repositions peakSec into the clean zone, and computes
+     * the clean-window median focusX for rock-solid 9:16 / 16:9 reframing!
+     */
+    fun calibrateFramingAndTrim(
+        samples: List<com.travelaieditor.nativeapp.model.ClipMicroSample>,
+        inSec: Float,
+        outSec: Float,
+        fallbackPeakSec: Float
+    ): FramingCalibration {
+        if (samples.isEmpty()) {
+            return FramingCalibration(
+                cleanInSec = inSec,
+                cleanOutSec = outSec,
+                calibratedPeakSec = fallbackPeakSec.coerceIn(inSec, outSec),
+                trimmedHeadBadSec = 0f,
+                trimmedTailBadSec = 0f,
+                faceCroppedRatio = 0f,
+                headCutRatio = 0f,
+                cleanMedianFocusX = 0.5f,
+                hasCleanMedianFocusX = false
+            )
+        }
+        val sorted = samples.sortedBy { it.tSec }
+        fun isBad(s: com.travelaieditor.nativeapp.model.ClipMicroSample): Boolean = s.faceCropped || s.headCut
+
+        // Find longest contiguous clean run
+        var bestStartIdx = -1
+        var bestEndIdx = -1
+        var curStart = -1
+        for (i in sorted.indices) {
+            if (!isBad(sorted[i])) {
+                if (curStart < 0) curStart = i
+                if (i - curStart > bestEndIdx - bestStartIdx) {
+                    bestStartIdx = curStart
+                    bestEndIdx = i
+                }
+            } else {
+                curStart = -1
+            }
+        }
+
+        var cleanIn = inSec
+        var cleanOut = outSec
+        if (bestStartIdx >= 0 && bestEndIdx > bestStartIdx) {
+            val runStartT = sorted[bestStartIdx].tSec.coerceIn(inSec, outSec)
+            val runEndT = sorted[bestEndIdx].tSec.coerceIn(runStartT, outSec)
+            val runSpan = runEndT - runStartT
+            if (runSpan >= 1.2f) {
+                if (bestStartIdx > 0 && (runStartT - inSec) >= 0.25f) {
+                    cleanIn = runStartT
+                }
+                if (bestEndIdx < sorted.lastIndex && (outSec - runEndT) >= 0.25f) {
+                    cleanOut = runEndT
+                }
+            }
+        }
+        if (cleanOut - cleanIn < 1.0f) {
+            cleanIn = inSec
+            cleanOut = outSec
+        }
+
+        val kept = sorted.filter { it.tSec in (cleanIn - 0.05f)..(cleanOut + 0.05f) }.ifEmpty { sorted }
+        val keptClean = kept.filter { !isBad(it) && it.eyesOpenProb >= 0.45f }.ifEmpty { kept }
+        val bestPeak = keptClean.maxByOrNull { it.appeal }?.tSec ?: fallbackPeakSec.coerceIn(cleanIn, cleanOut)
+        val faceCroppedRatio = kept.count { it.faceCropped }.toFloat() / kept.size.coerceAtLeast(1)
+        val headCutRatio = kept.count { it.headCut }.toFloat() / kept.size.coerceAtLeast(1)
+        val fxList = keptClean.map { it.focusX }.sorted()
+        val medianFx = if (fxList.isNotEmpty()) fxList[fxList.size / 2] else 0.5f
+
+        return FramingCalibration(
+            cleanInSec = (cleanIn * 10f).toInt() / 10f,
+            cleanOutSec = (cleanOut * 10f).toInt() / 10f,
+            calibratedPeakSec = (bestPeak.coerceIn(cleanIn, cleanOut) * 10f).toInt() / 10f,
+            trimmedHeadBadSec = (cleanIn - inSec).coerceAtLeast(0f),
+            trimmedTailBadSec = (outSec - cleanOut).coerceAtLeast(0f),
+            faceCroppedRatio = faceCroppedRatio,
+            headCutRatio = headCutRatio,
+            cleanMedianFocusX = medianFx.coerceIn(0.15f, 0.85f),
+            hasCleanMedianFocusX = fxList.isNotEmpty()
+        )
     }
 
     /**

@@ -30,21 +30,89 @@ import kotlin.math.sqrt
  */
 object SelfReviewEngineV7 {
 
-    /** v16.0 Gatekeeper Director Concrete Prescriptions (雙腦協作具名處方簽) */
+    /** v16.3 Gatekeeper Director Concrete Prescriptions (雙腦協作 7 大具名處方簽) */
     enum class DirectorRx(val labelZh: String) {
         RX_TRANSIT_BLOAT("過場超時瘦身"),
         RX_BG_WHIPLASH("跨背景插空景"),
         RX_CLIMAX_UPGRADE("副歌升級皇冠鏡"),
         RX_DEDUP_BATCH("批量去重打散"),
         RX_ELASTIC_BREATH("核外呼吸伸縮"),
-        RX_OUTRO_POLISH("結尾餘韻精修")
+        RX_OUTRO_POLISH("結尾餘韻精修"),
+        RX_MICRO_TRIM_DEFECT("0.1s瑕疵幀切除")
     }
 
-    /** v16.0 Diagnoses concrete prescriptions for the Editor Brain to execute this round! */
+    /** v16.3 0.50s Full-Film Gatekeeper Audit Scorecard (100% timeline scan via 0.10s Forensic Notebook!) */
+    data class FullFilm050sAudit(
+        val cleanFramePct: Int = 100,
+        val seamSmoothPct: Int = 100,
+        val timeWeightedPeoplePct: Int = 50,
+        val defectClipIndices: List<Int> = emptyList()
+    )
+
+    fun auditFullFilmAt050s(doc: TimelineDoc): FullFilm050sAudit {
+        val clips = doc.clips.filter { it.clipKind == ClipKind.VIDEO }
+        if (clips.isEmpty()) return FullFilm050sAudit()
+        var totalTicks = 0
+        var cleanTicks = 0
+        var peopleTicks = 0
+        val defectIndices = mutableListOf<Int>()
+
+        doc.clips.forEachIndexed { idx, c ->
+            if (c.clipKind != ClipKind.VIDEO) return@forEachIndexed
+            val dur = c.playDurationSec.coerceAtLeast(0.5f)
+            val isPerson = c.isTruePersonShot()
+            var badInThisClip = 0
+            var tPlay = 0.25f
+            while (tPlay < dur) {
+                totalTicks++
+                if (isPerson) peopleTicks++
+                val srcT = (c.inSec + tPlay * c.speed.coerceAtLeast(0.5f)).coerceIn(c.inSec, c.outSec)
+                val nearest = if (c.microSamples.isNotEmpty()) {
+                    c.microSamples.minByOrNull { abs(it.tSec - srcT) }
+                } else null
+                val tickBad = if (nearest != null) {
+                    nearest.faceCropped || nearest.headCut || nearest.eyesOpenProb < 0.30f
+                } else {
+                    c.faceCroppedRatio >= 0.45f || c.headCutRatio >= 0.45f
+                }
+                if (!tickBad) cleanTicks++ else badInThisClip++
+                tPlay += 0.50f
+            }
+            if (badInThisClip > 0 && !isHardLocked(c)) defectIndices.add(idx)
+        }
+
+        // 0.10s Cut-Seam Luminance & FocusX Continuity Check across adjacent video clips
+        var seamPairs = 0
+        var smoothSeams = 0
+        for (i in 1 until doc.clips.size) {
+            val prev = doc.clips[i - 1]
+            val cur = doc.clips[i]
+            if (prev.clipKind != ClipKind.VIDEO || cur.clipKind != ClipKind.VIDEO) continue
+            seamPairs++
+            val pOut = prev.microSamples.minByOrNull { abs(it.tSec - prev.outSec) }
+            val cIn = cur.microSamples.minByOrNull { abs(it.tSec - cur.inSec) }
+            val lumaOk = if (pOut != null && cIn != null) abs(pOut.luma - cIn.luma) <= 0.38f else true
+            val focusOk = if (pOut != null && cIn != null) abs(pOut.focusX - cIn.focusX) <= 0.42f else true
+            val entryClean = cIn == null || (!cIn.faceCropped && !cIn.headCut)
+            if (lumaOk && focusOk && entryClean) smoothSeams++
+        }
+
+        return FullFilm050sAudit(
+            cleanFramePct = (cleanTicks * 100 / totalTicks.coerceAtLeast(1)).coerceIn(0, 100),
+            seamSmoothPct = if (seamPairs > 0) (smoothSeams * 100 / seamPairs).coerceIn(0, 100) else 100,
+            timeWeightedPeoplePct = (peopleTicks * 100 / totalTicks.coerceAtLeast(1)).coerceIn(0, 100),
+            defectClipIndices = defectIndices
+        )
+    }
+
+    /** v16.3 Diagnoses concrete prescriptions for the Editor Brain to execute this round! */
     fun diagnosePrescriptions(doc: TimelineDoc, report: DiagnosticReport): List<DirectorRx> {
         val rx = mutableListOf<DirectorRx>()
         val clips = doc.clips
         val isMvOrHighPeople = doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.MONTAGE_TEASER || doc.peopleFocusBias >= 0.70f
+        if (auditFullFilmAt050s(doc).defectClipIndices.isNotEmpty()) {
+            rx.add(DirectorRx.RX_MICRO_TRIM_DEFECT)
+        }
         if (clips.dropLast(1).any { ChapterStoryPlanner.isTransitBroll(it) && it.playDurationSec > 2.35f }) {
             rx.add(DirectorRx.RX_TRANSIT_BLOAT)
         }
@@ -252,12 +320,14 @@ object SelfReviewEngineV7 {
         val climaxPen = min(4.0f, climaxWeakCount * 2.0f)
         val lastClip = clips.lastOrNull()
         val outroPen = if (!isMvOrHighPeople && lastClip != null && (lastClip.personBehaviorTag == "MASK_WALK" || lastClip.isAwkwardExpr)) 3.5f else 0f
+        val audit050 = auditFullFilmAt050s(doc)
+        val framingDefectPen = min(16.0f, audit050.defectClipIndices.size * 6.5f)
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen)
             .roundToInt().coerceIn(0, 100)
 
-        val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6"
+        val breakdownStr = "卡點${beatScore.roundToInt()}/24 · S級${sTierScore.roundToInt()}/10 · 動作${actionScore.roundToInt()}/14 · 去重${dupScore.roundToInt()}/10 · 景別${scaleScore.roundToInt()}/8 · 呼吸${breathScore.roundToInt()}/8 · 色彩${colorScore.roundToInt()}/6 · 0.5s淨構圖${audit050.cleanFramePct}% · 0.1s接縫${audit050.seamSmoothPct}% · 實秒人物${audit050.timeWeightedPeoplePct}%"
         val report = DiagnosticReport(
             avgCutErrorMs = avgErrMs,
             sTierHitRatePct = sHitPct,
@@ -428,6 +498,14 @@ object SelfReviewEngineV7 {
                         candidates.add(Triple("$bPrefix${outroFixed.first}", "處方[結尾精修]換上餘韻遠景收尾", outroFixed.second))
                     }
                 }
+
+                // Candidate R (v16.3): 0.10s Micro-Trim Framing Defect Surgeon (RX_MICRO_TRIM_DEFECT!)
+                if (DirectorRx.RX_MICRO_TRIM_DEFECT in prescriptions) {
+                    val microTrimmed = mutateMicroTrimFramingDefect(baseDoc, allSelects, taboo)
+                    if (microTrimmed != null) {
+                        candidates.add(Triple("$bPrefix${microTrimmed.first}", "處方[0.1s削頭精修]${microTrimmed.second}", microTrimmed.third))
+                    }
+                }
             }
 
             var improved = false
@@ -461,7 +539,7 @@ object SelfReviewEngineV7 {
                 // v16.1 Multi-Dim Continuous Gradient Tie-Breaker: accepts dup/whiplash/climax/outro prescription wins even on integer ties!
                 val cTie = -cReport.adjSemanticDupCount * 100 + cReport.scaleVarietyPct * 2 + cReport.breathingContrastPct
                 val wTie = -winnerReport.adjSemanticDupCount * 100 + winnerReport.scaleVarietyPct * 2 + winnerReport.breathingContrastPct
-                val isRxTieWin = rawKey.startsWith("whiplash_") || rawKey.startsWith("climax_") || rawKey.startsWith("outro_")
+                val isRxTieWin = rawKey.startsWith("whiplash_") || rawKey.startsWith("climax_") || rawKey.startsWith("outro_") || rawKey.startsWith("microtrim_")
                 val strictlyBetter = (cScore > winnerScore) ||
                     (cScore == winnerScore && (cReport.adjSemanticDupCount < winnerReport.adjSemanticDupCount || isRxTieWin) && cTie >= wTie)
                 if (strictlyBetter) {
@@ -488,7 +566,7 @@ object SelfReviewEngineV7 {
                 bestReport = winnerReport
                 staleRounds = 0
                 val wkRaw = winnerKey.removePrefix("b2_")
-                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_") || wkRaw.startsWith("outro_")) {
+                if (wkRaw.startsWith("reord_") || wkRaw.startsWith("swap_") || wkRaw.startsWith("bench_") || wkRaw.startsWith("streak_") || wkRaw.startsWith("reslice_") || wkRaw.startsWith("trim_") || wkRaw.startsWith("dual_") || wkRaw.startsWith("scalpel_") || wkRaw.startsWith("interleave_") || wkRaw.startsWith("batchdup_") || wkRaw.startsWith("transitflex_") || wkRaw.startsWith("whiplash_") || wkRaw.startsWith("climax_") || wkRaw.startsWith("outro_") || wkRaw.startsWith("microtrim_")) {
                     taboo.add(winnerKey)
                     taboo.add(wkRaw)
                 }
@@ -956,6 +1034,66 @@ object SelfReviewEngineV7 {
         return null
     }
 
+    /**
+     * v16.3 Candidate R (RX_MICRO_TRIM_DEFECT):
+     * Pinpoints the first clip flagged by the 0.50s Full-Film Audit as having cropped-face / head-cut / closed-eyes
+     * frames inside (inSec..outSec), and either:
+     *  1) Surgically trims the defective leading/trailing frames at 0.10s precision using microSamples, OR
+     *  2) Replaces an unsalvageable full-clip cropped shot with a clean same-chapter bench clip!
+     */
+    private fun mutateMicroTrimFramingDefect(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Triple<String, String, TimelineDoc>? {
+        val audit = auditFullFilmAt050s(doc)
+        val targetIdx = audit.defectClipIndices.firstOrNull { it in doc.clips.indices && !isHardLocked(doc.clips[it]) }
+            ?: return null
+        val c = doc.clips[targetIdx]
+
+        // Strategy 1: 0.10s surgical trim inside microSamples if >= 1.1s clean run exists!
+        if (c.microSamples.isNotEmpty()) {
+            val active = c.microSamples.filter { it.tSec in (c.inSec - 0.05f)..(c.outSec + 0.05f) }.sortedBy { it.tSec }
+            val cal = MediaAnalyzer.calibrateFramingAndTrim(active, c.inSec, c.outSec, c.peakSec)
+            val key = "microtrim_cut_${c.clipId}_${(cal.cleanInSec * 10).toInt()}_${(cal.cleanOutSec * 10).toInt()}"
+            if (key !in taboo && (cal.trimmedHeadBadSec >= 0.20f || cal.trimmedTailBadSec >= 0.20f) && (cal.cleanOutSec - cal.cleanInSec) >= 1.1f) {
+                val mut = doc.clips.toMutableList()
+                mut[targetIdx] = c.copy(
+                    inSec = cal.cleanInSec,
+                    outSec = cal.cleanOutSec,
+                    stableInSec = max(c.stableInSec, cal.cleanInSec),
+                    stableOutSec = min(c.stableOutSec, cal.cleanOutSec),
+                    peakSec = cal.calibratedPeakSec,
+                    coreStartSec = max(c.coreStartSec, cal.cleanInSec),
+                    coreEndSec = min(c.coreEndSec, cal.cleanOutSec),
+                    faceCroppedRatio = cal.faceCroppedRatio,
+                    headCutRatio = cal.headCutRatio
+                )
+                return Triple(key, "修正 #${targetIdx + 1} 切頭/貼邊 → ${"%.1f".format(cal.cleanInSec)}s–${"%.1f".format(cal.cleanOutSec)}s", doc.copy(clips = mut))
+            }
+        }
+
+        // Strategy 2: Full clip is cropped -> swap with clean same-chapter bench clip (respecting people parity!)
+        val usedVids = doc.clips.map { it.videoId }.toSet()
+        val rep = allSelects
+            .filter {
+                !it.excluded && it.videoId !in usedVids &&
+                    !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
+                    !it.isAwkwardExpr && !it.faceExpressionLabel.contains("閉眼") &&
+                    it.dayIndex == c.dayIndex && it.sceneGroupId == c.sceneGroupId &&
+                    "microtrim_rep_${c.clipId}_${it.id}" !in taboo
+            }
+            .sortedWith(compareByDescending<SelectClip> { it.isTruePersonShot() == c.isTruePersonShot() }.thenByDescending { it.aestheticScore })
+            .firstOrNull()
+        if (rep != null) {
+            val key = "microtrim_rep_${c.clipId}_${rep.id}"
+            val mut = doc.clips.toMutableList()
+            mut[targetIdx] = replaceClipWithSelect(c, rep)
+            return Triple(key, "替換 #${targetIdx + 1} 切頭全段 → 乾淨同站鏡", doc.copy(clips = mut))
+        }
+        return null
+    }
+
     /** v14.0 Unified 10-Axis Swap Helper: replaces a TimelineClip with a bench SelectClip while copying 100% of 10-Axis DNA fields! */
     private fun replaceClipWithSelect(old: TimelineClip, rep: SelectClip): TimelineClip = old.copy(
         selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
@@ -979,6 +1117,10 @@ object SelfReviewEngineV7 {
         siblingGroupId = rep.siblingGroupId, tripUniqueness = rep.tripUniqueness,
         isStepProgression = rep.isStepProgression, envProfile = rep.envProfile,
         captureGrammar = rep.captureGrammar,
+        faceCroppedRatio = rep.faceCroppedRatio,
+        headCutRatio = rep.headCutRatio,
+        forensicNotebook = rep.forensicNotebook,
+        microSamples = rep.microSamples,
         exposure = if (rep.isBacklitDarkSubject && rep.envProfile != "SILHOUETTE_ART") 0.08f else 0f,
         thumbnail = rep.thumbnail
     )

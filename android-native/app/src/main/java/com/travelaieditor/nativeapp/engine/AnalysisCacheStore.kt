@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 18
+    const val CACHE_SCHEMA_VERSION = 19
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -336,6 +336,31 @@ object AnalysisCacheStore {
                         put("envProfile", s.envProfile)
                         put("captureGrammar", s.captureGrammar)
                         put("rescuedInStage56", s.rescuedInStage56)
+                        put("faceCroppedRatio", s.faceCroppedRatio.toDouble())
+                        put("headCutRatio", s.headCutRatio.toDouble())
+                        put("foregroundFaceCount", s.foregroundFaceCount)
+                        put("trimmedHeadBadSec", s.trimmedHeadBadSec.toDouble())
+                        put("trimmedTailBadSec", s.trimmedTailBadSec.toDouble())
+                        put("forensicNotebook", s.forensicNotebook)
+                        val msArr = JSONArray()
+                        s.microSamples.forEach { ms ->
+                            msArr.put(JSONObject().apply {
+                                put("t", ms.tSec.toDouble())
+                                put("a", ms.appeal.toDouble())
+                                put("m", ms.motion.toDouble())
+                                put("l", ms.luma.toDouble())
+                                put("x", ms.focusX.toDouble())
+                                put("y", ms.faceTopY.toDouble())
+                                put("f", ms.faceAreaRatio.toDouble())
+                                if (ms.faceCropped) put("fc", true)
+                                if (ms.headCut) put("hc", true)
+                                if (ms.bigHead) put("bh", true)
+                                if (ms.smileProb > 0.05f) put("sm", ms.smileProb.toDouble())
+                                if (ms.eyesOpenProb < 0.95f) put("eo", ms.eyesOpenProb.toDouble())
+                                if (ms.speechActive) put("sp", true)
+                            })
+                        }
+                        put("microSamples", msArr)
                     })
                 }
                 put("slices", arr)
@@ -483,7 +508,33 @@ object AnalysisCacheStore {
                     isStepProgression = o.optBoolean("isStepProgression", false),
                     envProfile = o.optString("envProfile", "CLEAR"),
                     captureGrammar = o.optString("captureGrammar", "NORMAL"),
-                    rescuedInStage56 = o.optBoolean("rescuedInStage56", false)
+                    rescuedInStage56 = o.optBoolean("rescuedInStage56", false),
+                    faceCroppedRatio = o.optDouble("faceCroppedRatio", 0.0).toFloat(),
+                    headCutRatio = o.optDouble("headCutRatio", 0.0).toFloat(),
+                    foregroundFaceCount = o.optInt("foregroundFaceCount", 0),
+                    trimmedHeadBadSec = o.optDouble("trimmedHeadBadSec", 0.0).toFloat(),
+                    trimmedTailBadSec = o.optDouble("trimmedTailBadSec", 0.0).toFloat(),
+                    forensicNotebook = o.optString("forensicNotebook", ""),
+                    microSamples = (o.optJSONArray("microSamples") ?: JSONArray()).let { ma ->
+                        List(ma.length()) { mi ->
+                            val mo = ma.getJSONObject(mi)
+                            com.travelaieditor.nativeapp.model.ClipMicroSample(
+                                tSec = mo.optDouble("t", 0.0).toFloat(),
+                                appeal = mo.optDouble("a", 0.7).toFloat(),
+                                motion = mo.optDouble("m", 0.25).toFloat(),
+                                luma = mo.optDouble("l", 0.5).toFloat(),
+                                focusX = mo.optDouble("x", 0.5).toFloat(),
+                                faceTopY = mo.optDouble("y", 0.25).toFloat(),
+                                faceAreaRatio = mo.optDouble("f", 0.0).toFloat(),
+                                faceCropped = mo.optBoolean("fc", false),
+                                headCut = mo.optBoolean("hc", false),
+                                bigHead = mo.optBoolean("bh", false),
+                                smileProb = mo.optDouble("sm", 0.0).toFloat(),
+                                eyesOpenProb = mo.optDouble("eo", 1.0).toFloat(),
+                                speechActive = mo.optBoolean("sp", false)
+                            )
+                        }
+                    }
                 )
             }
             video to slices

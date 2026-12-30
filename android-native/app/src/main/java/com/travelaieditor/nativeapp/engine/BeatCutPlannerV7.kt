@@ -452,33 +452,62 @@ object BeatCutPlannerV7 {
             val desiredPlayDur = (quantizedEnd - runningTime).coerceIn(minDurs[i], maxDurs[i])
             val desiredRawSpan = desiredPlayDur * c.speed.coerceAtLeast(0.5f)
 
-            // Protect both Golden Core [coreStartSec..coreEndSec] and Action Hold Completion [actionHoldEndSec]
-            val protectedEnd = max(c.coreEndSec, c.actionHoldEndSec).coerceAtMost(c.sourceDurationSec)
-            val protectedStart = c.coreStartSec.coerceIn(0f, protectedEnd)
-            val center = ((protectedStart + protectedEnd) * 0.5f).coerceIn(0f, c.sourceDurationSec)
+            // v16.3 Strict Safe-Window Lock: prefer [stableInSec..stableOutSec] so beat stretching NEVER pulls back trimmed cropped-head intro!
+            val hasValidSafeWindow = c.stableOutSec > c.stableInSec + 0.5f && c.stableOutSec <= c.sourceDurationSec + 0.05f
+            val safeLo = if (hasValidSafeWindow && (c.stableOutSec - c.stableInSec) >= desiredRawSpan - 0.15f) {
+                c.stableInSec.coerceIn(0f, c.sourceDurationSec)
+            } else 0f
+            val safeHi = if (hasValidSafeWindow && (c.stableOutSec - c.stableInSec) >= desiredRawSpan - 0.15f) {
+                c.stableOutSec.coerceIn(safeLo + 0.5f, c.sourceDurationSec)
+            } else c.sourceDurationSec
 
-            var newIn = (center - desiredRawSpan * 0.5f).coerceIn(0f, max(0f, c.sourceDurationSec - desiredRawSpan))
-            var newOut = (newIn + desiredRawSpan).coerceAtMost(c.sourceDurationSec)
+            // Protect both Golden Core [coreStartSec..coreEndSec] and Action Hold Completion [actionHoldEndSec]
+            val protectedEnd = max(c.coreEndSec, c.actionHoldEndSec).coerceIn(safeLo, safeHi)
+            val protectedStart = c.coreStartSec.coerceIn(safeLo, protectedEnd)
+            val center = ((protectedStart + protectedEnd) * 0.5f).coerceIn(safeLo, safeHi)
+
+            var newIn = (center - desiredRawSpan * 0.5f).coerceIn(safeLo, max(safeLo, safeHi - desiredRawSpan))
+            var newOut = (newIn + desiredRawSpan).coerceAtMost(safeHi)
             // Shift window if action completion would be clipped
             if (newOut < protectedEnd && desiredRawSpan >= (protectedEnd - protectedStart)) {
-                newOut = protectedEnd.coerceAtMost(c.sourceDurationSec)
-                newIn = (newOut - desiredRawSpan).coerceAtLeast(0f)
+                newOut = protectedEnd.coerceAtMost(safeHi)
+                newIn = (newOut - desiredRawSpan).coerceAtLeast(safeLo)
             }
             if (newIn > protectedStart && desiredRawSpan >= (protectedEnd - protectedStart)) {
-                newIn = protectedStart.coerceAtLeast(0f)
-                newOut = (newIn + desiredRawSpan).coerceAtMost(c.sourceDurationSec)
+                newIn = protectedStart.coerceAtLeast(safeLo)
+                newOut = (newIn + desiredRawSpan).coerceAtMost(safeHi)
             }
             // v16.0 Interior Action-Peak-to-Beat Alignment: softly aligns visual peakSec to an interior beat
-            // within ±0.22s while 100% preserving [protectedStart..protectedEnd]!
+            // within ±0.22s while 100% preserving [protectedStart..protectedEnd] & [safeLo..safeHi]!
             val peakInTimeline = runningTime + ((c.peakSec - newIn) / c.speed.coerceAtLeast(0.5f))
             val nearInteriorBeat = cues.firstOrNull { it.timeSec in (runningTime + 0.35f)..(runningTime + desiredPlayDur - 0.35f) && abs(it.timeSec - peakInTimeline) <= 0.22f }
             if (nearInteriorBeat != null) {
                 val shiftRaw = (peakInTimeline - nearInteriorBeat.timeSec) * c.speed.coerceAtLeast(0.5f)
-                val candIn = (newIn + shiftRaw).coerceIn(0f, max(0f, c.sourceDurationSec - desiredRawSpan))
-                val candOut = (candIn + desiredRawSpan).coerceAtMost(c.sourceDurationSec)
+                val candIn = (newIn + shiftRaw).coerceIn(safeLo, max(safeLo, safeHi - desiredRawSpan))
+                val candOut = (candIn + desiredRawSpan).coerceAtMost(safeHi)
                 if (candIn <= protectedStart + 0.05f && candOut >= protectedEnd - 0.05f) {
                     newIn = candIn
                     newOut = candOut
+                }
+            }
+            // v16.3 0.10s Seam Cut Precision (using Forensic Micro-Samples):
+            // Ensures entry frame is NEVER cropped/head-cut and respects speech/laughter completion at exit seam!
+            if (c.microSamples.isNotEmpty()) {
+                val entryBad = c.microSamples.any { abs(it.tSec - newIn) <= 0.12f && (it.faceCropped || it.headCut) }
+                if (entryBad) {
+                    val firstClean = c.microSamples.firstOrNull {
+                        it.tSec >= newIn && it.tSec <= newIn + 0.60f && !it.faceCropped && !it.headCut
+                    }
+                    if (firstClean != null && (safeHi - firstClean.tSec) >= minDurs[i] * c.speed.coerceAtLeast(0.5f)) {
+                        newIn = firstClean.tSec.coerceIn(safeLo, safeHi - 0.5f)
+                        newOut = (newIn + desiredRawSpan).coerceAtMost(safeHi)
+                    }
+                }
+                if (c.keepOriginalAudio && (c.hasSpeech || c.audioSceneTag == "laughter")) {
+                    val exitMidSpeech = c.microSamples.any { abs(it.tSec - newOut) <= 0.12f && it.speechActive }
+                    if (exitMidSpeech && newOut + 0.25f <= safeHi) {
+                        newOut = (newOut + 0.25f).coerceAtMost(safeHi)
+                    }
                 }
             }
 

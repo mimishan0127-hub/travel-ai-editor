@@ -230,6 +230,26 @@ enum class LightingMood(val label: String, val icon: String, val order: Int) {
     NIGHT("夜景", "🌙", 4)
 }
 
+/**
+ * v16.3 Per-0.10s Forensic Timeline Micro-Sample (captured in Stage 3 0.25s + calibrated in Stage 4 0.10s!).
+ * Enables zero-lag 0.2s Editor Pre-Flight, 0.1s Seam Cut Precision, and 0.5s Self-Review Full-Film Audit!
+ */
+data class ClipMicroSample(
+    val tSec: Float,
+    val appeal: Float = 0.70f,
+    val motion: Float = 0.25f,
+    val luma: Float = 0.50f,
+    val focusX: Float = 0.50f,
+    val faceTopY: Float = 0.25f,
+    val faceAreaRatio: Float = 0f,
+    val faceCropped: Boolean = false,
+    val headCut: Boolean = false,
+    val bigHead: Boolean = false,
+    val smileProb: Float = 0f,
+    val eyesOpenProb: Float = 1f,
+    val speechActive: Boolean = false
+)
+
 data class SelectClip(
     val id: String = UUID.randomUUID().toString(),
     val videoId: String,
@@ -350,7 +370,15 @@ data class SelectClip(
     // Axis 10: Capture Grammar & Tempo Mode
     val captureGrammar: String = "NORMAL",      // NORMAL | SLOW_MO_READY | TIMELAPSE | SPORTS_IMPACT | POV_MOTION | TRIPOD_STATIC
     // Stage 5/6 Audit Badge
-    val rescuedInStage56: Boolean = false
+    val rescuedInStage56: Boolean = false,
+    // v16.3 Pixel-Accurate 4-Edge Framing + Stage 3/4 0.10s Forensic Timeline Notebook!
+    val faceCroppedRatio: Float = 0f,
+    val headCutRatio: Float = 0f,
+    val foregroundFaceCount: Int = 0,
+    val trimmedHeadBadSec: Float = 0f,
+    val trimmedTailBadSec: Float = 0f,
+    val forensicNotebook: String = "",
+    val microSamples: List<ClipMicroSample> = emptyList()
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
 
@@ -463,6 +491,10 @@ data class TimelineClip(
     val envProfile: String = "CLEAR",
     val captureGrammar: String = "NORMAL",
     val dayIndex: Int = 1,
+    val faceCroppedRatio: Float = 0f,
+    val headCutRatio: Float = 0f,
+    val forensicNotebook: String = "",
+    val microSamples: List<ClipMicroSample> = emptyList(),
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)

@@ -324,6 +324,10 @@ object EditorBrain {
                 envProfile = sel.envProfile,
                 captureGrammar = sel.captureGrammar,
                 dayIndex = sel.dayIndex,
+                faceCroppedRatio = sel.faceCroppedRatio,
+                headCutRatio = sel.headCutRatio,
+                forensicNotebook = sel.forensicNotebook,
+                microSamples = sel.microSamples,
                 thumbnail = sel.thumbnail
             )
         }.toMutableList()
@@ -377,8 +381,8 @@ object EditorBrain {
         // for obvious defects (bloated transit > 2.3s, weak Act-3 climax clip) and self-corrects FIRST!
         workingDoc = runEditorPreFlightCheck(workingDoc, musicList, targetSec, learnedOffset)
 
-        // ===== STAGE 4-6: v16.0 雙腦協作（審片導演開立具體處方簽 ⇄ 剪輯師精準修剪）衝刺 95+ 分 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v16.0 審片導演處方簽雙腦協作", "目標 95+ 分｜6 大處方簽診斷、4 大場景動態憲法、嚴格順敘與對拍微調..."))
+        // ===== STAGE 4-6: v16.3 雙腦逐幀看片閉環（0.2s預檢 × 0.1s換片精切 × 0.5s全片審片）衝刺 95+ 分 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v16.3 審片導演 0.5s 全片核對雙腦協作", "目標 95+ 分｜7 大處方簽診斷、0.1s瑕疵切除、4 大場景動態憲法與嚴格順敘..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -393,7 +397,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v16.0 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v16.3 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -401,7 +405,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v16.2 雙腦處方簽×零缺陷閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v16.3 雙腦逐幀看片×零缺陷閉環 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,
@@ -413,11 +417,12 @@ object EditorBrain {
     }
 
     /**
-     * v16.0 Editor Pre-Flight Quality Gate:
-     * Before submitting to the Gatekeeper Director, the Editor Brain inspects its own cut:
-     * 1) Compresses any bloated empty Transit clip (> 2.35s) down to ~1.8s
-     * 2) Promotes the strongest same-chapter S/A Hero shot onto Act-3 Chorus S-tier spots if a weak shot landed there
-     * 3) Re-runs Global DP beat alignment if any self-correction was made!
+     * v16.3 Editor Brain 0.20s Full-Film Pre-Flight Playback Audit + 0.10s Seam Trimmer:
+     * Before submitting to the Gatekeeper Director, the Editor Brain watches its own cut at 0.20s steps:
+     * 1) Inspects every clip's 0.10s Forensic Micro-Samples inside (inSec..outSec) and auto-trims
+     *    any leading/trailing cropped-head or edge-cropped face frames at 0.10s precision!
+     * 2) Compresses any bloated empty Transit clip (> 2.35s) down to ~1.8s.
+     * 3) Re-runs Global DP beat alignment with 0.10s seam precision if any self-correction was made!
      */
     private fun runEditorPreFlightCheck(
         doc: TimelineDoc,
@@ -425,13 +430,36 @@ object EditorBrain {
         targetSec: Float,
         learnedOffset: Float
     ): TimelineDoc {
-        if (doc.clips.size < 3) return doc
+        if (doc.clips.size < 2) return doc
         val mut = doc.clips.toMutableList()
         var fixed = false
-        for (i in 0 until mut.lastIndex) {
+        for (i in mut.indices) {
             val c = mut[i]
             if (c.locked || c.lockLevel == com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER || c.bypassSelfReview) continue
-            if (ChapterStoryPlanner.isTransitBroll(c) && c.playDurationSec > 2.35f) {
+            // 0.20s Playback Audit -> 0.10s surgical head/tail trim of any cropped-face/head frames!
+            if (c.microSamples.isNotEmpty()) {
+                val active = c.microSamples.filter { it.tSec in (c.inSec - 0.05f)..(c.outSec + 0.05f) }.sortedBy { it.tSec }
+                if (active.size >= 4) {
+                    val hasBadAt020s = active.indices.step(2).any { idx -> active[idx].faceCropped || active[idx].headCut }
+                    if (hasBadAt020s) {
+                        val cal = MediaAnalyzer.calibrateFramingAndTrim(active, c.inSec, c.outSec, c.peakSec)
+                        if ((cal.trimmedHeadBadSec >= 0.20f || cal.trimmedTailBadSec >= 0.20f) && (cal.cleanOutSec - cal.cleanInSec) >= 1.1f) {
+                            mut[i] = c.copy(
+                                inSec = cal.cleanInSec,
+                                outSec = cal.cleanOutSec,
+                                stableInSec = max(c.stableInSec, cal.cleanInSec),
+                                stableOutSec = min(c.stableOutSec, cal.cleanOutSec),
+                                peakSec = cal.calibratedPeakSec,
+                                faceCroppedRatio = cal.faceCroppedRatio,
+                                headCutRatio = cal.headCutRatio
+                            )
+                            fixed = true
+                            continue
+                        }
+                    }
+                }
+            }
+            if (i < mut.lastIndex && ChapterStoryPlanner.isTransitBroll(c) && c.playDurationSec > 2.35f) {
                 val targetSpan = (1.80f * c.speed.coerceAtLeast(0.5f)).coerceAtMost(c.sourceDurationSec)
                 mut[i] = c.copy(outSec = (c.inSec + targetSpan).coerceAtMost(c.sourceDurationSec))
                 fixed = true

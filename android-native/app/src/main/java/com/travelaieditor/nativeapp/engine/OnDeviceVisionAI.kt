@@ -287,6 +287,83 @@ object OnDeviceVisionAI {
     }
 
     /**
+     * v16.3 Pixel-Accurate 4-Edge Face Framing & Foreground-Group Inspector:
+     * Inspects ML Kit Face boundingBox against all 4 frame borders (left/right/top/bottom)
+     * plus true foreground face count (area >= 2.2%, excluding background passersby!),
+     * oversized big-head ratio, smile probability, and eyes-open probability.
+     */
+    data class FrameFramingReport(
+        val faceCount: Int = 0,
+        val foregroundFaceCount: Int = 0,
+        val faceAreaRatio: Float = 0f,
+        val focusX: Float = 0.5f,
+        val faceTopY: Float = 0.25f,
+        val faceCropped: Boolean = false,
+        val headCut: Boolean = false,
+        val bigHead: Boolean = false,
+        val smileProb: Float = 0f,
+        val eyesOpenProb: Float = 1f,
+        val headYawDeg: Float = 0f
+    )
+
+    suspend fun analyzeFrameFraming(bitmap: Bitmap?): FrameFramingReport {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) {
+            return FrameFramingReport()
+        }
+        return try {
+            val w = bitmap.width.toFloat().coerceAtLeast(1f)
+            val h = bitmap.height.toFloat().coerceAtLeast(1f)
+            val frameArea = (w * h).coerceAtLeast(1f)
+            val img = InputImage.fromBitmap(bitmap, 0)
+            val faces = mlMutex.let { mtx ->
+                mtx.lock()
+                try {
+                    runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList())
+                } finally {
+                    mtx.unlock()
+                }
+            }
+            if (faces.isEmpty()) return FrameFramingReport()
+            val fgFaces = faces.filter { f ->
+                val area = (f.boundingBox.width().coerceAtLeast(0) * f.boundingBox.height().coerceAtLeast(0)) / frameArea
+                area >= 0.022f
+            }
+            val dom = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: return FrameFramingReport()
+            val b = dom.boundingBox
+            val area = ((b.width().coerceAtLeast(0) * b.height().coerceAtLeast(0)) / frameArea).coerceIn(0f, 1f)
+            val cx = (b.exactCenterX() / w).coerceIn(0.05f, 0.95f)
+            val topY = (b.top / h).coerceIn(0f, 1f)
+            val leftCut = b.left <= w * 0.025f
+            val rightCut = b.right >= w * 0.975f
+            val topCut = b.top <= h * 0.020f
+            val bottomCut = b.bottom >= h * 0.985f
+            val isSignificantFace = area >= 0.022f
+            val faceCropped = isSignificantFace && (leftCut || rightCut || bottomCut || cx < 0.16f || cx > 0.84f)
+            val headCut = isSignificantFace && topCut
+            val bigHead = area >= 0.115f
+            val smile = (dom.smilingProbability ?: 0f).coerceIn(0f, 1f)
+            val lEye = dom.leftEyeOpenProbability ?: 1f
+            val rEye = dom.rightEyeOpenProbability ?: 1f
+            val eyesOpen = kotlin.math.min(lEye, rEye).coerceIn(0f, 1f)
+            FrameFramingReport(
+                faceCount = faces.size,
+                foregroundFaceCount = fgFaces.size,
+                faceAreaRatio = area,
+                focusX = cx,
+                faceTopY = topY,
+                faceCropped = faceCropped,
+                headCut = headCut,
+                bigHead = bigHead,
+                smileProb = smile,
+                eyesOpenProb = eyesOpen,
+                headYawDeg = dom.headEulerAngleY
+            )
+        } catch (_: Exception) {
+            FrameFramingReport()
+        }
+    }
+
+    /**
      * Ultra-fast subject X-coordinate tracker for Dynamic Auto-Reframe (start 20% -> end 80%!)
      */
     suspend fun detectQuickFocusX(bitmap: Bitmap?): Float {

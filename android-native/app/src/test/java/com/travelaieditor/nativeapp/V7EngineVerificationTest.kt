@@ -2002,8 +2002,8 @@ class V7EngineVerificationTest {
     }
 
     @Test
-    fun testV180_CacheSchemaVersionIs20ForFlagship20FrameConsensus() {
-        assertEquals("v18.0 must bump CACHE_SCHEMA_VERSION to 20 so old v19 cache cleanly refreshes!", 20, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+    fun testV184_CacheSchemaVersionIs21ForZeroShortcutFullSliceStage3() {
+        assertEquals("v18.4 must bump CACHE_SCHEMA_VERSION to 21 so old 6-point Stage 3 cache cleanly invalidates!", 21, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
     }
 
     @Test

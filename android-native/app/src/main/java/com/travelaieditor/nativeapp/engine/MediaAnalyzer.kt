@@ -632,32 +632,44 @@ object MediaAnalyzer {
                     }
                 }
 
-                // v18.0 Stage 3: Single-Pass Hardware 512px Probe Decode (eliminates 6 random GOP seeks!)
-                val probeFracs = floatArrayOf(0.15f, 0.30f, 0.45f, 0.50f, 0.75f, 0.90f)
-                val probeTimes = FloatArray(probeFracs.size) { p ->
-                    (inSec + (outSec - inSec) * probeFracs[p]).coerceIn(0.1f, max(0.1f, durSec - 0.12f))
+                // v18.4 Stage 3: 100% Full-Slice 0.25s Continuous 512px Scan (ZERO 6-point shortcut! ZERO 3-frame cap!)
+                // Decodes EVERY 0.25s frame from inSec to outSec at crisp 512px in ONE hardware pass,
+                // computes full-slice motion/pan/quality/NIMA-peak, AND feeds up to 12 evenly-spaced 512px frames
+                // into ML Kit Multi-Frame Consensus so Stage 3 truly watches 100% of every highlight slice!
+                val stage3TimesList = mutableListOf<Float>()
+                val s3End = outSec.coerceAtMost(max(inSec + 0.25f, durSec - 0.10f))
+                var s3t = inSec.coerceIn(0.05f, s3End)
+                while (s3t <= s3End + 0.01f) {
+                    stage3TimesList.add(s3t.coerceAtMost(s3End))
+                    s3t += 0.25f
                 }
-                val probeBmps = Array<Bitmap?>(probeFracs.size) { null }
+                if (stage3TimesList.size < 2) {
+                    stage3TimesList.clear()
+                    stage3TimesList.add(inSec.coerceIn(0.05f, max(0.05f, durSec - 0.12f)))
+                    stage3TimesList.add(s3End.coerceIn(0.05f, max(0.05f, durSec - 0.10f)))
+                }
+                val s3Count = stage3TimesList.size
+                val stage3Bmps = Array<Bitmap?>(s3Count) { null }
                 FastSequentialFrameDecoder.decodeFramesSequential(
                     context = context,
                     uri = uri,
-                    targetTimesSec = probeTimes.toList(),
+                    targetTimesSec = stage3TimesList,
                     maxSide = 512
                 ) { idx, _, bmp ->
-                    probeBmps[idx] = bmp
+                    if (idx in stage3Bmps.indices) stage3Bmps[idx] = bmp
                 }
 
                 val fallbackM = FrameMetrics(0.68f, 0f, 0.5f, 0.5f, 0.5f, false, false, false, 0.5f, 0.5f, ShotScale.MEDIUM, LightingMood.DAYLIGHT, false, emptyList())
-                val probeMetrics = Array<FrameMetrics?>(probeFracs.size) { p ->
-                    probeBmps[p]?.let { evaluateFrameQuality(it) }
+                val stage3Metrics = Array<FrameMetrics?>(s3Count) { p ->
+                    stage3Bmps[p]?.let { evaluateFrameQuality(it) }
                 }
 
-                // Pairwise motion & horizontal pan across all 6 probes
-                val pairMots = FloatArray(probeFracs.size - 1)
-                val pairPans = FloatArray(probeFracs.size - 1)
-                for (p in 0 until probeFracs.size - 1) {
-                    val bA = probeBmps[p]
-                    val bB = probeBmps[p + 1]
+                // Pairwise motion & horizontal pan across ALL 0.25s frames of the entire slice
+                val pairMots = FloatArray((s3Count - 1).coerceAtLeast(1)) { 0.30f }
+                val pairPans = FloatArray((s3Count - 1).coerceAtLeast(1)) { 0f }
+                for (p in 0 until s3Count - 1) {
+                    val bA = stage3Bmps[p]
+                    val bB = stage3Bmps[p + 1]
                     val (mVal, pVal) = if (bA != null && bB != null) computeMotionAndPan(bA, bB) else (0.36f to 0f)
                     pairMots[p] = mVal
                     pairPans[p] = pVal
@@ -665,7 +677,8 @@ object MediaAnalyzer {
 
                 val motion = pairMots.average().toFloat()
                 val panX = pairPans.maxByOrNull { abs(it) } ?: 0f
-                val tailMotion = (pairMots[pairMots.lastIndex] * 0.65f + pairMots[pairMots.lastIndex - 1] * 0.35f)
+                val tailStartIdx = ((pairMots.size * 3) / 4).coerceIn(0, pairMots.lastIndex)
+                val tailMotion = pairMots.slice(tailStartIdx..pairMots.lastIndex).average().toFloat()
 
                 fun momentAppeal(m: FrameMetrics?, localMot: Float): Float {
                     if (m == null) return -1f
@@ -678,47 +691,45 @@ object MediaAnalyzer {
                         (if (m.isPocketOrBlown) 0.50f else 0f)
                 }
 
-                var bestProbeIdx = 3
-                var bestProbeAppeal = -99f
-                var runnerUpProbeIdx = -1
+                var bestS3Idx = s3Count / 2
+                var bestS3Appeal = -99f
+                var runnerUpS3Idx = -1
                 var runnerUpAppeal = -99f
-                for (p in probeFracs.indices) {
-                    val localMot = when (p) {
-                        0 -> pairMots[0]
-                        probeFracs.lastIndex -> pairMots[pairMots.lastIndex]
+                for (p in 0 until s3Count) {
+                    val localMot = when {
+                        p == 0 -> pairMots[0]
+                        p >= pairMots.size -> pairMots[pairMots.lastIndex]
                         else -> (pairMots[p - 1] + pairMots[p]) * 0.5f
                     }
-                    val app = momentAppeal(probeMetrics[p], localMot)
-                    if (app > bestProbeAppeal) {
-                        runnerUpAppeal = bestProbeAppeal
-                        runnerUpProbeIdx = bestProbeIdx
-                        bestProbeAppeal = app
-                        bestProbeIdx = p
-                    } else if (app > runnerUpAppeal && abs(p - bestProbeIdx) >= 2) {
+                    val app = momentAppeal(stage3Metrics[p], localMot)
+                    if (app > bestS3Appeal) {
+                        runnerUpAppeal = bestS3Appeal
+                        runnerUpS3Idx = bestS3Idx
+                        bestS3Appeal = app
+                        bestS3Idx = p
+                    } else if (app > runnerUpAppeal && abs(p - bestS3Idx) >= 3) {
                         runnerUpAppeal = app
-                        runnerUpProbeIdx = p
+                        runnerUpS3Idx = p
                     }
                 }
-                // v13.0 NIMA-Guided Golden Peak Tie-Breaker (Bug D8 Fix):
-                // Let NIMA directly judge between top-2 candidate moments when both are crisp!
-                if (runnerUpProbeIdx in probeFracs.indices && (bestProbeAppeal - runnerUpAppeal) <= 0.10f) {
-                    val b1 = probeBmps[bestProbeIdx]
-                    val b2 = probeBmps[runnerUpProbeIdx]
+                // v13.0 NIMA-Guided Golden Peak Tie-Breaker across full 0.25s scan:
+                if (runnerUpS3Idx in 0 until s3Count && (bestS3Appeal - runnerUpAppeal) <= 0.10f) {
+                    val b1 = stage3Bmps[bestS3Idx]
+                    val b2 = stage3Bmps[runnerUpS3Idx]
                     if (b1 != null && b2 != null) {
                         val n1 = OnDeviceNeuralSuite.scoreNimaAesthetic(context, b1)
                         val n2 = OnDeviceNeuralSuite.scoreNimaAesthetic(context, b2)
                         if (n2.usedNimaModel && n2.meanScore10 > n1.meanScore10 + 0.22f) {
-                            bestProbeIdx = runnerUpProbeIdx
-                            bestProbeAppeal = runnerUpAppeal + 0.04f
+                            bestS3Idx = runnerUpS3Idx
                         }
                     }
                 }
 
-                var peakSec = probeTimes[bestProbeIdx]
-                var metrics = probeMetrics[bestProbeIdx] ?: probeMetrics[3] ?: fallbackM
-                var rawPeakBmp = probeBmps[bestProbeIdx] ?: probeBmps[3]
+                var peakSec = stage3TimesList[bestS3Idx]
+                var metrics = stage3Metrics[bestS3Idx] ?: stage3Metrics[s3Count / 2] ?: fallbackM
+                var rawPeakBmp = stage3Bmps[bestS3Idx] ?: stage3Bmps[s3Count / 2]
 
-                // v18.0 Stage 4: Single-Pass Hardware 0.10s 384px Microscope Calibration + 10-20 Frame Temporal Collector!
+                // v18.4 Stage 4: 100% Full-Slice 0.10s 384px Microscope Calibration + 20-Frame Temporal Collector!
                 // Decodes EVERY 0.10s tick in ONE forward hardware pass, records pixel-accurate framing telemetry,
                 // AND captures up to 18 evenly-spaced temporal frames for 20-frame MobileCLIP2 multi-temporal consensus!
                 val microSamples = mutableListOf<com.travelaieditor.nativeapp.model.ClipMicroSample>()
@@ -786,7 +797,7 @@ object MediaAnalyzer {
                 val coreStartSec = (peakSec - coreHalfWin).coerceIn(cal.cleanInSec, max(cal.cleanInSec, cal.cleanOutSec - 0.55f))
                 val coreEndSec = (peakSec + coreHalfWin).coerceIn(min(cal.cleanOutSec, coreStartSec + 0.55f), cal.cleanOutSec)
 
-                // v16.3 Clean-Peak 512px Thumbnail & Metrics Refresh: NEVER uses a cropped-head frame as card thumbnail!
+                // v18.4 Clean-Peak 512px Thumbnail & Metrics Refresh: NEVER uses a cropped-head frame as card thumbnail!
                 val peakThumb = if (fineMoved || (rawPeakBmp?.width ?: 0) < 384) {
                     extractScaledFrame((peakSec * 1_000_000L).toLong(), 512) ?: rawPeakBmp
                 } else {
@@ -795,19 +806,27 @@ object MediaAnalyzer {
                 if (peakThumb != null && fineMoved) {
                     metrics = evaluateFrameQuality(peakThumb)
                 }
-                // Track dynamic subject horizontal movement (Start 15% -> End 90%) BEFORE recycling probe bitmaps!
-                val focusStartX = OnDeviceVisionAI.detectQuickFocusX(probeBmps[0] ?: rawPeakBmp)
-                val focusEndX = OnDeviceVisionAI.detectQuickFocusX(probeBmps[5] ?: rawPeakBmp)
+                // Track dynamic subject horizontal movement (Full-slice Start -> End) BEFORE recycling Stage 3 bitmaps!
+                val focusStartX = OnDeviceVisionAI.detectQuickFocusX(stage3Bmps.firstOrNull { it != null } ?: rawPeakBmp)
+                val focusEndX = OnDeviceVisionAI.detectQuickFocusX(stage3Bmps.lastOrNull { it != null } ?: rawPeakBmp)
 
-                // v6.0 Multi-Frame Consensus Vision (3 distinct frames: 30% / GoldenCenter / 75%)
-                // Eliminates single-frame fluke mislabels (plush toys, passing pedestrians, blinks)!
-                val consensusBmps = listOfNotNull(probeBmps[1], peakThumb, probeBmps[4]).distinct()
+                // v18.4 Full-Slice Stage 3 Multi-Frame Vision Consensus (up to 12 evenly-spaced 512px frames across 100% of the slice!)
+                val s3Stride = max(1, s3Count / 11)
+                val consensusBmps = buildList<Bitmap> {
+                    if (peakThumb != null) add(peakThumb)
+                    for (p in 0 until s3Count step s3Stride) {
+                        val b = stage3Bmps[p]
+                        if (b != null && b !in this && size < 12) add(b)
+                    }
+                }
                 val vision = OnDeviceVisionAI.analyzeMultiFrameConsensus(consensusBmps, context, motion)
 
-                val preClipBmp = probeBmps[1]
-                val postClipBmp = probeBmps[4]
-                for (p in probeBmps.indices) {
-                    val b = probeBmps[p]
+                val preIdx = (s3Count / 4).coerceIn(0, s3Count - 1)
+                val postIdx = ((s3Count * 3) / 4).coerceIn(0, s3Count - 1)
+                val preClipBmp = stage3Bmps[preIdx]
+                val postClipBmp = stage3Bmps[postIdx]
+                for (p in stage3Bmps.indices) {
+                    val b = stage3Bmps[p]
                     if (b != null && b != peakThumb && b != preClipBmp && b != postClipBmp) b.recycle()
                 }
 
@@ -820,13 +839,16 @@ object MediaAnalyzer {
                 } else metrics.score
                 val effectiveVisualScore = max(metrics.score, metrics.score * 0.55f + roiSharpness * 0.45f)
 
-                // Shake-Free Safe Boundary Detection: automatically trims head/tail phone-raise/lower whip!
-                val midMot = ((pairMots.getOrElse(1) { motion } + pairMots.getOrElse(2) { motion } + pairMots.getOrElse(3) { motion }) / 3f)
-                val safeStableIn = if (pairMots.first() >= 0.72f && midMot <= 0.48f && (outSec - probeTimes[1]) >= 1.5f) {
-                    probeTimes[1]
+                // Shake-Free Safe Boundary Detection across full 0.25s timeline: trims head/tail phone-raise/lower whip!
+                val q1Idx = (s3Count / 4).coerceIn(0, s3Count - 1)
+                val q3Idx = ((s3Count * 3) / 4).coerceIn(0, s3Count - 1)
+                val midSlice = pairMots.slice((pairMots.size / 4).coerceIn(0, pairMots.lastIndex)..((pairMots.size * 3) / 4).coerceIn(0, pairMots.lastIndex))
+                val midMot = if (midSlice.isNotEmpty()) midSlice.average().toFloat() else motion
+                val safeStableIn = if (pairMots.first() >= 0.72f && midMot <= 0.48f && (outSec - stage3TimesList[q1Idx]) >= 1.5f) {
+                    stage3TimesList[q1Idx]
                 } else inSec
-                val safeStableOut = if (pairMots.last() >= 0.72f && midMot <= 0.48f && (probeTimes[4] - safeStableIn) >= 1.5f) {
-                    probeTimes[4]
+                val safeStableOut = if (pairMots.last() >= 0.72f && midMot <= 0.48f && (stage3TimesList[q3Idx] - safeStableIn) >= 1.5f) {
+                    stage3TimesList[q3Idx]
                 } else outSec
 
                 // v12.1 Gimbal-Safe Fast-Pan Filter:
@@ -1114,8 +1136,8 @@ object MediaAnalyzer {
                     handRes.handCount > 0 || v14RescuedSubject == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP -> "PAYOFF_REVEAL"
                     else -> "EXPERIENCE"
                 }
-                val headLuma = probeMetrics.firstOrNull()?.meanLuma ?: metrics.meanLuma
-                val tailLuma = probeMetrics.lastOrNull()?.meanLuma ?: metrics.meanLuma
+                val headLuma = stage3Metrics.firstOrNull { it != null }?.meanLuma ?: metrics.meanLuma
+                val tailLuma = stage3Metrics.lastOrNull { it != null }?.meanLuma ?: metrics.meanLuma
                 val v14Trajectory = when {
                     headLuma <= 0.26f && tailLuma >= 0.52f -> "REVEAL_ARC"
                     endsWithSettle -> "SETTLE_END"
@@ -1276,7 +1298,7 @@ object MediaAnalyzer {
                     if (cal.trimmedTailBadSec >= 0.25f) add("✂️自動削去結尾 ${"%.1f".format(cal.trimmedTailBadSec)}s 切頭/貼邊")
                 }.joinToString(" · ")
                 val v163Notebook = buildString {
-                    append("v18.0 Stage1(0.25s)+Stage4(0.10s×${microSamples.size}幀·20幀CLIP共識)｜")
+                    append("v18.4 Stage1(0.25s)+Stage3(0.25s×${s3Count}幀·${consensusBmps.size}幀MLKit)+Stage4(0.10s×${microSamples.size}幀·20幀CLIP)｜")
                     append("人物佔比 ${fgPersonPct}% · 景物 ${sceneryPct}%｜")
                     append(if (trimNote.isNotBlank()) trimNote else if (cal.faceCroppedRatio >= 0.45f || cal.headCutRatio >= 0.45f) "⚠️全段存在切臉/切頭風險" else "✅全段構圖正常居中")
                 }

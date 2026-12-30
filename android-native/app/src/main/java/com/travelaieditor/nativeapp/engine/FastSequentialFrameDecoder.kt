@@ -25,9 +25,26 @@ import kotlin.math.min
  */
 object FastSequentialFrameDecoder {
 
+    private val hwDecodedFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val mmrFallbackFrames = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun resetTelemetry() {
+        hwDecodedFrames.set(0L)
+        mmrFallbackFrames.set(0L)
+    }
+
+    fun telemetrySummary(): String {
+        val hw = hwDecodedFrames.get()
+        val fb = mmrFallbackFrames.get()
+        val tot = hw + fb
+        if (tot <= 0L) return ""
+        val pct = ((hw * 100L) / tot).toInt().coerceIn(0, 100)
+        return "⚡硬解${pct}%"
+    }
+
     /**
      * Extracts frames at every requested timestamp (in seconds) in ascending order.
-     * Calls [onFrame] for each decoded (index, tSec, bitmap) and recycles nothing — caller owns bitmap lifecycle!
+     * Calls [onFrame] for each decoded (index, tSec, bitmap) AFTER releasing the hardware codec buffer!
      */
     suspend fun decodeFramesSequential(
         context: Context,
@@ -57,7 +74,12 @@ object FastSequentialFrameDecoder {
                 extractor.selectTrack(videoTrack)
                 val mime = format.getString(MediaFormat.KEY_MIME)!!
                 val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
-                format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+                // v18.1 Fix: Do NOT force KEY_COLOR_FORMAT before configure() — MediaTek/OPPO HEVC decoders
+                // natively pick YUV_420_888 in ByteBuffer mode and may throw CodecException if forced!
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    // Request SDR 8-bit tone-mapping on Android 12+ so 10-bit HDR videos ALSO hit fast hardware decode!
+                    runCatching { format.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO) }
+                }
                 // Seek once to start of requested window
                 val firstUs = (sortedTargets.first().second * 1_000_000f).toLong().coerceAtLeast(0L)
                 val lastUs = (sortedTargets.last().second * 1_000_000f).toLong() + 300_000L
@@ -75,11 +97,13 @@ object FastSequentialFrameDecoder {
                 var cursor = 0
                 var safetyLoops = 0
 
-                while (!outputDone && cursor < sortedTargets.size && safetyLoops < 12000) {
+                while (!outputDone && cursor < sortedTargets.size && safetyLoops < 16000) {
                     safetyLoops++
+                    // Feed up to 2 input packets per iteration to keep hardware pipeline saturated
                     if (!inputDone) {
-                        val inIdx = codec.dequeueInputBuffer(4000L)
-                        if (inIdx >= 0) {
+                        for (feed in 0 until 2) {
+                            val inIdx = codec.dequeueInputBuffer(0L)
+                            if (inIdx < 0) break
                             val inBuf = codec.getInputBuffer(inIdx)
                             if (inBuf != null) {
                                 val sz = extractor.readSampleData(inBuf, 0)
@@ -87,6 +111,7 @@ object FastSequentialFrameDecoder {
                                 if (sz < 0 || pts > lastUs) {
                                     codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                     inputDone = true
+                                    break
                                 } else {
                                     codec.queueInputBuffer(inIdx, 0, sz, pts, 0)
                                     extractor.advance()
@@ -94,34 +119,41 @@ object FastSequentialFrameDecoder {
                             }
                         }
                     }
-                    val outIdx = codec.dequeueOutputBuffer(info, 4000L)
+                    val outIdx = codec.dequeueOutputBuffer(info, 2000L)
                     if (outIdx >= 0) {
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
                         val ptsSec = info.presentationTimeUs / 1_000_000f
-                        // Check if this decoded hardware frame matches one or more target timestamps (within 45ms or just passed!)
-                        var consumedImage = false
-                        var cachedBmp: Bitmap? = null
+                        // Collect matching targets and convert YUV -> scaled Bitmap, then RELEASE hardware buffer IMMEDIATELY
+                        // BEFORE invoking suspend onFrame(...) so the hardware decoder NEVER stalls!
+                        val matched = mutableListOf<Pair<Int, Float>>()
                         while (cursor < sortedTargets.size) {
                             val (origIdx, wantT) = sortedTargets[cursor]
                             if (ptsSec + 0.045f < wantT) break
-                            if (!consumedImage) {
-                                consumedImage = true
-                                val img = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
-                                if (img != null) {
-                                    cachedBmp = yuv420ImageToScaledBitmap(img, maxSide, rotation)
-                                    img.close()
-                                }
+                            matched.add(origIdx to wantT)
+                            cursor++
+                        }
+                        var cachedBmp: Bitmap? = null
+                        if (matched.isNotEmpty()) {
+                            val img = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
+                            if (img != null) {
+                                cachedBmp = yuv420ImageToScaledBitmap(img, maxSide, rotation)
+                                img.close()
                             }
-                            if (cachedBmp != null) {
+                        }
+                        // Release hardware buffer immediately!
+                        codec.releaseOutputBuffer(outIdx, false)
+
+                        if (cachedBmp != null) {
+                            hwDecodedFrames.addAndGet(matched.size.toLong())
+                            for (mi in matched.indices) {
+                                val (origIdx, wantT) = matched[mi]
                                 delivered[origIdx] = true
-                                val deliverBmp = if (cursor + 1 < sortedTargets.size && ptsSec + 0.045f >= sortedTargets[cursor + 1].second) {
+                                val deliverBmp = if (mi < matched.lastIndex) {
                                     cachedBmp.copy(Bitmap.Config.ARGB_8888, false)
                                 } else cachedBmp
                                 onFrame(origIdx, wantT, deliverBmp)
                             }
-                            cursor++
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
                     }
                 }
             }
@@ -132,7 +164,7 @@ object FastSequentialFrameDecoder {
             runCatching { extractor?.release() }
         }
 
-        // Guaranteed 100% delivery fallback via MediaMetadataRetriever for any frame missed (e.g. 10-bit HDR P010 or tail frame)
+        // Guaranteed 100% delivery fallback via MediaMetadataRetriever for any frame missed (e.g. exotic codec or tail frame)
         if (delivered.any { !it }) {
             val mmr = MediaMetadataRetriever()
             try {
@@ -150,6 +182,7 @@ object FastSequentialFrameDecoder {
                     }.getOrNull()
                     if (bmp != null) {
                         delivered[origIdx] = true
+                        mmrFallbackFrames.incrementAndGet()
                         onFrame(origIdx, wantT, bmp)
                     }
                 }
@@ -161,8 +194,8 @@ object FastSequentialFrameDecoder {
     }
 
     /**
-     * Fast direct YUV_420_888 -> downscaled ARGB_8888 Bitmap conversion (reads only the target subsampled pixels!).
-     * Zero 4K intermediate allocation!
+     * Fast direct YUV_420_888 -> downscaled ARGB_8888 Bitmap conversion with precomputed X/UV LUTs.
+     * Zero 4K intermediate allocation and zero per-pixel 64-bit divisions!
      */
     private fun yuv420ImageToScaledBitmap(image: Image, maxSide: Int, rotationDeg: Int): Bitmap? {
         if (image.planes.size < 3) return null
@@ -186,11 +219,16 @@ object FastSequentialFrameDecoder {
         val vRowStride = vPlane.rowStride
         val vPixStride = vPlane.pixelStride
 
-        val pixels = IntArray(dstW * dstH)
         val yLim = yBuf.limit()
         val uLim = uBuf.limit()
         val vLim = vBuf.limit()
 
+        // Precompute horizontal source offsets once (eliminates 150,000+ divisions per frame!)
+        val yXOff = IntArray(dstW) { dx -> (((dx.toLong() * srcW) / dstW).toInt().coerceIn(0, srcW - 1)) * yPixStride }
+        val uXOff = IntArray(dstW) { dx -> ((((dx.toLong() * srcW) / dstW).toInt().coerceIn(0, srcW - 1)) shr 1) * uPixStride }
+        val vXOff = IntArray(dstW) { dx -> ((((dx.toLong() * srcW) / dstW).toInt().coerceIn(0, srcW - 1)) shr 1) * vPixStride }
+
+        val pixels = IntArray(dstW * dstH)
         for (dy in 0 until dstH) {
             val sy = ((dy.toLong() * srcH) / dstH).toInt().coerceIn(0, srcH - 1)
             val uvY = sy shr 1
@@ -199,11 +237,9 @@ object FastSequentialFrameDecoder {
             val vRowOff = uvY * vRowStride
             val dstRowOff = dy * dstW
             for (dx in 0 until dstW) {
-                val sx = ((dx.toLong() * srcW) / dstW).toInt().coerceIn(0, srcW - 1)
-                val uvX = sx shr 1
-                val yIdx = yRowOff + sx * yPixStride
-                val uIdx = uRowOff + uvX * uPixStride
-                val vIdx = vRowOff + uvX * vPixStride
+                val yIdx = yRowOff + yXOff[dx]
+                val uIdx = uRowOff + uXOff[dx]
+                val vIdx = vRowOff + vXOff[dx]
                 val yVal = if (yIdx in 0 until yLim) (yBuf.get(yIdx).toInt() and 0xFF) else 128
                 val uVal = if (uIdx in 0 until uLim) (uBuf.get(uIdx).toInt() and 0xFF) - 128 else 0
                 val vVal = if (vIdx in 0 until vLim) (vBuf.get(vIdx).toInt() and 0xFF) - 128 else 0

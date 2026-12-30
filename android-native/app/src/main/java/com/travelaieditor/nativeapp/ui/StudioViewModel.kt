@@ -266,11 +266,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         } catch (_: Exception) { 3 }
         val sem = Semaphore(workerCount)
         val total = uris.size
+        val runT0 = System.currentTimeMillis()
+        com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.resetTelemetry()
         com.travelaieditor.nativeapp.engine.ExportForegroundService.startAnalysis(ctx, total)
         try {
-            // === STAGE 1/6: 100% Zero-Blind-Spot 512px Full-Video Scan + Dual-Frame 720p OCR ===
+            // === STAGE 1/6: 100% Zero-Blind-Spot 512px 0.25s Single-Pass Hardware Full-Video Scan + Dual-Frame 720p OCR ===
             val s1Done = java.util.concurrent.atomic.AtomicInteger(0)
-            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：0.25s 旗艦硬體全片通看＋720p看板 (0 / $total)・可鎖屏") }
+            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：0.25s 旗艦硬體全片通看 (0 / $total)・可鎖屏") }
             val profiles = coroutineScope {
                 uris.map { uri ->
                     async(Dispatchers.Default) {
@@ -278,7 +280,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         try {
                             val p = MediaAnalyzer.stage1ScanVideoProfile(ctx, uri, forceRecompute = forceRecompute)
                             val d = s1Done.incrementAndGet()
-                            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：512px 全片通看 ($d / $total)・可鎖屏") }
+                            val hwTag = com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.telemetrySummary()
+                            val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
+                            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：0.25s 全片通看 ($d / $total) $hwTag·${elapsed}s") }
                             com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, d, total * 2)
                             p
                         } catch (_: Exception) {
@@ -343,7 +347,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         } catch (_: Exception) {
                         } finally {
                             val d = s3Done.incrementAndGet()
-                            _state.update { it.copy(analyzingMsg = "🧠 階段 3-4/6：13引擎深審＋保護核複核 ($d / ${uniqueProfiles.size})$regBadge") }
+                            val hwTag = com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.telemetrySummary()
+                            val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
+                            _state.update { it.copy(analyzingMsg = "🧠 階段 3-4/6：20幀共識＋0.1s核對 ($d / ${uniqueProfiles.size}) $hwTag·${elapsed}s$regBadge") }
                             com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, total + d, total * 2)
                             sem.release()
                         }
@@ -405,7 +411,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 autoSaveDraft()
                 val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
-                notify("✨ v18.0 旗艦硬體極速×20幀共識審片完成！${finalVideos.size} 支影片・${finalRawSlices.size} 段 0.10s 紀錄本精選$regBadge$rescueNote")
+                val hwFinal = com.travelaieditor.nativeapp.engine.FastSequentialFrameDecoder.telemetrySummary()
+                val totalSec = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
+                notify("✨ v18.1 審片完成（${totalSec}s·$hwFinal）！${finalVideos.size} 支影片・${finalRawSlices.size} 段 20 幀共識精選$regBadge$rescueNote")
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")

@@ -2005,4 +2005,27 @@ class V7EngineVerificationTest {
     fun testV163_CacheSchemaVersionIs19ForForensicNotebookPersistence() {
         assertEquals("v16.3 must bump CACHE_SCHEMA_VERSION to 19 for 0.10s Forensic Notebook persistence!", 19, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
     }
+
+    @Test
+    fun testV164_SafeWindowBeatCutHasZeroDominoDriftAndPrefersSAndACuesOverBBeats() {
+        val cues = listOf(
+            MusicalCutCue(1.60f, CutCueTier.B_BEAT, "beat", 0.5f),
+            MusicalCutCue(2.40f, CutCueTier.S_CLIMAX, "stutter_return", 0.98f),
+            MusicalCutCue(3.80f, CutCueTier.B_BEAT, "beat", 0.5f),
+            MusicalCutCue(5.20f, CutCueTier.S_CLIMAX, "big_hit", 0.96f),
+            MusicalCutCue(6.80f, CutCueTier.B_BEAT, "beat", 0.5f),
+            MusicalCutCue(8.00f, CutCueTier.A_PHRASE, "downbeat", 0.90f)
+        )
+        val song = MusicItem(uri = dummyUri, displayName = "rock.mp3", durationSec = 30f, bpm = 150f, cutCues = cues)
+        // Clip 0 has stable window 2.0..4.30 (2.30s) -> DP must NEVER pick 2.40s and truncate by 100ms!
+        val clips = listOf(
+            TimelineClip(selectId = "z0", videoId = "vz0", uri = dummyUri, displayName = "c0.mp4", sourceDurationSec = 8f, inSec = 2.0f, outSec = 4.6f, stableInSec = 2.0f, stableOutSec = 4.6f, peakSec = 3.2f, coreStartSec = 2.5f, coreEndSec = 3.6f, actionHoldEndSec = 3.6f),
+            TimelineClip(selectId = "z1", videoId = "vz1", uri = dummyUri, displayName = "c1.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3.5f, stableInSec = 0f, stableOutSec = 4.0f, peakSec = 1.8f, coreStartSec = 1.2f, coreEndSec = 2.2f, actionHoldEndSec = 2.2f),
+            TimelineClip(selectId = "z2", videoId = "vz2", uri = dummyUri, displayName = "c2.mp4", sourceDurationSec = 8f, inSec = 0f, outSec = 3.5f, stableInSec = 0f, stableOutSec = 4.0f, peakSec = 1.8f, coreStartSec = 1.2f, coreEndSec = 2.2f, actionHoldEndSec = 2.2f)
+        )
+        val doc = TimelineDoc(clips = clips, targetDurationSec = 8, beatCutMode = BeatCutMode.DYNAMIC_STUTTER, musicPlan = MusicPlan(musicItem = song))
+        val planned = BeatCutPlannerV7.planGlobalBeatCuts(doc, listOf(song), 8f)
+        assertTrue("v16.4 average cut error must stay <= 35ms with ZERO ±144ms domino drift (got ${planned.avgCutErrorMs}ms)!", planned.avgCutErrorMs <= 35)
+        assertTrue("v16.4 DYNAMIC_STUTTER must hit S-tier stutter/big_hit cues (hits=${planned.sTierHits})!", planned.sTierHits >= 1)
+    }
 }

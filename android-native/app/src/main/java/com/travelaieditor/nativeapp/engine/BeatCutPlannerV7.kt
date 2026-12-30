@@ -180,33 +180,33 @@ object BeatCutPlannerV7 {
                     else -> -2.0f // Smooth mode avoids choppy off-beat steady pulse!
                 }
                 BeatCutMode.DRUM_HITS -> when {
-                    kind == "user_anchor" -> 8.5f
-                    kind == "stutter_return" -> 8.0f
-                    kind == "big_hit" -> 7.2f // Sudden crash cymbal + big kick / timpani / chord slam!
-                    kind == "vocal_surge" -> 7.0f // Dual-window soaring vocal belt!
-                    kind == "drop" || kind.startsWith("section_") -> 6.8f
-                    kind == "vocal_climax" || kind == "dynamic_shift" -> 6.0f
-                    kind == "downbeat" || kind == "phrase" -> 5.6f // Clean Bar-1 downbeat / 2-bar phrase!
-                    kind == "chord_attack" -> 5.0f // Piano / acoustic guitar chord attack!
-                    kind == "melodic_swell" -> 4.8f // Flute / violin crescendo peak!
-                    kind == "vocal_gap" || kind == "vocal_phrase" -> 3.6f
-                    kind == "beat" || kind == "snare" -> 1.6f * cue.strength // Steady background pulse: fallback only!
-                    else -> 0.8f
+                    kind == "user_anchor" -> 15.0f
+                    kind == "stutter_return" -> 14.5f
+                    kind == "big_hit" -> 13.5f // Sudden crash cymbal + big kick / timpani / chord slam!
+                    kind == "vocal_surge" -> 13.0f // Dual-window soaring vocal belt!
+                    kind == "drop" || kind.startsWith("section_") -> 12.5f
+                    kind == "vocal_climax" || kind == "dynamic_shift" -> 11.5f
+                    kind == "downbeat" || kind == "phrase" -> 9.2f // Clean Bar-1 downbeat / 2-bar phrase!
+                    kind == "chord_attack" -> 8.2f // Piano / acoustic guitar chord attack!
+                    kind == "melodic_swell" -> 7.8f // Flute / violin crescendo peak!
+                    kind == "vocal_gap" || kind == "vocal_phrase" -> 5.8f
+                    kind == "beat" || kind == "snare" -> 0.4f * cue.strength // Steady background pulse: last-resort fallback!
+                    else -> 0.05f
                 }
                 BeatCutMode.DYNAMIC_STUTTER -> when {
-                    kind == "user_anchor" -> 8.8f
-                    kind == "stutter_return" -> 8.4f
-                    kind == "vocal_surge" -> 7.8f
-                    kind == "big_hit" -> 7.4f
-                    kind == "dynamic_shift" -> 7.2f
-                    kind == "vocal_climax" -> 7.0f
-                    kind == "drop" || kind.startsWith("section_") -> 6.8f
-                    kind == "melodic_swell" -> 5.8f
-                    kind == "chord_attack" -> 5.2f
-                    kind == "vocal_gap" -> 4.8f
-                    kind == "phrase" || kind == "vocal_phrase" -> 4.6f
-                    kind == "downbeat" -> 3.6f
-                    else -> 0.4f
+                    kind == "user_anchor" -> 15.5f
+                    kind == "stutter_return" -> 15.0f
+                    kind == "vocal_surge" -> 14.2f
+                    kind == "big_hit" -> 13.8f
+                    kind == "dynamic_shift" -> 13.2f
+                    kind == "vocal_climax" -> 12.5f
+                    kind == "drop" || kind.startsWith("section_") -> 12.2f
+                    kind == "melodic_swell" -> 9.6f
+                    kind == "chord_attack" -> 8.8f
+                    kind == "vocal_gap" -> 8.2f
+                    kind == "phrase" || kind == "vocal_phrase" -> 7.8f
+                    kind == "downbeat" -> 6.8f
+                    else -> 0.05f // v16.4: NEVER settle for plain B-beats when S-tier pauses/big hits/A-downbeats exist!
                 }
                 BeatCutMode.RAPID_BURST -> when {
                     kind == "user_anchor" -> 8.5f
@@ -261,14 +261,19 @@ object BeatCutPlannerV7 {
                     doc.pacingDensity == PacingDensity.ULTRA_SLOW -> max(2.40f, min(max(coreLen, readFloor), 3.80f))
                     else -> max(0.95f, min(max(coreLen, readFloor * 0.85f), 2.85f))
                 }
+                // v16.4 Zero-Drift Safe-Window Sync: DP ceiling uses clean safe window when >= 1.4s so reconstruction NEVER truncates off-beat!
+                val safeRawAvail = if (c.stableOutSec > c.stableInSec + 1.4f && c.stableOutSec <= c.sourceDurationSec + 0.05f) {
+                    c.stableOutSec - c.stableInSec
+                } else c.sourceDurationSec
+                val effAvailPlaySec = safeRawAvail / c.speed.coerceAtLeast(0.5f)
                 val ceilD = when {
                     // v15.0 Crosswalk / Transit Hard-Cap: NEVER let an unimportant crosswalk/corridor drag for 5.7s!
-                    isTransit && i != n - 1 -> min(2.25f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
-                    i == 0 -> min(3.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                    isTransit && i != n - 1 -> min(2.25f, effAvailPlaySec)
+                    i == 0 -> min(3.4f, effAvailPlaySec)
                     // v15.0 Long-Edit Hero Elastic Stretch: let gorgeous wide vistas breathe up to 7.4s when clip count is scarce!
                     needLongEditStretch && isHeroVista -> min(7.4f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
                     doc.pacingDensity == PacingDensity.ULTRA_SLOW -> min(7.5f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
-                    else -> min(5.8f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                    else -> min(5.8f, effAvailPlaySec)
                 }
                 minDurs[i] = min(floorD, ceilD).coerceAtLeast(0.50f)
                 maxDurs[i] = max(minDurs[i], ceilD)
@@ -452,14 +457,13 @@ object BeatCutPlannerV7 {
             val desiredPlayDur = (quantizedEnd - runningTime).coerceIn(minDurs[i], maxDurs[i])
             val desiredRawSpan = desiredPlayDur * c.speed.coerceAtLeast(0.5f)
 
-            // v16.3 Strict Safe-Window Lock: prefer [stableInSec..stableOutSec] so beat stretching NEVER pulls back trimmed cropped-head intro!
+            // v16.4 Zero-Domino-Drift Safe-Window Lock:
+            // Only constrain inside [stableInSec..stableOutSec] when the FULL desiredRawSpan fits with ZERO truncation!
+            // Never chop 150ms off desiredRawSpan (which caused ±144ms..±204ms domino drift across the timeline)!
             val hasValidSafeWindow = c.stableOutSec > c.stableInSec + 0.5f && c.stableOutSec <= c.sourceDurationSec + 0.05f
-            val safeLo = if (hasValidSafeWindow && (c.stableOutSec - c.stableInSec) >= desiredRawSpan - 0.15f) {
-                c.stableInSec.coerceIn(0f, c.sourceDurationSec)
-            } else 0f
-            val safeHi = if (hasValidSafeWindow && (c.stableOutSec - c.stableInSec) >= desiredRawSpan - 0.15f) {
-                c.stableOutSec.coerceIn(safeLo + 0.5f, c.sourceDurationSec)
-            } else c.sourceDurationSec
+            val fitsSafeWindow = hasValidSafeWindow && (c.stableOutSec - c.stableInSec) >= desiredRawSpan
+            val safeLo = if (fitsSafeWindow) c.stableInSec.coerceIn(0f, c.sourceDurationSec) else 0f
+            val safeHi = if (fitsSafeWindow) c.stableOutSec.coerceIn(safeLo + 0.5f, c.sourceDurationSec) else c.sourceDurationSec
 
             // Protect both Golden Core [coreStartSec..coreEndSec] and Action Hold Completion [actionHoldEndSec]
             val protectedEnd = max(c.coreEndSec, c.actionHoldEndSec).coerceIn(safeLo, safeHi)
@@ -490,23 +494,17 @@ object BeatCutPlannerV7 {
                     newOut = candOut
                 }
             }
-            // v16.3 0.10s Seam Cut Precision (using Forensic Micro-Samples):
-            // Ensures entry frame is NEVER cropped/head-cut and respects speech/laughter completion at exit seam!
+            // v16.4 Duration-Preserving 0.10s Seam Entry Shift:
+            // Shifts BOTH newIn & newOut together so (newOut - newIn == desiredRawSpan) stays 100% beat-locked!
             if (c.microSamples.isNotEmpty()) {
                 val entryBad = c.microSamples.any { abs(it.tSec - newIn) <= 0.12f && (it.faceCropped || it.headCut) }
                 if (entryBad) {
                     val firstClean = c.microSamples.firstOrNull {
                         it.tSec >= newIn && it.tSec <= newIn + 0.60f && !it.faceCropped && !it.headCut
                     }
-                    if (firstClean != null && (safeHi - firstClean.tSec) >= minDurs[i] * c.speed.coerceAtLeast(0.5f)) {
-                        newIn = firstClean.tSec.coerceIn(safeLo, safeHi - 0.5f)
+                    if (firstClean != null && firstClean.tSec + desiredRawSpan <= safeHi + 0.02f) {
+                        newIn = firstClean.tSec.coerceIn(safeLo, max(safeLo, safeHi - desiredRawSpan))
                         newOut = (newIn + desiredRawSpan).coerceAtMost(safeHi)
-                    }
-                }
-                if (c.keepOriginalAudio && (c.hasSpeech || c.audioSceneTag == "laughter")) {
-                    val exitMidSpeech = c.microSamples.any { abs(it.tSec - newOut) <= 0.12f && it.speechActive }
-                    if (exitMidSpeech && newOut + 0.25f <= safeHi) {
-                        newOut = (newOut + 0.25f).coerceAtMost(safeHi)
                     }
                 }
             }

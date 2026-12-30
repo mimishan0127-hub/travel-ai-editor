@@ -62,23 +62,26 @@ object SelfReviewEngineV7 {
             val dur = c.playDurationSec.coerceAtLeast(0.5f)
             val isPerson = c.isTruePersonShot()
             var badInThisClip = 0
+            var clipTicks = 0
             var tPlay = 0.25f
             while (tPlay < dur) {
                 totalTicks++
+                clipTicks++
                 if (isPerson) peopleTicks++
                 val srcT = (c.inSec + tPlay * c.speed.coerceAtLeast(0.5f)).coerceIn(c.inSec, c.outSec)
                 val nearest = if (c.microSamples.isNotEmpty()) {
                     c.microSamples.minByOrNull { abs(it.tSec - srcT) }
                 } else null
                 val tickBad = if (nearest != null) {
-                    nearest.faceCropped || nearest.headCut || nearest.eyesOpenProb < 0.30f
+                    nearest.faceCropped || nearest.headCut
                 } else {
                     c.faceCroppedRatio >= 0.45f || c.headCutRatio >= 0.45f
                 }
                 if (!tickBad) cleanTicks++ else badInThisClip++
                 tPlay += 0.50f
             }
-            if (badInThisClip > 0 && !isHardLocked(c)) defectIndices.add(idx)
+            val badRatio = badInThisClip.toFloat() / clipTicks.coerceAtLeast(1)
+            if ((badInThisClip >= 2 || badRatio >= 0.30f) && !isHardLocked(c)) defectIndices.add(idx)
         }
 
         // 0.10s Cut-Seam Luminance & FocusX Continuity Check across adjacent video clips
@@ -321,7 +324,7 @@ object SelfReviewEngineV7 {
         val lastClip = clips.lastOrNull()
         val outroPen = if (!isMvOrHighPeople && lastClip != null && (lastClip.personBehaviorTag == "MASK_WALK" || lastClip.isAwkwardExpr)) 3.5f else 0f
         val audit050 = auditFullFilmAt050s(doc)
-        val framingDefectPen = min(16.0f, audit050.defectClipIndices.size * 6.5f)
+        val framingDefectPen = min(12.0f, audit050.defectClipIndices.size * 4.5f)
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
             dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen)

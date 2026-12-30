@@ -203,16 +203,19 @@ object ChapterStoryPlanner {
         nimaP50: Float = 4.4f
     ): Boolean {
         if (isPersonShot || isAnimalHero || isGroupHero || hasActionPose) return false
-        if (detectedSignText.isNotBlank() && aestheticScore >= 0.60f) return false
         if (captureGrammar == "TIMELAPSE" || emotionalEnergy >= 0.62f) return false
         if ((lightingMood == LightingMood.GOLDEN_HOUR || lightingMood == LightingMood.NIGHT) && aestheticScore >= 0.66f) return false
+        val txt = "$clipTopSummary $subClusterTag"
+        // v16.4 Explicit daytime empty-road/crosswalk guard BEFORE generic NIMA exemption (fixes 3.1s crosswalk!)
+        val hardRoadKeywords = listOf("斑馬線", "十字路口", "空柏油路", "柏油路")
+        if (hardRoadKeywords.any { txt.contains(it) }) return true
+        if (detectedSignText.isNotBlank() && aestheticScore >= 0.60f) return false
         if (nimaScore10 > 0f && nimaScore10 >= nimaP50 && aestheticScore >= 0.72f) return false
         if (storyRole == "CHAPTER_BRIDGE") return true
         if (subjectType == SubjectType.TRANSPORT_RIDE && aestheticScore < 0.72f) return true
-        val txt = "$clipTopSummary $subClusterTag"
         val transitKeywords = listOf(
-            "斑馬線", "十字路口", "馬路", "車流", "人行道", "街頭移動", "走廊", "走道",
-            "樓梯", "手扶梯", "電梯", "過場", "轉場", "月台", "車站過道", "柏油路", "行車"
+            "馬路", "車流", "人行道", "街頭移動", "走廊", "走道",
+            "樓梯", "手扶梯", "電梯", "過場", "轉場", "月台", "車站過道", "行車"
         )
         return transitKeywords.any { txt.contains(it) }
     }
@@ -815,6 +818,23 @@ object ChapterStoryPlanner {
                         if (estIdx != null) {
                             val est = baseCh.removeAt(estIdx)
                             baseCh.add(0, est)
+                        }
+                    }
+                    // v16.4 Intra-Chapter Anti-Adjacent-Same-Video Interleaver:
+                    // Separates back-to-back slices from the same videoId/siblingGroupId (e.g. #3/#4 tower, #23/#24 Kamogawa)!
+                    for (k in 1 until baseCh.size) {
+                        val prevK = baseCh[k - 1]
+                        val curK = baseCh[k]
+                        val sameTwin = curK.videoId == prevK.videoId || (curK.siblingGroupId > 0 && curK.siblingGroupId == prevK.siblingGroupId)
+                        if (sameTwin) {
+                            val sepIdx = (k + 1 until baseCh.size).firstOrNull { m ->
+                                baseCh[m].videoId != prevK.videoId &&
+                                    (prevK.siblingGroupId <= 0 || baseCh[m].siblingGroupId != prevK.siblingGroupId)
+                            }
+                            if (sepIdx != null) {
+                                val sep = baseCh.removeAt(sepIdx)
+                                baseCh.add(k, sep)
+                            }
                         }
                     }
                     baseCh.toList()

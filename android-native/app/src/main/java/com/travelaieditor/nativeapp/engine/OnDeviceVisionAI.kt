@@ -303,7 +303,13 @@ object OnDeviceVisionAI {
         val bigHead: Boolean = false,
         val smileProb: Float = 0f,
         val eyesOpenProb: Float = 1f,
-        val headYawDeg: Float = 0f
+        val headYawDeg: Float = 0f,
+        val halfFaceCut: Boolean = false,
+        val subjectCropped: Boolean = false,
+        val objectAreaRatio: Float = 0f,
+        val blownHighlightPct: Float = 0f,
+        val roiSharpness: Float = 0.50f,
+        val dualSubjectSpreadX: Float = 0f
     )
 
     suspend fun analyzeFrameFraming(bitmap: Bitmap?): FrameFramingReport {
@@ -315,15 +321,76 @@ object OnDeviceVisionAI {
             val h = bitmap.height.toFloat().coerceAtLeast(1f)
             val frameArea = (w * h).coerceAtLeast(1f)
             val img = InputImage.fromBitmap(bitmap, 0)
-            val faces = mlMutex.let { mtx ->
+            val (faces, objs) = mlMutex.let { mtx ->
                 mtx.lock()
                 try {
-                    runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList())
+                    val f = runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList())
+                    val o = runCatching { objectDetector.process(img).await() }.getOrDefault(emptyList())
+                    f to o
                 } finally {
                     mtx.unlock()
                 }
             }
-            if (faces.isEmpty()) return FrameFramingReport()
+            // Fast strided blown-highlight & ROI sharpness check (<1ms on 384px)
+            val bw = bitmap.width
+            val bh = bitmap.height
+            var blownCnt = 0
+            var totalSampled = 0
+            var edgeAccum = 0f
+            val stepX = (bw / 24).coerceAtLeast(1)
+            val stepY = (bh / 16).coerceAtLeast(1)
+            var py = stepY
+            while (py < bh - stepY) {
+                var px = stepX
+                while (px < bw - stepX) {
+                    val c0 = bitmap.getPixel(px, py)
+                    val cR = bitmap.getPixel(px + stepX, py)
+                    val r0 = (c0 shr 16) and 0xFF; val g0 = (c0 shr 8) and 0xFF; val b0 = c0 and 0xFF
+                    val y0 = (0.299f * r0 + 0.587f * g0 + 0.114f * b0) / 255f
+                    val r1 = (cR shr 16) and 0xFF; val g1 = (cR shr 8) and 0xFF; val b1 = cR and 0xFF
+                    val y1 = (0.299f * r1 + 0.587f * g1 + 0.114f * b1) / 255f
+                    if (y0 >= 0.94f) blownCnt++
+                    edgeAccum += kotlin.math.abs(y0 - y1)
+                    totalSampled++
+                    px += stepX
+                }
+                py += stepY
+            }
+            val blownPct = if (totalSampled > 0) (blownCnt.toFloat() / totalSampled).coerceIn(0f, 1f) else 0f
+            val roiSharp = if (totalSampled > 0) ((edgeAccum / totalSampled) * 5.2f).coerceIn(0f, 1f) else 0.5f
+
+            // Universal non-face foreground object box (car / animal / food / pedestrian / landmark focal object)
+            val domObj = objs
+                .map { it.boundingBox }
+                .filter { bb ->
+                    val a = (bb.width().coerceAtLeast(0) * bb.height().coerceAtLeast(0)) / frameArea
+                    a in 0.06f..0.82f
+                }
+                .maxByOrNull { bb ->
+                    val a = (bb.width() * bb.height()) / frameArea
+                    val cxDist = kotlin.math.abs((bb.exactCenterX() / w) - 0.5f)
+                    a * (1.25f - cxDist)
+                }
+            val objArea = domObj?.let { ((it.width().coerceAtLeast(0) * it.height().coerceAtLeast(0)) / frameArea).coerceIn(0f, 1f) } ?: 0f
+            // Bottom-edge POV hand/torso exemption: only flag top or severe horizontal cut on foreground object!
+            val objCropped = domObj != null && objArea in 0.08f..0.72f && (
+                domObj.top <= h * 0.015f ||
+                    (domObj.left <= w * 0.015f && (domObj.exactCenterX() / w) < 0.14f) ||
+                    (domObj.right >= w * 0.985f && (domObj.exactCenterX() / w) > 0.86f)
+                )
+
+            if (faces.isEmpty()) {
+                val objCx = domObj?.let { (it.exactCenterX() / w).coerceIn(0.08f, 0.92f) } ?: 0.5f
+                val objTop = domObj?.let { (it.top / h).coerceIn(0f, 1f) } ?: 0.25f
+                return FrameFramingReport(
+                    focusX = objCx,
+                    faceTopY = objTop,
+                    subjectCropped = objCropped,
+                    objectAreaRatio = objArea,
+                    blownHighlightPct = blownPct,
+                    roiSharpness = roiSharp
+                )
+            }
             val fgFaces = faces.filter { f ->
                 val area = (f.boundingBox.width().coerceAtLeast(0) * f.boundingBox.height().coerceAtLeast(0)) / frameArea
                 area >= 0.022f
@@ -335,16 +402,30 @@ object OnDeviceVisionAI {
             val topY = (b.top / h).coerceIn(0f, 1f)
             val leftCut = b.left <= w * 0.025f
             val rightCut = b.right >= w * 0.975f
-            val topCut = b.top <= h * 0.020f
+            val topCut = b.top <= h * 0.025f
             val bottomCut = b.bottom >= h * 0.985f
             val isSignificantFace = area >= 0.022f
-            val faceCropped = isSignificantFace && (leftCut || rightCut || bottomCut || cx < 0.16f || cx > 0.84f)
-            val headCut = isSignificantFace && topCut
+            val aspectHOverW = b.height().toFloat() / b.width().coerceAtLeast(1).toFloat()
+            val halfFaceCut = isSignificantFace && (
+                b.top <= 1 ||
+                    (topCut && aspectHOverW < 0.82f) ||
+                    ((leftCut || rightCut) && (cx < 0.11f || cx > 0.89f))
+                )
+            val faceCropped = isSignificantFace && (leftCut || rightCut || bottomCut || cx < 0.16f || cx > 0.84f || halfFaceCut)
+            val headCut = isSignificantFace && (topCut || halfFaceCut)
             val bigHead = area >= 0.115f
             val smile = (dom.smilingProbability ?: 0f).coerceIn(0f, 1f)
             val lEye = dom.leftEyeOpenProbability ?: 1f
             val rEye = dom.rightEyeOpenProbability ?: 1f
             val eyesOpen = kotlin.math.min(lEye, rEye).coerceIn(0f, 1f)
+            // Dual-subject horizontal spread (e.g. 2 protagonists or protagonist + landmark/animal for 9:16 safety!)
+            val spreadX = if (fgFaces.size >= 2) {
+                val minX = fgFaces.minOf { it.boundingBox.exactCenterX() / w }
+                val maxX = fgFaces.maxOf { it.boundingBox.exactCenterX() / w }
+                (maxX - minX).coerceIn(0f, 1f)
+            } else if (domObj != null && objArea >= 0.08f) {
+                kotlin.math.abs(cx - (domObj.exactCenterX() / w)).coerceIn(0f, 1f)
+            } else 0f
             FrameFramingReport(
                 faceCount = faces.size,
                 foregroundFaceCount = fgFaces.size,
@@ -356,7 +437,13 @@ object OnDeviceVisionAI {
                 bigHead = bigHead,
                 smileProb = smile,
                 eyesOpenProb = eyesOpen,
-                headYawDeg = dom.headEulerAngleY
+                headYawDeg = dom.headEulerAngleY,
+                halfFaceCut = halfFaceCut,
+                subjectCropped = faceCropped || headCut || objCropped,
+                objectAreaRatio = objArea,
+                blownHighlightPct = blownPct,
+                roiSharpness = roiSharp,
+                dualSubjectSpreadX = spreadX
             )
         } catch (_: Exception) {
             FrameFramingReport()
@@ -729,7 +816,7 @@ object OnDeviceVisionAI {
         val orbRatio = brightOrbs.toFloat() / max(1, totalCnt)
         val isBokeh = overallEdge < 0.055f && orbRatio >= 0.06f
 
-        val tiltDeg = if (leftSkyCnt >= 4 && rightSkyCnt >= 4) {
+        val tiltDeg = if (leftSkyCnt >= 8 && rightSkyCnt >= 8 && overallEdge < 0.16f) {
             val dy = (rightSkyY / rightSkyCnt) - (leftSkyY / leftSkyCnt)
             (kotlin.math.atan2(dy.toDouble(), 0.66) * 180.0 / Math.PI).toFloat().coerceIn(-35f, 35f)
         } else 0f
@@ -821,10 +908,47 @@ object OnDeviceVisionAI {
         if (weirdSymbols >= 2) return ""
         // Mixed single digit + lowercase latin + kana (e.g. "2rーと") -> 100% tilted OCR garbage!
         if (kana > 0 && (latin > 0 || digits > 0) && cjk < 2) return ""
-        // v14.0 Bug 3 Fix: Mixed Hangul + Latin/Digits (e.g. "B8월을") -> 100% tilted OCR garbage!
+        // Mixed Hangul + Latin/Digits -> tilted OCR garbage
         if (hangul > 0 && (latin > 0 || digits > 0)) return ""
         // Reject mixed CJK + Hangul noise
         if (hangul > 0 && (cjk > 0 || kana > 0)) return ""
+        // Reject 1-2 char lone Hangul hallucinations on Japanese/Chinese signage (e.g. "기주")
+        if (hangul in 1..2 && cleaned.length <= 2) return ""
+        // Reject repeated 2+ identical CJK/non-Latin noise or 3+ identical Latin characters (e.g. "記無無", "tttu")
+        if (Regex("(.)\\1{2,}").containsMatchIn(cleaned)) return ""
+        if (cjk > 0 && Regex("[\\u4E00-\\u9FFF]\\1").containsMatchIn(cleaned) && cleaned.length <= 4) return ""
+        if (cjk in 1..3 && cleaned.contains('·')) return ""
+        // Reject random Latin/Digit OCR gibberish with no CJK/Kana (e.g. "is.ho", "TITTEY", "bbece", "Fnity", "NOLLIAHO")
+        if (cjk == 0 && kana == 0 && hangul == 0) {
+            if (cleaned.contains('.') || cleaned.contains('|')) return ""
+            val lettersOnly = cleaned.filter { it in 'A'..'Z' || it in 'a'..'z' }
+            if (digits > 0 && lettersOnly.length in 1..6) return ""
+            if (lettersOnly.length < 4) return ""
+            val lower = lettersOnly.lowercase()
+            val vowels = lower.count { it in "aeiouy" }
+            val vowelRatio = vowels.toFloat() / lettersOnly.length
+            if (vowelRatio < 0.22f || vowelRatio > 0.62f) return ""
+            if (Regex("[bcdfghjklmnpqrstvwxz]{3,}").containsMatchIn(lower) &&
+                !Regex("(str|sch|chr|cks|ght|tch|rth|rld|nds|nts|mps|nks|rst|ngs|mpl|ntr|rks|lks|sts)").containsMatchIn(lower)
+            ) return ""
+            // Single-word Latin starting with identical double consonant (e.g. "bbece", "ttmu") or impossible English onset (e.g. "Fnity")
+            if (!cleaned.contains(' ')) {
+                if (Regex("^([bcdfghjklmnpqrstvwxz])\\1").containsMatchIn(lower)) return ""
+                if (Regex("^(fn|bn|cn|dn|fm|gm|km|ln|mn|pn|rn|tn|vn|wn|xn|zn|fb|fg|fh|fk|fp|fv|fz)").containsMatchIn(lower)) return ""
+            }
+            // Short 4-char gibberish or double-leading-consonant noise (e.g. "ttmu", "Gucs")
+            if (lettersOnly.length <= 4 && (lower.startsWith("tt") || lower.endsWith("cs") || lower.endsWith("mu"))) return ""
+            // Reject all-caps random 5-10 char OCR artifacts (e.g. "TITTEY", "ALAANUN", "SUZIK", "NOLLIAHO")
+            val isAllUpper = lettersOnly.all { it in 'A'..'Z' }
+            if (isAllUpper && !cleaned.contains(' ') && lettersOnly.length in 5..10) {
+                val hasRarePattern = Regex("(AA|TT|ZZ|ZK|EY$|IAHO|OLLI|Q[^U])").containsMatchIn(lettersOnly) ||
+                    Regex("[AEIOU]{3,}").containsMatchIn(lettersOnly) ||
+                    lettersOnly.toSet().size <= 4
+                if (hasRarePattern) return ""
+            }
+        }
+        // Reject 2-char lone hiragana fragments (e.g. "おが") that are classic background bokeh hallucinations
+        if (kana == 2 && cjk == 0 && latin == 0 && hangul == 0 && cleaned.all { it.code in 0x3040..0x309F }) return ""
         // Long random katakana+hiragana jumble (e.g. "ギネきは等決京で" has 3+ chaotic script switches)
         if (kana >= 3 && cleaned.length >= 6) {
             // Check if Hiragana and Katakana alternate chaotically (>=3 script switches)

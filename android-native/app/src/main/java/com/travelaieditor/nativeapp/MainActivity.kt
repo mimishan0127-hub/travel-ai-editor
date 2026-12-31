@@ -200,6 +200,16 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
     }
 
     // v6.2 Native System Gallery & Music Library Picker (Lets OPPO ColorOS open native Gallery / Files / Music instead of forcing Google Photos!)
+    var pendingImportUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    fun handlePickedVideos(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        if (state.videos.isNotEmpty()) {
+            pendingImportUris = uris
+        } else {
+            vm.importVideos(uris)
+        }
+    }
+
     val nativeVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -213,7 +223,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         } else {
             data.data?.let { picked.add(it) }
         }
-        if (picked.isNotEmpty()) vm.importVideos(picked)
+        if (picked.isNotEmpty()) handlePickedVideos(picked)
     }
 
     val directFullVideoPicker = rememberLauncherForActivityResult(
@@ -379,7 +389,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v18.7", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v19.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -544,7 +554,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         activeTab = 1
                     }
                 } else {
-                    vm.importVideos(uris)
+                    handlePickedVideos(uris)
                 }
             },
             onFallbackSystemPicker = {
@@ -559,6 +569,45 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                 }
             },
             onDismiss = { showVideoGallery = false }
+        )
+    }
+
+    if (pendingImportUris.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { pendingImportUris = emptyList() },
+            containerColor = CardBg,
+            titleContentColor = TextPrimary,
+            textContentColor = MutedText,
+            title = { Text("🛡️ 專案隔離防混入提醒", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "目前專案「${state.timeline.projectName.ifBlank { "我的旅遊影片" }}」已有 ${state.videos.size} 支影片。\n" +
+                        "您剛選取了 ${pendingImportUris.size} 支新素材，為避免不同趟旅程混在一起，建議建立獨立新專案！"
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        val uris = pendingImportUris
+                        pendingImportUris = emptyList()
+                        vm.importVideosWithIsolation(uris, createNewProject = true)
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = TealAccent, contentColor = Color(0xFF061318))
+                ) {
+                    Text("🆕 建立獨立新專案（推薦）", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        val uris = pendingImportUris
+                        pendingImportUris = emptyList()
+                        vm.importVideosWithIsolation(uris, createNewProject = false)
+                    }
+                ) {
+                    Text("➕ 併入目前專案", color = MutedText)
+                }
+            }
         )
     }
 
@@ -756,41 +805,53 @@ private fun ImportSubScreen(
         }
 
         StudioCard {
-            Text("匯入素材", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("匯入素材", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                StudioBadge(
+                    text = "${state.videos.size} 支影片 · ${state.musicList.size} 首配樂",
+                    color = TealAccent
+                )
+            }
             OutlinedTextField(
                 value = state.timeline.projectName,
                 onValueChange = onRenameProject,
-                label = { Text("專案名稱", fontSize = 12.sp) },
+                label = { Text("專案名稱", fontSize = 11.sp) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                StudioGradientButton(text = "＋ 匯入影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
-                StudioGradientButton(text = "🎵 匯入配樂", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
+            // v18.8 Clean 2-Hero Primary Actions + 3-Chip Aligned Utility Bar
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                StudioGradientButton(text = "＋ 匯入旅遊影片", onClick = onPickVideos, modifier = Modifier.weight(1f), isTeal = false)
+                StudioGradientButton(text = "🎵 選擇配樂", onClick = onPickMusic, modifier = Modifier.weight(1f), isTeal = true)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 StudioPill(
-                    label = "🎧 音訊工坊 MP3",
+                    label = "⚡ 近72h連拍",
+                    selected = false,
+                    onClick = onImportRecentTrip,
+                    accentColor = AmberAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                StudioPill(
+                    label = "🎬 直傳全片",
+                    selected = false,
+                    onClick = onPickDirectFullVideo,
+                    accentColor = TealAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                StudioPill(
+                    label = "🎧 音訊工坊",
                     selected = false,
                     onClick = onOpenAudioStudio,
                     accentColor = BlueAccent,
                     modifier = Modifier.weight(1f)
                 )
-                StudioPill(
-                    label = "🎬 免分析直傳片",
-                    selected = true,
-                    onClick = onPickDirectFullVideo,
-                    accentColor = TealAccent,
-                    modifier = Modifier.weight(1f)
-                )
             }
-            StudioPill(
-                label = "⚡ 智慧匯入近 72 小時連拍影片",
-                selected = false,
-                onClick = onImportRecentTrip,
-                accentColor = AmberAccent,
-                modifier = Modifier.fillMaxWidth()
-            )
             if (state.analyzingMsg.isNotBlank()) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)), color = TealAccent, trackColor = BgElev)
                 Row(
@@ -1049,9 +1110,9 @@ private fun SelectsSubScreen(
                     }
                 }
             }
-            // v16.3 6-Grade Quick Filter Row (細分池×拍攝日雙維分級快速篩選)
+            // 6-Grade Quick Filter Row (細分池×拍攝日雙維分級快速篩選)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StudioPill(label = "全部等級", selected = gradeFilter == null, onClick = { gradeFilter = null }, accentColor = TealAccent)
+                StudioPill(label = "全部等級", selected = gradeFilter == null && !highScoreOnly, onClick = { gradeFilter = null; highScoreOnly = false }, accentColor = TealAccent)
                 listOf(
                     com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.S_CROWN to ("👑S極好" to AmberAccent),
                     com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade.A_CORE to ("🔥A很好" to TealAccent),
@@ -1064,13 +1125,25 @@ private fun SelectsSubScreen(
                     StudioPill(
                         label = "${pair.first} ($cnt)",
                         selected = gradeFilter == g,
-                        onClick = { gradeFilter = if (gradeFilter == g) null else g },
+                        onClick = {
+                            highScoreOnly = false
+                            gradeFilter = if (gradeFilter == g) null else g
+                        },
                         accentColor = pair.second
                     )
                 }
             }
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StudioPill(label = "👑 只看 S/A 級", selected = highScoreOnly, onClick = { highScoreOnly = !highScoreOnly }, accentColor = AmberAccent)
+                StudioPill(
+                    label = "👑 只看 S/A 級",
+                    selected = highScoreOnly,
+                    onClick = {
+                        val next = !highScoreOnly
+                        highScoreOnly = next
+                        if (next) gradeFilter = null
+                    },
+                    accentColor = AmberAccent
+                )
                 StudioPill(label = if (hideExcluded) "✓ 隱藏廢片" else "隱藏廢片", selected = hideExcluded, onClick = { hideExcluded = !hideExcluded }, accentColor = DangerRed)
                 StudioPill(label = if (sortByScore) "排序：分級優先" else "排序：時間", selected = sortByScore, onClick = { sortByScore = !sortByScore }, accentColor = TealAccent)
                 if (availableDays.size > 1) {
@@ -2204,7 +2277,7 @@ private fun ColorAndTextStudioScreen(
                             1 -> {
                                 Image(bitmap = bmp, contentDescription = "LUT", contentScale = ContentScale.Crop, colorFilter = activeLutFilter, modifier = Modifier.fillMaxSize().then(zoomMod))
                                 Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(0.5f).align(Alignment.CenterStart).clipToBounds()) {
-                                    Image(bitmap = bmp, contentDescription = "Orig", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxHeight().fillMaxWidth(2f))
+                                    Image(bitmap = bmp, contentDescription = "Orig", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxHeight().fillMaxWidth(2f).then(zoomMod))
                                 }
                                 Box(modifier = Modifier.align(Alignment.Center).width(2.dp).fillMaxHeight().background(TealAccent))
                                 Text("原片", fontSize = 9.sp, color = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xAA000000)).padding(horizontal = 5.dp, vertical = 2.dp))

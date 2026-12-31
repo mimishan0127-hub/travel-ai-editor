@@ -298,9 +298,9 @@ object MusicAnalyzerV7 {
             transients.add(MusicTransient(tSec, cur.coerceIn(0.30f, 1.0f), band))
         }
 
-        // 3. Multi-Lag Autocorrelation + IOI Cross-Validated BPM Estimation (68..168 BPM)
+        // 3. Multi-Lag Autocorrelation + IOI Cross-Validated BPM Estimation (68..196 BPM)
         val bpm = estimateBpmCrossValidated(onsetStrength, transients)
-        val beatPeriodFrames = ((60f / bpm) / FRAME_HOP_SEC).roundToInt().coerceIn(16, 48)
+        val beatPeriodFrames = ((60f / bpm) / FRAME_HOP_SEC).roundToInt().coerceIn(14, 48)
 
         // 4. Ellis Dynamic Programming Beat Tracker + v14.2 Phase-Locked Bar-1 Grid Refinement!
         val rawTrackedBeatFrames = trackBeatsDP(onsetStrength, beatPeriodFrames)
@@ -338,7 +338,7 @@ object MusicAnalyzerV7 {
         while (iScan < n - 40) {
             val prevAvg = avgSlice(normLufs, iScan - 25, iScan - 5) // 0.5s..0.1s before
             val curVal = normLufs[iScan]
-            if (prevAvg >= 0.25f && curVal <= prevAvg * 0.60f) {
+            if (prevAvg >= 0.28f && curVal <= prevAvg * 0.48f) {
                 // Find the return explosion within 0.16s..1.45s (8..72 frames)
                 var dipMinIdx = iScan
                 var dipMinVal = curVal
@@ -349,7 +349,7 @@ object MusicAnalyzerV7 {
                         dipMinVal = normLufs[k]
                         dipMinIdx = k
                     }
-                    if (k >= iScan + 7 && normLufs[k] >= dipMinVal * 1.44f && normLufs[k] >= prevAvg * 0.68f) {
+                    if (k >= iScan + 7 && normLufs[k] >= dipMinVal * 1.65f && normLufs[k] >= prevAvg * 0.72f) {
                         returnIdx = k
                         break
                     }
@@ -360,7 +360,7 @@ object MusicAnalyzerV7 {
                     val sharpIdx = (max(0, returnIdx - 6)..min(n - 1, returnIdx + 6)).maxByOrNull { onsetStrength[it] + fullBandImpact[it] * 0.5f } ?: returnIdx
                     val retTime = round2(frames[sharpIdx].timeSec)
                     val retMag = ((normLufs[sharpIdx] - dipMinVal) * 0.65f + fullBandImpact[sharpIdx] * 0.45f + onsetStrength[sharpIdx] * 0.30f).coerceIn(0.70f, 1.0f)
-                    if (stutterReturnScored.isEmpty() || retTime - stutterReturnScored.last().first >= 2.0f) {
+                    if (stutterReturnScored.isEmpty() || retTime - stutterReturnScored.last().first >= 4.5f) {
                         pauseStutterPoints.add(retTime)
                         stutterReturnScored.add(retTime to retMag)
                         if (retTime - dipTime >= 0.35f) {
@@ -723,8 +723,11 @@ object MusicAnalyzerV7 {
             return music.strongDownbeats.minByOrNull { abs(it - t) }?.takeIf { abs(it - t) <= 2.0f } ?: t
         }
 
+        // Auto-trim leading silence (e.g. 0..2.0s dead air in YouTube rips) before introStart!
+        val peakE = music.energyCurve.maxOrNull()?.coerceAtLeast(0.2f) ?: 1f
+        val firstAudibleSec = music.energyCurve.indexOfFirst { it >= peakE * 0.14f }.takeIf { it > 0 }?.toFloat() ?: 0f
         val introDur = (targetSec * 0.22f).coerceIn(5.0f, min(12.0f, music.introEndSec.coerceAtLeast(6f)))
-        val introStart = snapToDownbeat(0f).coerceAtLeast(0f)
+        val introStart = snapToDownbeat(firstAudibleSec).coerceAtLeast(firstAudibleSec)
         val introEnd = (introStart + introDur).coerceAtMost(music.durationSec - 15f)
 
         val outroDur = (targetSec * 0.16f).coerceIn(4.5f, 10.0f)
@@ -778,11 +781,11 @@ object MusicAnalyzerV7 {
     }
 
     private fun estimateBpmCrossValidated(onset: FloatArray, transients: List<MusicTransient>): Float {
-        val bins = FloatArray(101) // 68..168 BPM
+        val bins = FloatArray(129) // 68..196 BPM (supports J-Rock / Anime / DnB up to 196 BPM!)
         // Method 1: Onset envelope autocorrelation
         val maxSamples = min(onset.size, 4500) // up to 90s
-        for (bpmInt in 68..168) {
-            val lag = ((60f / bpmInt) / FRAME_HOP_SEC).roundToInt().coerceIn(16, 48)
+        for (bpmInt in 68..196) {
+            val lag = ((60f / bpmInt) / FRAME_HOP_SEC).roundToInt().coerceIn(14, 48)
             var corr = 0f
             var cnt = 0
             var i = 0
@@ -798,30 +801,28 @@ object MusicAnalyzerV7 {
         for (i in strong.indices) {
             for (j in i + 1 until min(strong.size, i + 8)) {
                 val dt = strong[j].timeSec - strong[i].timeSec
-                if (dt in 0.26f..1.80f) {
+                if (dt in 0.24f..1.80f) {
                     for (mult in listOf(1, 2)) {
                         val cand = (60f * mult) / dt
-                        if (cand in 68f..168f) {
-                            val idx = (cand - 68f).roundToInt().coerceIn(0, 100)
+                        if (cand in 68f..196f) {
+                            val idx = (cand - 68f).roundToInt().coerceIn(0, 128)
                             val w = (strong[i].strength * strong[j].strength) / mult.toFloat()
                             bins[idx] += w
                             if (idx > 0) bins[idx - 1] += w * 0.45f
-                            if (idx < 100) bins[idx + 1] += w * 0.45f
+                            if (idx < 128) bins[idx + 1] += w * 0.45f
                         }
                     }
                 }
             }
         }
         var bestIdx = 48
-        for (b in 0..100) if (bins[b] > bins[bestIdx]) bestIdx = b
+        for (b in 0..128) if (bins[b] > bins[bestIdx]) bestIdx = b
         var est = 68f + bestIdx
-        // Octave preference for natural travel editing (84..158 BPM so 150 BPM rock/pop stays crisp!)
-        if (est < 82f && est * 2f <= 158f && bins[(est * 2f - 68f).toInt().coerceIn(0, 100)] >= bins[bestIdx] * 0.52f) {
+        // Octave preference: lift sluggish <82 BPM if true double-time exists; preserve fast 160..192 BPM rock intact!
+        if (est < 82f && est * 2f <= 188f && bins[(est * 2f - 68f).toInt().coerceIn(0, 128)] >= bins[bestIdx] * 0.52f) {
             est *= 2f
-        } else if (est > 158f && bins[(est * 0.5f - 68f).toInt().coerceIn(0, 100)] >= bins[bestIdx] * 0.58f) {
-            est *= 0.5f
         }
-        return est.coerceIn(72f, 166f)
+        return est.coerceIn(72f, 194f)
     }
 
     /**
@@ -941,15 +942,18 @@ object MusicAnalyzerV7 {
     }
 
     private fun findPrimaryDropFrame(normLufs: FloatArray, onset: FloatArray, n: Int): Int {
-        val lo = (n * 0.12f).toInt().coerceAtLeast(50)
-        val hi = (n * 0.78f).toInt().coerceAtMost(n - 50)
+        val lo = (n * 0.10f).toInt().coerceAtLeast(50)
+        val hi = (n * 0.72f).toInt().coerceAtMost(n - 50)
         if (hi <= lo) return n / 3
         var bestIdx = lo
         var bestVal = -1f
         for (i in lo..hi step 4) {
             val pre = avgSlice(normLufs, i - 45, i - 5)
             val post = avgSlice(normLufs, i, i + 45)
-            val jump = (post - pre).coerceAtLeast(0f) * 1.45f + post * 0.55f + onset[i] * 0.35f
+            // Mild early-chorus preference so 30s/60s edits hit Chorus 1 instead of a late 164s bridge drop!
+            val posFrac = i.toFloat() / n.coerceAtLeast(1)
+            val earlyChorusBoost = if (posFrac in 0.14f..0.46f && post >= 0.62f) 0.14f else 0f
+            val jump = (post - pre).coerceAtLeast(0f) * 1.45f + post * 0.55f + onset[i] * 0.35f + earlyChorusBoost
             if (jump > bestVal) {
                 bestVal = jump
                 bestIdx = i

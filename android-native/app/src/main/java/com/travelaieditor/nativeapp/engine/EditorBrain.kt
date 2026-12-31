@@ -128,18 +128,18 @@ object EditorBrain {
         val targetSec = current.targetDurationSec.coerceIn(10, 1200).toFloat()
         val learnedOffset = if (context != null) AestheticMemory.getLearnedCutOffsetSec(context) else 0f
         val music = current.musicPlan.musicItem
-        val bpm = (music?.bpm ?: 115f).coerceIn(70f, 170f)
+        val bpm = (music?.bpm ?: 115f).coerceIn(70f, 200f)
         val beatLen = 60f / bpm
 
-        // ===== STAGE 1: 章節分站與 5 大題材配方規劃 (v9.0 Unified Engine — Legacy v6 Dual-Loop Removed!) =====
+        // ===== STAGE 1: 章節分站與 5 大題材配方規劃 =====
         onStage(ReviewStageUpdate(1, 1, "1. 章節故事與題材配方規劃", "嚴守「${current.theme.label}」配方＋分站章節大→中→特語法..."))
         val clustered = MediaAnalyzer.clusterScenes(rawUsable)
 
-        val highBpmFactor = when {
-            bpm >= 132f && current.pacingDensity in setOf(PacingDensity.ULTRA_SLOW, PacingDensity.RELAXED, PacingDensity.BALANCED) -> 1.85f
-            bpm >= 132f && current.pacingDensity == PacingDensity.DYNAMIC -> 1.35f
-            else -> 1.0f
-        }
+        // Smooth continuous high-BPM scaling (hits ~1.85x at 150 BPM and scales smoothly up to 2.15x at 176-196 BPM!)
+        val highBpmFactor = if (bpm > 124f && current.pacingDensity != PacingDensity.MUSIC_DRIVEN) {
+            val scale = if (current.pacingDensity == PacingDensity.DYNAMIC) 0.55f else 0.92f
+            (1.0f + ((bpm - 124f) / 30f) * scale).coerceIn(1.0f, 2.15f)
+        } else 1.0f
         val beatDensityFactor = when (current.beatCutMode) {
             BeatCutMode.SMOOTH -> 1.25f
             BeatCutMode.DRUM_HITS -> 0.98f
@@ -208,13 +208,20 @@ object EditorBrain {
                 coreStart = sel.coreStartSec,
                 coreEnd = max(sel.coreEndSec, sel.actionHoldEndSec)
             )
+            val prevSel = plan.orderedClips.getOrNull(idx - 1)
+            val isChapterOrTimeJump = prevSel != null && (
+                prevSel.sceneGroupId != sel.sceneGroupId ||
+                    prevSel.dayIndex != sel.dayIndex ||
+                    prevSel.lightingMood != sel.lightingMood
+                )
+            // Restrained Cinema Transition Grammar: crisp hard_cut inside same stop; dissolve/blend across stop/day/lighting jumps!
             val transIn = when {
                 idx == 0 -> "hard_cut"
-                sel.foregroundWipeSec >= 0f -> "hard_cut" // v10.2 Depth V2 Natural Foreground Wipe Seamless Cut!
+                sel.foregroundWipeSec >= 0f -> "hard_cut"
                 current.transitionStrategy == TransitionStrategy.HARD_CUT_FOCUS -> "hard_cut"
                 current.transitionStrategy == TransitionStrategy.CINEMATIC_DISSOLVE -> calmTrans[idx % calmTrans.size]
                 idx == plan.orderedClips.lastIndex -> "cross_dissolve"
-                idx % 3 == 0 -> peakTrans[idx % peakTrans.size]
+                isChapterOrTimeJump -> if (prevSel?.lightingMood != sel.lightingMood) "cross_dissolve" else peakTrans[idx % peakTrans.size]
                 else -> "hard_cut"
             }
             val autoRamp = when {
@@ -328,6 +335,11 @@ object EditorBrain {
                 headCutRatio = sel.headCutRatio,
                 forensicNotebook = sel.forensicNotebook,
                 microSamples = sel.microSamples,
+                root1Entity = sel.root1Entity,
+                root2Activity = sel.root2Activity,
+                root3Place = sel.root3Place,
+                root4Climate = sel.root4Climate,
+                root5Intent = sel.root5Intent,
                 thumbnail = sel.thumbnail
             )
         }.toMutableList()
@@ -381,8 +393,8 @@ object EditorBrain {
         // for obvious defects (bloated transit > 2.3s, weak Act-3 climax clip) and self-corrects FIRST!
         workingDoc = runEditorPreFlightCheck(workingDoc, musicList, targetSec, learnedOffset)
 
-        // ===== STAGE 4-6: v18.0 雙腦逐幀看片閉環（0.2s預檢 × 0.1s換片精切 × 0.5s全片審片）衝刺 95+ 分 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v18.0 審片導演 0.5s 全片核對雙腦協作", "目標 95+ 分｜7 大處方簽診斷、0.1s瑕疵切除、0/50/100 敘事與實秒配額..."))
+        // ===== STAGE 4-6: 雙腦逐幀看片閉環（0.2s預檢 × 0.1s換片精切 × 0.5s全片審片）衝刺 95+ 分 =====
+        onStage(ReviewStageUpdate(4, 1, "4. v19.0 審片導演 0.5s 全片核對雙腦協作", "目標 95+ 分｜通用主體紅線、0.1s瑕疵切除、0/50/100 敘事與實秒配額..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -397,7 +409,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v18.0 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v19.0 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -405,7 +417,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v18.7 原生極速×滿血精準×4色雷達 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v19.0 通用全主體×零漂移對拍 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

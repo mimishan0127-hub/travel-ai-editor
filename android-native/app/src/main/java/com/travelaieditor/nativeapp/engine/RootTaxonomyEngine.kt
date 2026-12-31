@@ -1,0 +1,364 @@
+package com.travelaieditor.nativeapp.engine
+
+import com.travelaieditor.nativeapp.model.LightingMood
+import com.travelaieditor.nativeapp.model.PersonRole
+import com.travelaieditor.nativeapp.model.ShotScale
+import com.travelaieditor.nativeapp.model.SubjectType
+import java.util.Locale
+
+/**
+ * Single-Pass Orthogonal 5-Root Global Taxonomy Engine (v19.1):
+ * - 5 independent, non-overlapping Main Roots (70 global branches) so Entity, Activity, Place,
+ *   Micro-Climate, and Director Intent NEVER overwrite each other!
+ * - 3-Tier Global Fallback Tree + 12 Extreme Photography Exception Shields (fake statue/screen face,
+ *   drone top-down, underwater, fireworks, timelapse, macro showcase, glass ghost, tilt-up reveal,
+ *   tunnel dark-to-light, dense OCR text card, letterbox/120fps slowmo, silhouette human).
+ */
+object RootTaxonomyEngine {
+
+    data class Root5DResult(
+        val root1Entity: String,    // Protected Entity / Who (12 branches)
+        val root2Activity: String,  // Global Activity / Object (16 branches)
+        val root3Place: String,     // Global Place / Terrain (16 branches)
+        val root4Climate: String,   // Global Light / Micro-Climate (12 branches)
+        val root5Intent: String,    // Director Intent / Expression / Audio / Gate (14 branches)
+        val canonicalSubject: SubjectType,
+        val canonicalSubCluster: String,
+        val criticScorePenalty: Float,
+        val isHardRejected: Boolean,
+        val isTransitExempt: Boolean
+    )
+
+    data class Signals(
+        val rawLabels: List<String>,
+        val clipTopSummary: String,
+        val clipCriticNote: String,
+        val ocrText: String,
+        val faceAreaRatio: Float,
+        val foregroundFaceCount: Int,
+        val hasBodyPose: Boolean,
+        val isBackViewPose: Boolean,
+        val isSilhouetteHuman: Boolean,
+        val hasHandAction: Boolean,
+        val objectAreaRatio: Float,
+        val isSmiling: Boolean,
+        val isLaughingAudio: Boolean,
+        val isAwkwardExpr: Boolean,
+        val motionScore: Float,
+        val panX: Float,
+        val endsWithSettle: Boolean,
+        val isRevealArc: Boolean,
+        val meanLuma: Float,
+        val lumaSpan: Float,
+        val saturation: Float,
+        val warmth: Float,
+        val centerPop: Float,
+        val blownHighlightPct: Float,
+        val roiSharpness: Float,
+        val captureHourOfDay: Int,
+        val captureFps: Float,
+        val isSilentTimelapse: Boolean,
+        val shotScale: ShotScale,
+        val lightingMood: LightingMood,
+        val headCutRatioPostTrim: Float,
+        val faceCroppedRatioPostTrim: Float,
+        val halfFaceCutRatioPostTrim: Float,
+        val hasGenuineVocal: Boolean,
+        val audioSceneTag: String
+    )
+
+    fun classify5D(sig: Signals): Root5DResult {
+        val lbls = sig.rawLabels.map { it.lowercase(Locale.US) }.toSet()
+        val lblStr = lbls.joinToString(" ")
+        val clip = sig.clipTopSummary
+        val ocr = sig.ocrText.lowercase(Locale.US)
+
+        // === 12 Extreme Exception Detectors ===
+        val isFakeStatueOrScreenFace = (lbls.any {
+            it.contains("statue") || it.contains("sculpture") || it.contains("painting") ||
+                it.contains("billboard") || it.contains("poster") || it.contains("screen") || it.contains("monitor")
+        }) && !sig.isSmiling && !sig.hasHandAction
+        val isUnderwater = lbls.any { it.contains("underwater") || it.contains("coral") || it.contains("fish") || it.contains("aquarium") || it.contains("scuba") }
+        val isFireworksOrStage = sig.meanLuma <= 0.34f && sig.saturation >= 0.42f
+        val isDenseTextCard = sig.ocrText.length >= 10 && sig.motionScore <= 0.28f && sig.faceAreaRatio < 0.015f
+        val isMacroShowcase = sig.objectAreaRatio >= 0.65f && sig.roiSharpness >= 0.30f && sig.motionScore <= 0.26f && sig.faceAreaRatio < 0.015f
+        val isTunnelOrDarkReveal = sig.lumaSpan >= 0.40f && !sig.isSilentTimelapse
+        val isSuperSlowMo = sig.captureFps >= 100f
+
+        val realFgFaceRatio = if (isFakeStatueOrScreenFace) 0f else sig.faceAreaRatio
+        val realFgFaceCount = if (isFakeStatueOrScreenFace) 0 else sig.foregroundFaceCount
+
+        // === ROOT 1: Protected Entity / Who (12 Global Branches) ===
+        val hasAnimalLbl = lbls.any {
+            it.contains("cat") || it.contains("dog") || it.contains("deer") || it.contains("bird") ||
+                it.contains("animal") || it.contains("horse") || it.contains("wildlife") || it.contains("pet")
+        }
+        val hasMarineLbl = isUnderwater || lbls.any { it.contains("dolphin") || it.contains("turtle") || it.contains("whale") }
+        val hasCrowdLbl = lbls.any { it.contains("crowd") || it.contains("audience") || it.contains("festival") || it.contains("parade") }
+        val hasPerformerLbl = lbls.any { it.contains("musician") || it.contains("dance") || it.contains("chef") || it.contains("concert") || it.contains("stage") }
+        val hasMlHuman = !isFakeStatueOrScreenFace && lbls.any {
+            it.contains("person") || it.contains("people") || it.contains("selfie") || it.contains("portrait") || it.contains("smile")
+        }
+
+        val root1 = when {
+            realFgFaceCount >= 3 -> "PROTAGONIST_GROUP"
+            realFgFaceCount == 2 && realFgFaceRatio >= 0.020f -> "PROTAGONIST_COUPLE"
+            realFgFaceRatio >= 0.020f -> "PROTAGONIST_SOLO"
+            sig.isSilhouetteHuman && !isFakeStatueOrScreenFace -> "SILHOUETTE_HUMAN"
+            hasMarineLbl -> "ANIMAL_MARINE_AQUATIC"
+            hasAnimalLbl -> if (lbls.any { it.contains("cat") || it.contains("dog") || it.contains("pet") }) "ANIMAL_COMPANION" else "ANIMAL_WILD_SAFARI"
+            hasPerformerLbl -> "ARTISAN_PERFORMER"
+            sig.hasBodyPose && sig.isBackViewPose && (hasMlHuman || sig.objectAreaRatio >= 0.14f) -> "PROTAGONIST_BACK_TRACK"
+            hasMlHuman && sig.objectAreaRatio in 0.12f..0.65f && sig.shotScale != ShotScale.WIDE -> "STREET_HUMAN_HERO"
+            hasCrowdLbl && realFgFaceRatio < 0.020f -> "CROWD_FESTIVAL"
+            else -> "NON_HUMAN_PURE"
+        }
+
+        // === ROOT 2: Global Activity / Food / Transit / Object (16 Global Branches) ===
+        val isFoodHot = lblStr.contains("soup") || lblStr.contains("noodle") || lblStr.contains("ramen") || lblStr.contains("curry") || lblStr.contains("stew") || lblStr.contains("rice") || clip.contains("拉麵") || clip.contains("火鍋") || clip.contains("湯")
+        val isFoodGrill = lblStr.contains("steak") || lblStr.contains("barbecue") || lblStr.contains("grill") || lblStr.contains("meat") || clip.contains("燒肉") || clip.contains("烤")
+        val isFoodSeafood = lblStr.contains("sushi") || lblStr.contains("seafood") || lblStr.contains("sashimi") || lblStr.contains("crab") || clip.contains("海鮮") || clip.contains("壽司")
+        val isFoodBakeryPasta = lblStr.contains("bread") || lblStr.contains("pasta") || lblStr.contains("pizza") || lblStr.contains("burger") || lblStr.contains("brunch") || lblStr.contains("sandwich") || lblStr.contains("pastry")
+        val isFoodDessertDrink = lblStr.contains("dessert") || lblStr.contains("cake") || lblStr.contains("ice cream") || lblStr.contains("coffee") || lblStr.contains("tea") || lblStr.contains("drink") || lblStr.contains("beverage") || clip.contains("咖啡") || clip.contains("甜點") || clip.contains("抹茶")
+        val isFoodStreet = lblStr.contains("snack") || lblStr.contains("food") || lblStr.contains("dish") || lblStr.contains("cuisine") || lblStr.contains("meal") || clip.contains("美食") || clip.contains("小吃")
+        val isToast = clip.contains("乾杯") || clip.contains("舉杯") || (lblStr.contains("wine") && sig.hasHandAction)
+        val isRail = lblStr.contains("train") || lblStr.contains("railway") || lblStr.contains("subway") || lblStr.contains("tram") || lblStr.contains("locomotive")
+        val isRoadVehicle = lblStr.contains("car") || lblStr.contains("vehicle") || lblStr.contains("bus") || lblStr.contains("windshield") || lblStr.contains("bicycle") || lblStr.contains("motorcycle")
+        val isAirSeaCable = lblStr.contains("airplane") || lblStr.contains("aircraft") || lblStr.contains("boat") || lblStr.contains("ship") || lblStr.contains("ferry") || lblStr.contains("gondola") || lblStr.contains("cable car") || lblStr.contains("balloon")
+        val isWorshipRitual = clip.contains("參拜") || clip.contains("祈福") || clip.contains("達摩") || clip.contains("御守") || lblStr.contains("temple") || lblStr.contains("shrine") || lblStr.contains("church")
+        val isMuseumCraft = lblStr.contains("museum") || lblStr.contains("art") || lblStr.contains("souvenir") || lblStr.contains("gift") || lblStr.contains("shop") || lblStr.contains("store") || clip.contains("伴手禮") || clip.contains("開箱") || clip.contains("市集")
+        val isAdventure = lblStr.contains("ski") || lblStr.contains("surf") || lblStr.contains("hiking") || lblStr.contains("kayak") || isUnderwater || (sig.motionScore >= 0.65f && !isRoadVehicle)
+        val isStayRelax = lblStr.contains("hotel") || lblStr.contains("resort") || lblStr.contains("pool") || lblStr.contains("bed") || lblStr.contains("spa")
+
+        val isCouplePlayful = (root1 == "PROTAGONIST_COUPLE" || root1 == "PROTAGONIST_GROUP") &&
+            (sig.isSmiling || sig.isLaughingAudio || sig.hasHandAction || sig.motionScore >= 0.25f)
+
+        val root2 = when {
+            isToast -> "DRINK_TOAST_NIGHTLIFE"
+            isFoodHot -> "FOOD_WARM_BOWL_SOUP"
+            isFoodGrill -> "FOOD_GRILL_STEAK_BBQ"
+            isFoodSeafood -> "FOOD_SEAFOOD_FRESH"
+            isFoodBakeryPasta -> "FOOD_BAKERY_PASTA_CAFE"
+            isFoodDessertDrink -> "FOOD_DESSERT_BEVERAGE"
+            isFoodStreet -> "FOOD_STREET_SNACK_MARKET"
+            sig.hasHandAction && realFgFaceRatio < 0.03f -> "POV_HAND_OBJECT"
+            isCouplePlayful -> "PLAYFUL_INTERACTION"
+            isAirSeaCable -> "TRANSIT_AIR_SEA_CABLE"
+            isRail -> "TRANSIT_RAIL_TRAM"
+            isRoadVehicle && root1 == "NON_HUMAN_PURE" -> "TRANSIT_ROAD_SCENIC"
+            isRoadVehicle && realFgFaceRatio < 0.025f -> "TRANSIT_ROAD_SCENIC"
+            isAdventure -> "OUTDOOR_ADVENTURE"
+            isWorshipRitual -> "CULTURE_HERITAGE_RITUAL"
+            isMuseumCraft -> "MUSEUM_ART_CRAFT"
+            isStayRelax -> "STAY_WELLNESS_CHILL"
+            else -> "WALKING_EXPLORE"
+        }
+
+        // === ROOT 3: Global Place / Terrain (16 Global Branches + Attribute Fallback) ===
+        val root3 = when {
+            isUnderwater || lblStr.contains("ocean") || lblStr.contains("beach") || lblStr.contains("coast") || lblStr.contains("sea") || clip.contains("海") -> "OCEAN_ISLAND_COAST"
+            lblStr.contains("river") || lblStr.contains("lake") || lblStr.contains("waterfall") || lblStr.contains("canal") || clip.contains("河") || clip.contains("湖") || clip.contains("鴨川") -> "RIVER_WATERFALL_LAKE"
+            lblStr.contains("glacier") || lblStr.contains("mountain") || lblStr.contains("snow") || lblStr.contains("volcano") || clip.contains("富士山") || clip.contains("雪山") -> "ALPINE_MOUNTAIN_GLACIER"
+            lblStr.contains("desert") || lblStr.contains("canyon") || lblStr.contains("dune") || lblStr.contains("sand") -> "CANYON_DESERT_DUNES"
+            lblStr.contains("flower") || lblStr.contains("blossom") || lblStr.contains("sakura") || lblStr.contains("maple") || lblStr.contains("garden") || clip.contains("櫻花") || clip.contains("楓") -> "SEASONAL_BOTANICAL"
+            lblStr.contains("forest") || lblStr.contains("woodland") || lblStr.contains("bamboo") || lblStr.contains("jungle") || lblStr.contains("tree") && !lblStr.contains("building") -> "FOREST_WOODLAND_TRAIL"
+            lblStr.contains("cathedral") || lblStr.contains("church") || lblStr.contains("mosque") || lblStr.contains("shrine") || lblStr.contains("temple") || clip.contains("神社") || clip.contains("鳥居") || clip.contains("古寺") || ocr.contains("神社") || ocr.contains("cathedral") -> "RELIGIOUS_SACRED_SITE"
+            lblStr.contains("castle") || lblStr.contains("palace") || lblStr.contains("ruin") || lblStr.contains("monument") || clip.contains("城堡") || clip.contains("天守閣") -> "HISTORIC_CASTLE_RUINS"
+            lblStr.contains("station") || lblStr.contains("airport") || lblStr.contains("harbor") || lblStr.contains("platform") || lblStr.contains("subway") -> "TRANSIT_HUB_STATION"
+            lblStr.contains("cafe") || lblStr.contains("restaurant") || lblStr.contains("bistro") || lblStr.contains("bar") || clip.contains("咖啡廳") || clip.contains("居酒屋") -> "DINING_CAFE_AMBIENCE"
+            lblStr.contains("market") || lblStr.contains("bazaar") || lblStr.contains("mall") || lblStr.contains("arcade") || clip.contains("商店街") || clip.contains("市集") || clip.contains("夜市") -> "LOCAL_MARKET_ARCADE"
+            lblStr.contains("museum") || lblStr.contains("gallery") || lblStr.contains("library") -> "GALLERY_INDOOR_CULTURE"
+            lblStr.contains("hotel") || lblStr.contains("resort") || lblStr.contains("room") || lblStr.contains("interior") -> "RESORT_STAY_INTERIOR"
+            sig.lightingMood == LightingMood.NIGHT && (lblStr.contains("neon") || lblStr.contains("city") || lblStr.contains("street") || isFireworksOrStage) -> "NEON_NIGHT_DISTRICT"
+            lblStr.contains("skyscraper") || lblStr.contains("tower") || lblStr.contains("bridge") || lblStr.contains("skyline") || clip.contains("展望台") || clip.contains("通天閣") -> "MODERN_SKYLINE_TOWER"
+            else -> "OLD_TOWN_COBBLESTONE"
+        }
+
+        // === ROOT 4: Global Light & Micro-Climate (12 Global Branches) ===
+        val root4 = when {
+            sig.lightingMood == LightingMood.NIGHT || (sig.captureHourOfDay >= 18 || sig.captureHourOfDay in 0..4) && sig.meanLuma <= 0.50f ->
+                if (sig.saturation >= 0.36f || isFireworksOrStage) "NEON_URBAN_NIGHT" else "MOODY_QUIET_NIGHT"
+            sig.meanLuma >= 0.76f && sig.saturation <= 0.15f -> "SNOW_POLAR_HIGHKEY"
+            sig.lightingMood == LightingMood.GOLDEN_HOUR && sig.captureHourOfDay !in 9..15 -> "GOLDEN_SUNRISE_SUNSET"
+            sig.warmth <= -0.05f && sig.meanLuma in 0.22f..0.46f && !isUnderwater -> "BLUE_HOUR_TWILIGHT"
+            sig.lightingMood == LightingMood.INDOOR_WARM -> "WARM_COZY_INDOOR"
+            sig.saturation <= 0.11f && sig.meanLuma in 0.30f..0.48f && sig.centerPop < 0.48f && sig.warmth < 0.01f -> "RAIN_STORMY_WET"
+            sig.saturation in 0.12f..0.24f && sig.meanLuma in 0.34f..0.62f && sig.blownHighlightPct in 0.03f..0.28f -> "OVERCAST_SUNBREAK"
+            sig.saturation <= 0.20f && sig.centerPop < 0.45f && (root2.startsWith("FOOD_") || root3 == "FOREST_WOODLAND_TRAIL") -> "MIST_FOG_STEAM"
+            sig.meanLuma >= 0.60f && sig.saturation >= 0.34f -> "CLEAR_TROPICAL_BRIGHT"
+            sig.meanLuma >= 0.56f && sig.saturation <= 0.26f -> "BACKLIT_AIRY_GLOW"
+            else -> "CRISP_ALPINE_DAYLIGHT"
+        }
+
+        // === Negative Critic Score Penalty (Directly links Critic Note -> Score & Gate!) ===
+        val criticPen = when {
+            sig.clipCriticNote.contains("低頭滑手機") || sig.clipCriticNote.contains("呆滯無神") -> 0.18f
+            sig.clipCriticNote.contains("歪嘴") || sig.clipCriticNote.contains("閉眼") -> 0.16f
+            sig.clipCriticNote.contains("慘白過曝") -> if (sig.blownHighlightPct >= 0.22f) 0.16f else 0.06f
+            sig.clipCriticNote.contains("雜亂") || sig.clipCriticNote.contains("人頭海") -> 0.12f
+            sig.clipCriticNote.contains("嚴重歪斜") || sig.clipCriticNote.contains("切頭") -> 0.18f
+            else -> 0f
+        }
+
+        // === Post-Trim Hard Redline Gate (Evaluated STRICTLY AFTER Stage 4 Trim!) ===
+        val isSevereFraming = sig.headCutRatioPostTrim >= 0.40f ||
+            sig.faceCroppedRatioPostTrim >= 0.40f ||
+            sig.halfFaceCutRatioPostTrim >= 0.25f
+        val isSevereBlown = sig.blownHighlightPct >= 0.55f && !isFireworksOrStage
+        val isHardReject = isSevereFraming || isSevereBlown
+
+        // === Foreground Interaction Transit Exemption ===
+        val isTransitExempt = (root1 == "PROTAGONIST_COUPLE" || root1 == "PROTAGONIST_GROUP" || root1 == "PROTAGONIST_SOLO") &&
+            (sig.isSmiling || sig.isLaughingAudio || root2 == "PLAYFUL_INTERACTION")
+
+        // === ROOT 5: Director Intent / Expression / Audio / Gate (14 Branches) ===
+        val isAsmrAudio = sig.audioSceneTag == "nature" || isUnderwater || root2 == "TRANSIT_RAIL_TRAM" || root2 == "FOOD_GRILL_STEAK_BBQ"
+        val root5 = when {
+            isHardReject -> "GATE_REJECT_REDLINE"
+            sig.isAwkwardExpr || sig.clipCriticNote.contains("低頭滑手機") -> "EXPR_NEGATIVE_PHONE_BLINK"
+            isDenseTextCard || isMacroShowcase || root2.startsWith("FOOD_") || root2 == "POV_HAND_OBJECT" -> "INTENT_SHOWCASE_HOLD"
+            sig.isRevealArc || isTunnelOrDarkReveal -> "INTENT_REVEAL_PUSH"
+            (root1.startsWith("PROTAGONIST") && (sig.isSmiling || sig.isLaughingAudio)) -> "EXPR_JOY_LAUGH_SMILE"
+            root2 == "PLAYFUL_INTERACTION" -> "EXPR_PLAYFUL_SURPRISE"
+            sig.hasGenuineVocal || isAsmrAudio -> if (sig.hasGenuineVocal) "AUDIO_VOCAL_CLEAR" else "AUDIO_GLOBAL_ASMR"
+            root2.startsWith("TRANSIT_") && !isTransitExempt -> "INTENT_TRANSIT_BRIDGE"
+            sig.shotScale == ShotScale.WIDE && root1 == "NON_HUMAN_PURE" && sig.motionScore <= 0.32f -> "INTENT_ESTABLISH_VISTA"
+            kotlin.math.abs(sig.panX) >= 0.28f && sig.objectAreaRatio in 0.10f..0.55f -> "INTENT_ORBIT_HERO"
+            sig.motionScore >= 0.38f && !sig.isSilentTimelapse -> "INTENT_FOLLOW_TRACK"
+            isSuperSlowMo || sig.endsWithSettle -> "INTENT_HOOK_OPENING"
+            else -> "INTENT_BONDING_VIBE"
+        }
+
+        // === Single-Direction Derived SubjectType & SubCluster (Read-Only from 5 Roots!) ===
+        val canonicalSubject = deriveSubjectType(root1, root2, root3, isHardReject)
+        val canonicalSubCluster = deriveSubCluster(root1, root2, root3, root4, isHardReject)
+
+        return Root5DResult(
+            root1Entity = root1,
+            root2Activity = root2,
+            root3Place = root3,
+            root4Climate = root4,
+            root5Intent = root5,
+            canonicalSubject = canonicalSubject,
+            canonicalSubCluster = canonicalSubCluster,
+            criticScorePenalty = criticPen,
+            isHardRejected = isHardReject,
+            isTransitExempt = isTransitExempt
+        )
+    }
+
+    private fun deriveSubjectType(root1: String, root2: String, root3: String, isHardReject: Boolean): SubjectType = when {
+        isHardReject -> SubjectType.NO_SUBJECT_DEFECT
+        root1 == "ANIMAL_COMPANION" || root1 == "ANIMAL_WILD_SAFARI" || root1 == "ANIMAL_MARINE_AQUATIC" -> SubjectType.ANIMAL_PET
+        root1.startsWith("PROTAGONIST") || root1 == "COMPANION_CANDID" || root1 == "SILHOUETTE_HUMAN" || root1 == "STREET_HUMAN_HERO" -> SubjectType.PEOPLE_INTERACTION
+        root2.startsWith("FOOD_") || root2 == "DRINK_TOAST_NIGHTLIFE" -> SubjectType.FOOD_SHOP
+        root2.startsWith("TRANSIT_") -> SubjectType.TRANSPORT_RIDE
+        root2 == "MUSEUM_ART_CRAFT" || root2 == "POV_HAND_OBJECT" -> SubjectType.CRAFT_SOUVENIR
+        root3 == "OCEAN_ISLAND_COAST" || root3 == "RIVER_WATERFALL_LAKE" -> SubjectType.NATURE_WATER
+        root3 == "ALPINE_MOUNTAIN_GLACIER" || root3 == "CANYON_DESERT_DUNES" || root3 == "FOREST_WOODLAND_TRAIL" || root3 == "SEASONAL_BOTANICAL" -> SubjectType.NATURE_SCENERY
+        root3 == "DINING_CAFE_AMBIENCE" || root3 == "LOCAL_MARKET_ARCADE" -> SubjectType.SHOP_CAFE
+        root3 == "RESORT_STAY_INTERIOR" -> SubjectType.HOTEL_STAY
+        root3 == "RELIGIOUS_SACRED_SITE" || root3 == "HISTORIC_CASTLE_RUINS" || root3 == "MODERN_SKYLINE_TOWER" || root3 == "NEON_NIGHT_DISTRICT" || root3 == "OLD_TOWN_COBBLESTONE" || root3 == "GALLERY_INDOOR_CULTURE" -> SubjectType.ARCHITECTURE_LANDMARK
+        else -> SubjectType.AMBIENT_BROLL
+    }
+
+    private fun deriveSubCluster(root1: String, root2: String, root3: String, root4: String, isHardReject: Boolean): String = when {
+        isHardReject -> "⚠️ 紅線淘汰"
+        root1 == "PROTAGONIST_COUPLE" || root1 == "PROTAGONIST_GROUP" -> "🥰 雙人多人互動"
+        root1 == "PROTAGONIST_SOLO" -> "😊 主角特寫"
+        root1 == "PROTAGONIST_BACK_TRACK" || root1 == "SILHOUETTE_HUMAN" -> "🚶 旅人背影剪影"
+        root1.startsWith("ANIMAL_") -> "🐾 動物生態"
+        root2.startsWith("FOOD_") || root2 == "DRINK_TOAST_NIGHTLIFE" -> "🍽️ 全球美食飲品"
+        root2 == "POV_HAND_OBJECT" -> "🖐️ 第一人稱手物"
+        root2.startsWith("TRANSIT_") -> "🚆 交通載具移動"
+        root3 == "RELIGIOUS_SACRED_SITE" -> "🏛️ 宗教聖地古寺"
+        root3 == "HISTORIC_CASTLE_RUINS" -> "🏰 城堡古蹟遺跡"
+        root3 == "OCEAN_ISLAND_COAST" || root3 == "RIVER_WATERFALL_LAKE" -> "🌊 海岸河川水景"
+        root3 == "ALPINE_MOUNTAIN_GLACIER" || root3 == "CANYON_DESERT_DUNES" -> "🏔️ 山岳峽谷大景"
+        root3 == "FOREST_WOODLAND_TRAIL" || root3 == "SEASONAL_BOTANICAL" -> "🌿 森林花海自然"
+        root3 == "LOCAL_MARKET_ARCADE" || root3 == "DINING_CAFE_AMBIENCE" -> "🛍️ 市集餐飲空間"
+        root4 == "NEON_URBAN_NIGHT" || root4 == "MOODY_QUIET_NIGHT" -> "🌃 都市夜景燈火"
+        else -> "🏙️ 城市街景地標"
+    }
+
+    fun labelZh(code: String): String = when (code) {
+        // Root 1
+        "PROTAGONIST_SOLO" -> "單人主角"
+        "PROTAGONIST_COUPLE" -> "雙人主角"
+        "PROTAGONIST_GROUP" -> "多人合影"
+        "PROTAGONIST_BACK_TRACK" -> "主角背影"
+        "COMPANION_CANDID" -> "旅伴側拍"
+        "STREET_HUMAN_HERO" -> "街拍行人"
+        "ARTISAN_PERFORMER" -> "職人表演"
+        "ANIMAL_COMPANION" -> "萌寵貓狗"
+        "ANIMAL_WILD_SAFARI" -> "野生動物"
+        "ANIMAL_MARINE_AQUATIC" -> "海洋生物"
+        "CROWD_FESTIVAL" -> "慶典人潮"
+        "SILHOUETTE_HUMAN" -> "逆光剪影"
+        "NON_HUMAN_PURE" -> "純景純物"
+        // Root 2
+        "FOOD_WARM_BOWL_SOUP" -> "熱湯麵飯"
+        "FOOD_GRILL_STEAK_BBQ" -> "燒烤牛排"
+        "FOOD_SEAFOOD_FRESH" -> "生鮮海鮮"
+        "FOOD_BAKERY_PASTA_CAFE" -> "早午餐烘焙"
+        "FOOD_STREET_SNACK_MARKET" -> "街頭小吃"
+        "FOOD_DESSERT_BEVERAGE" -> "甜點咖啡"
+        "DRINK_TOAST_NIGHTLIFE" -> "舉杯微醺"
+        "POV_HAND_OBJECT" -> "POV手物"
+        "CULTURE_HERITAGE_RITUAL" -> "文化儀式"
+        "MUSEUM_ART_CRAFT" -> "看展選物"
+        "TRANSIT_RAIL_TRAM" -> "軌道列車"
+        "TRANSIT_ROAD_SCENIC" -> "公路車行"
+        "TRANSIT_AIR_SEA_CABLE" -> "航行纜車"
+        "PLAYFUL_INTERACTION" -> "打鬧互動"
+        "OUTDOOR_ADVENTURE" -> "戶外探險"
+        "STAY_WELLNESS_CHILL" -> "旅宿歇息"
+        "WALKING_EXPLORE" -> "漫步探索"
+        // Root 3
+        "RELIGIOUS_SACRED_SITE" -> "宗教古蹟"
+        "HISTORIC_CASTLE_RUINS" -> "城堡遺跡"
+        "OLD_TOWN_COBBLESTONE" -> "老街巷弄"
+        "MODERN_SKYLINE_TOWER" -> "現代高塔"
+        "NEON_NIGHT_DISTRICT" -> "霓虹夜街"
+        "LOCAL_MARKET_ARCADE" -> "市集拱廊"
+        "DINING_CAFE_AMBIENCE" -> "餐酒咖啡"
+        "TRANSIT_HUB_STATION" -> "車站港口"
+        "ALPINE_MOUNTAIN_GLACIER" -> "雪山山岳"
+        "CANYON_DESERT_DUNES" -> "峽谷沙漠"
+        "FOREST_WOODLAND_TRAIL" -> "森林步道"
+        "SEASONAL_BOTANICAL" -> "四季花海"
+        "RIVER_WATERFALL_LAKE" -> "河川湖瀑"
+        "OCEAN_ISLAND_COAST" -> "海岸海島"
+        "GALLERY_INDOOR_CULTURE" -> "展館室內"
+        "RESORT_STAY_INTERIOR" -> "旅宿空間"
+        // Root 4
+        "CLEAR_TROPICAL_BRIGHT" -> "豔陽晴日"
+        "CRISP_ALPINE_DAYLIGHT" -> "清透日光"
+        "BACKLIT_AIRY_GLOW" -> "逆光空氣"
+        "GOLDEN_SUNRISE_SUNSET" -> "黃金晨昏"
+        "BLUE_HOUR_TWILIGHT" -> "魔幻藍調"
+        "NEON_URBAN_NIGHT" -> "霓虹夜拍"
+        "MOODY_QUIET_NIGHT" -> "靜謐微光"
+        "WARM_COZY_INDOOR" -> "暖黃室內"
+        "OVERCAST_SUNBREAK" -> "陰天微光"
+        "RAIN_STORMY_WET" -> "陰雨濕地"
+        "SNOW_POLAR_HIGHKEY" -> "純白雪景"
+        "MIST_FOG_STEAM" -> "山嵐蒸氣"
+        // Root 5
+        "INTENT_HOOK_OPENING" -> "開場鉤子"
+        "INTENT_ESTABLISH_VISTA" -> "空間建立"
+        "INTENT_REVEAL_PUSH" -> "揭幕推進"
+        "INTENT_FOLLOW_TRACK" -> "跟拍追隨"
+        "INTENT_ORBIT_HERO" -> "環繞運鏡"
+        "INTENT_SHOWCASE_HOLD" -> "焦點展示"
+        "INTENT_BONDING_VIBE" -> "情感核心"
+        "INTENT_TRANSIT_BRIDGE" -> "移動過場"
+        "EXPR_JOY_LAUGH_SMILE" -> "燦爛笑顏"
+        "EXPR_PLAYFUL_SURPRISE" -> "驚喜打鬧"
+        "EXPR_NEGATIVE_PHONE_BLINK" -> "發呆閉眼"
+        "AUDIO_VOCAL_CLEAR" -> "人聲笑聲"
+        "AUDIO_GLOBAL_ASMR" -> "臨場ASMR"
+        "GATE_REJECT_REDLINE" -> "紅線淘汰"
+        else -> code.ifBlank { "未分類" }
+    }
+}

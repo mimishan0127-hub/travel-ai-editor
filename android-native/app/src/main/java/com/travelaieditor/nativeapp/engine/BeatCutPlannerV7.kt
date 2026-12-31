@@ -35,9 +35,10 @@ object BeatCutPlannerV7 {
      * transitions align their perceived midpoint to the beat with 0ms disagreement!
      */
     fun transitionPeakCompensationSec(nextClip: TimelineClip?, isNotLast: Boolean): Float {
-        return if (nextClip != null && nextClip.transitionIn != "hard_cut" && isNotLast) {
-            (nextClip.transitionDurSec * 0.35f).coerceIn(0f, 0.35f)
-        } else 0f
+        if (nextClip == null || !isNotLast || nextClip.transitionIn == "hard_cut") return 0f
+        val isDualBlend = nextClip.transitionIn == "cross_dissolve" || nextClip.transitionIn.startsWith("blend_")
+        val factor = if (isDualBlend) 0.38f else 0.25f
+        return (nextClip.transitionDurSec * factor).coerceIn(0f, 0.38f)
     }
 
     data class PlannedResult(
@@ -236,9 +237,9 @@ object BeatCutPlannerV7 {
         val densityMul = doc.pacingDensity.multiplier.coerceIn(0.48f, 1.65f)
         val baseClipDur = (targetSec / n.toFloat()) * densityMul
 
-        // Compute per-clip min/max playable duration respecting Hard Locks, source bounds & v17.0 Supply-Aware Long-Edit Stretch!
+        // Compute per-clip min/max playable duration respecting Hard Locks, source bounds & Supply-Aware Long-Edit Stretch!
         val totalStdSafeSec = clips.sumOf { cl ->
-            val avail = if (cl.stableOutSec > cl.stableInSec + 1.4f && cl.stableOutSec <= cl.sourceDurationSec + 0.05f) {
+            val avail = if (cl.stableOutSec > cl.stableInSec + 0.6f && cl.stableOutSec <= cl.sourceDurationSec + 0.05f) {
                 cl.stableOutSec - cl.stableInSec
             } else cl.sourceDurationSec
             min(5.2f, avail / cl.speed.coerceAtLeast(0.5f)).toDouble()
@@ -267,19 +268,28 @@ object BeatCutPlannerV7 {
                     doc.pacingDensity == PacingDensity.ULTRA_SLOW -> max(2.40f, min(max(coreLen, readFloor), 3.80f))
                     else -> max(0.95f, min(max(coreLen, readFloor * 0.85f), 2.85f))
                 }
-                // v16.4 Zero-Drift Safe-Window Sync: DP ceiling uses clean safe window when >= 1.4s so reconstruction NEVER truncates off-beat!
-                val safeRawAvail = if (c.stableOutSec > c.stableInSec + 1.4f && c.stableOutSec <= c.sourceDurationSec + 0.05f) {
+                // Zero-Drift Safe-Window Sync: honors clean safe window down to 0.6s and accounts for speedRamp export duration!
+                val safeRawAvail = if (c.stableOutSec > c.stableInSec + 0.6f && c.stableOutSec <= c.sourceDurationSec + 0.05f) {
                     c.stableOutSec - c.stableInSec
                 } else c.sourceDurationSec
-                val effAvailPlaySec = safeRawAvail / c.speed.coerceAtLeast(0.5f)
+                val effAvailPlaySec = if (doc.speedRampEnabled) {
+                    VideoExporter.effectiveExportDurationSec(c.copy(inSec = 0f, outSec = safeRawAvail), doc, safeMode = false)
+                } else {
+                    safeRawAvail / c.speed.coerceAtLeast(0.5f)
+                }
+                val effFullPlaySec = if (doc.speedRampEnabled) {
+                    VideoExporter.effectiveExportDurationSec(c.copy(inSec = 0f, outSec = c.sourceDurationSec), doc, safeMode = false)
+                } else {
+                    c.sourceDurationSec / c.speed.coerceAtLeast(0.5f)
+                }
                 val ceilD = when {
-                    // v15.0 Crosswalk / Transit Hard-Cap: NEVER let an unimportant crosswalk/corridor drag for 5.7s!
+                    // Crosswalk / Transit Hard-Cap: NEVER let an unimportant crosswalk/corridor drag!
                     isTransit && i != n - 1 -> min(2.25f, effAvailPlaySec)
-                    // v16.5 Allow Clip 0 up to 3.85s so it can lock directly onto an early S_CLIMAX big_hit (e.g. 3.67s)!
+                    // Allow Clip 0 up to 3.85s so it can lock directly onto an early S_CLIMAX big_hit
                     i == 0 -> min(3.85f, effAvailPlaySec)
-                    // v17.1 Long-Edit Elastic Stretch: let ALL clean non-transit shots breathe up to 7.2s when 2-4m clip supply is scarce!
-                    needLongEditStretch && !isTransit -> min(if (isHeroVista) 7.4f else 6.6f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
-                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> min(7.5f, c.sourceDurationSec / c.speed.coerceAtLeast(0.5f))
+                    // Long-Edit Elastic Stretch: let clean non-transit shots breathe up to 7.2s when 2-4m clip supply is scarce!
+                    needLongEditStretch && !isTransit -> min(if (isHeroVista) 7.4f else 6.6f, effFullPlaySec)
+                    doc.pacingDensity == PacingDensity.ULTRA_SLOW -> min(7.5f, effFullPlaySec)
                     else -> min(5.8f, effAvailPlaySec)
                 }
                 minDurs[i] = min(floorD, ceilD).coerceAtLeast(0.50f)
@@ -377,23 +387,29 @@ object BeatCutPlannerV7 {
                         if (d > maxDurs[i] + stepTol) break // sorted ascending, older p will only make d larger
                         if (d >= minDurs[i] - stepTol) {
                             val durErr = abs(d - idealSpan) * 1.15f
-                            // v14.2 Musical Bar-Multiple Phrasing Gravity: prefers clean 2/4/8-beat musical spans over awkward 9.5/10.5-beat cuts!
+                            // 4-Beat Bar-Multiple Phrasing Gravity + Anti-Monotony Breathing Contrast!
                             val bpmVal = primary?.bpm ?: 0f
                             val barGravity = if (bpmVal >= 55f) {
                                 val twoBeatSec = (60f / bpmVal) * 2f
                                 val mult = (d / twoBeatSec).roundToInt().coerceAtLeast(1)
                                 val offBarSec = abs(d - mult * twoBeatSec)
-                                if (offBarSec <= 0.12f) 0.72f else if (offBarSec >= twoBeatSec * 0.35f) -0.45f else 0f
+                                when {
+                                    mult % 2 == 0 && offBarSec <= 0.12f -> 0.80f // Complete 4-beat / 8-beat musical bar!
+                                    offBarSec <= 0.12f -> 0.45f                  // Clean 2-beat / 6-beat half-bar
+                                    offBarSec >= twoBeatSec * 0.35f -> -0.45f
+                                    else -> 0f
+                                }
                             } else 0f
-                            // v14.0 Enhanced Breathing Rhythm Contrast (directly lifts 2-min Breathing 5/8 -> 7-8/8!)
+                            // Enhanced Breathing Rhythm Contrast: reward long<->short alternation, penalize monotone identical-bar chains!
                             val prevPrev = parent[i - 1][p]
                             val prevDur = if (prevPrev >= 0) candCues[p].timeSec - candCues[prevPrev].timeSec else idealSpan
-                            val breathBonus = if (abs(d - prevDur) >= 0.52f) 0.95f else -0.55f
+                            val breathBonus = if (abs(d - prevDur) >= 0.50f) 1.05f else -0.70f
                             // v16.0 Climax Crown-Lock: reward S/A Crown Hero shots on S-tier drops/big_hit/vocal_surge,
                             // and discourage wasting S-tier climaxes on empty Transit B-roll!
                             val isHighImpactClip = !ChapterStoryPlanner.isTransitBroll(clip) && (
                                 clip.aestheticScore >= 0.72f || clip.audioCutFitness == "S_IMPACT" ||
-                                    clip.emotionalEnergy >= 0.68f || clip.trajectoryType == "REVEAL_ARC" || clip.motionScore >= 0.45f
+                                    clip.emotionalEnergy >= 0.68f || clip.trajectoryType == "REVEAL_ARC" ||
+                                    (clip.motionScore >= 0.55f && clip.aestheticScore >= 0.62f)
                                 )
                             val cueKind = candCues[j].kind
                             val isBigAudioEvent = candCues[j].tier == CutCueTier.S_CLIMAX || cueKind == "big_hit" || cueKind == "vocal_surge" || cueKind == "stutter_return"
@@ -462,7 +478,25 @@ object BeatCutPlannerV7 {
             // Frame quantization to exact export FPS
             val quantizedEnd = (rawTargetEnd / frameDur).roundToInt() * frameDur
             val desiredPlayDur = (quantizedEnd - runningTime).coerceIn(minDurs[i], maxDurs[i])
-            val desiredRawSpan = desiredPlayDur * c.speed.coerceAtLeast(0.5f)
+            val baseRawSpan = desiredPlayDur * c.speed.coerceAtLeast(0.5f)
+            val effectiveClip = c
+            var desiredRawSpan = baseRawSpan
+            if (doc.speedRampEnabled) {
+                var rawEst = baseRawSpan
+                val spd = c.speed.coerceAtLeast(0.5f)
+                repeat(4) {
+                    val effDur = VideoExporter.effectiveExportDurationSec(c.copy(inSec = 0f, outSec = rawEst), doc, safeMode = false)
+                    val diff = desiredPlayDur - effDur
+                    if (abs(diff) < 0.002f) return@repeat
+                    rawEst = (rawEst + diff * spd).coerceIn(0.5f, c.sourceDurationSec.coerceAtLeast(0.5f))
+                }
+                // Check cliff candidates near 1.80s threshold to guarantee minimum possible beat error
+                val bestRaw = listOf(rawEst, 1.78f.coerceAtMost(c.sourceDurationSec), 1.82f.coerceAtMost(c.sourceDurationSec))
+                    .minByOrNull { cand ->
+                        abs(VideoExporter.effectiveExportDurationSec(c.copy(inSec = 0f, outSec = cand), doc, safeMode = false) - desiredPlayDur)
+                    } ?: rawEst
+                desiredRawSpan = bestRaw
+            }
 
             // v16.4 Zero-Domino-Drift Safe-Window Lock:
             // Only constrain inside [stableInSec..stableOutSec] when the FULL desiredRawSpan fits with ZERO truncation!
@@ -504,10 +538,10 @@ object BeatCutPlannerV7 {
             // v16.4 Duration-Preserving 0.10s Seam Entry Shift:
             // Shifts BOTH newIn & newOut together so (newOut - newIn == desiredRawSpan) stays 100% beat-locked!
             if (c.microSamples.isNotEmpty()) {
-                val entryBad = c.microSamples.any { abs(it.tSec - newIn) <= 0.12f && (it.faceCropped || it.headCut) }
+                val entryBad = c.microSamples.any { abs(it.tSec - newIn) <= 0.12f && (it.faceCropped || it.headCut || it.halfFaceCut) }
                 if (entryBad) {
                     val firstClean = c.microSamples.firstOrNull {
-                        it.tSec >= newIn && it.tSec <= newIn + 0.60f && !it.faceCropped && !it.headCut
+                        it.tSec >= newIn && it.tSec <= newIn + 0.60f && !it.faceCropped && !it.headCut && !it.halfFaceCut
                     }
                     if (firstClean != null && firstClean.tSec + desiredRawSpan <= safeHi + 0.02f) {
                         newIn = firstClean.tSec.coerceIn(safeLo, max(safeLo, safeHi - desiredRawSpan))
@@ -516,7 +550,11 @@ object BeatCutPlannerV7 {
                 }
             }
 
-            val actualPlayDur = ((newOut - newIn).coerceAtLeast(0.5f)) / c.speed.coerceAtLeast(0.5f)
+            val updatedClip = effectiveClip.copy(
+                inSec = round2(newIn),
+                outSec = round2(newOut)
+            )
+            val actualPlayDur = VideoExporter.effectiveExportDurationSec(updatedClip, doc, safeMode = false)
             val actualEnd = runningTime + actualPlayDur
             val errMs = (abs(actualEnd - (cue.timeSec + personalOff - transComp)) * 1000f).roundToInt()
 
@@ -526,9 +564,7 @@ object BeatCutPlannerV7 {
             errSumMs += errMs
             runningTime = actualEnd
 
-            c.copy(
-                inSec = round2(newIn),
-                outSec = round2(newOut),
+            updatedClip.copy(
                 matchedCueTier = "${cue.tier.name}:${cue.kind}",
                 cutErrorMs = errMs
             )

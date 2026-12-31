@@ -59,11 +59,17 @@ object LocalStoryEngine {
         val v = variantCounter++
         val clips = doc.clips
 
-        // 1. Read REAL OCR landmark/shop signs + v10.2 MobileCLIP2-S0 Zero-Shot Recognized Scenes!
-        val signs = clips.map { it.detectedSignText.trim() }.filter { it.length >= 2 }.distinct()
+        // 1. Read REAL sanitized OCR landmark/shop signs + MobileCLIP2 Zero-Shot Recognized Scenes!
+        val signs = clips
+            .map { OnDeviceVisionAI.sanitizeOcrSignText(it.detectedSignText) }
+            .filter { it.length >= 2 }
+            .distinct()
         val clipScenes = clips
             .map { it.clipTopSummary.substringBefore("(").trim() }
-            .filter { it.length >= 3 && !it.contains("邊走邊拍") && !it.contains("低頭") && !it.contains("廢片") }
+            .filter {
+                it.length >= 3 && !it.contains("邊走邊拍") && !it.contains("低頭") &&
+                    !it.contains("廢片") && !it.contains("和服") && !it.contains("韓服") && !it.contains("路人")
+            }
             .groupingBy { it }.eachCount()
             .entries.sortedByDescending { it.value }
             .map { it.key }

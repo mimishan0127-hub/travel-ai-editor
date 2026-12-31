@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.asAndroidColorFilter
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -883,87 +884,205 @@ fun SelectPeekBottomSheet(
                 )
             }
 
-            // v9.2 AI Recognition Full X-Ray Card (Complete transparency into Vision + Audio + Depth + Hand + Chapter!)
+            // v18.8 Beautified Telemetry Dashboard + Collapsible 13-Engine Forensic X-Ray Card
+            var showFullForensic by remember(select.id) { mutableStateOf(false) }
+            val fgPct = (select.faceAreaRatio * 100f).toInt().coerceIn(0, 100)
+            val energyPct = (select.emotionalEnergy * 100f).toInt().coerceIn(0, 100)
+            val nimaDisplay = if (select.nimaScore10 > 0f) "%.1f".format(select.nimaScore10) else "--"
+            val framingOk = select.faceCroppedRatio < 0.45f && select.headCutRatio < 0.45f
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF0E1525))
-                    .border(1.dp, BorderCol, RoundedCornerShape(12.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("🔬 v16.3 雙維 6 級分級 × 0.10s 精華紀錄本（13 引擎全協同）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TealAccent)
-                if (select.forensicNotebook.isNotBlank()) {
-                    Text("📝 精華紀錄本：${select.forensicNotebook}", fontSize = 10.sp, color = AmberAccent, fontWeight = FontWeight.Medium)
-                }
-                val secSubStr = select.secondarySubject?.let { " ＋ 次：${it.icon}${it.label}" } ?: ""
-                val regStr = if (select.regionCode != "AUTO") " ｜ 🌏${select.regionCode}(${select.regionSource.ifBlank { "共識" }})" else ""
-                Text(
-                    "📍 章節：Day ${select.dayIndex} · 第 ${select.sceneGroupId} 站${if (select.geoSpotName.isNotBlank()) "（${select.geoSpotName}）" else ""}$regStr\n🎯 主次主體：${select.subjectType.icon}${select.subjectType.label}$secSubStr ｜ 子類：${select.subClusterTag.ifBlank { "未細分" }}",
-                    fontSize = 10.sp,
-                    color = TextPrimary
-                )
-                val dnaLine = buildList {
-                    add("🔥能量 ${(select.emotionalEnergy * 100).toInt()}%(${select.moodTone})")
-                    add("🎬${select.storyRole}")
-                    add("💎稀缺 ${(select.tripUniqueness * 100).toInt()}%")
-                    if (select.envProfile != "CLEAR") add("🛡️${select.envProfile}")
-                    if (select.captureGrammar != "NORMAL") add("🎥${select.captureGrammar}")
-                    if (select.isStepProgression) add("🔄步驟遞進免疫")
-                    if (select.rescuedInStage56) add("🔎階段5-6補撈")
-                }.joinToString(" · ")
-                Text("🧬 10 軸基因：$dnaLine", fontSize = 10.sp, color = Color(0xFF67E8F9))
-                val metaParts = buildList {
-                    add("${select.captureFps.toInt()}fps")
-                    if (select.isHdr10Bit) add("10-bit HDR")
-                    if (select.isSilentTimelapse) add("靜音縮時")
-                    if (select.captureHourOfDay >= 0) add("${select.captureHourOfDay}時拍攝")
-                    if (select.albumBucketName.isNotBlank()) add("📁${select.albumBucketName}")
-                }
-                Text("🎞️ 影片規格：${metaParts.joinToString(" · ")}", fontSize = 10.sp, color = BlueAccent)
-                if (select.clipTopSummary.isNotBlank()) {
-                    Text("🧠 MobileCLIP2 全球語意：${select.clipTopSummary}", fontSize = 10.sp, color = Color(0xFFC084FC))
-                }
-                if (select.clipCriticNote.isNotBlank()) {
-                    val poseExtra = buildList {
-                        if (select.hasBackViewPose) add("🚶旅人背影骨架")
-                        if (select.isBacklitDarkSubject) add("☀️逆光智慧補亮")
-                        if (kotlin.math.abs(select.headYawDeg) >= 10f) add("視線Yaw ${select.headYawDeg.toInt()}°")
-                    }.joinToString(" · ")
-                    Text(
-                        "🎬 攝影指導：${select.clipCriticNote}${if (poseExtra.isNotBlank()) " ｜ $poseExtra" else ""}",
-                        fontSize = 10.sp,
-                        color = AmberAccent
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🔬 v19.0 通用全主體鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    StudioBadge(
+                        text = if (framingOk) "✅ 構圖居中正常" else "⚠️ 邊緣切臉風險",
+                        color = if (framingOk) TealAccent else AmberAccent
                     )
                 }
-                Text(
-                    "👁️ ML Kit 標籤：${select.rawLabels.take(6).joinToString(" · ").ifBlank { "無原始標籤" }}",
-                    fontSize = 10.sp,
-                    color = MutedText
-                )
-                if (select.faceExpressionLabel.isNotBlank() || select.nimaScore10 > 0f) {
-                    val exprTxt = select.faceExpressionLabel.ifBlank { "無人臉微表情" }
-                    val nimaTxt = if (select.nimaScore10 > 0f) "NIMA 電影美學 ${"%.2f".format(select.nimaScore10)}/10" else "標準美學"
-                    Text("🎭 微表情：$exprTxt ｜ 🎨 $nimaTxt", fontSize = 10.sp, color = TealAccent)
+
+                // 3-Column Aligned Core Metrics Grid
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(BgElev)
+                            .border(0.5.dp, BorderCol, RoundedCornerShape(10.dp))
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("${fgPct}% / ${100 - fgPct}%", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
+                        Text("人物 / 景物", fontSize = 9.5.sp, color = MutedText)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(BgElev)
+                            .border(0.5.dp, BorderCol, RoundedCornerShape(10.dp))
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("${energyPct}%", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = AmberAccent)
+                        Text("情感能量", fontSize = 9.5.sp, color = MutedText)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(BgElev)
+                            .border(0.5.dp, BorderCol, RoundedCornerShape(10.dp))
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("$nimaDisplay/10", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = TealAccent)
+                        Text("NIMA 美學", fontSize = 9.5.sp, color = MutedText)
+                    }
                 }
+
+                // Compact Summary Line (Chapter + Subject + Top Semantic)
+                val secSubStr = select.secondarySubject?.let { " ＋ ${it.icon}${it.label}" } ?: ""
+                val regStr = if (select.regionCode != "AUTO") " · 🌏${select.regionCode}" else ""
                 Text(
-                    "📐 景別：${select.shotScale.label}（景深 ${(select.shallowDepthScore * 100).toInt()}% · 傾斜 ${"%.1f".format(select.horizonTiltDeg)}° · 動態 ${(select.motionScore * 100).toInt()}%）",
-                    fontSize = 10.sp,
-                    color = MutedText
+                    "📍 Day ${select.dayIndex} 第 ${select.sceneGroupId} 站${if (select.geoSpotName.isNotBlank()) "（${select.geoSpotName}）" else ""}$regStr ｜ ${select.subjectType.icon}${select.subjectType.label}$secSubStr",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
                 )
-                Text(
-                    "🎙️ 音訊：${select.audioSceneTag}（原音人聲：${if (select.hasSpeech) "有" else "無"}）｜ 🖐️ 動作偵測：${if (select.hasActionPose) "偵測到動作/手勢" else "平穩畫面"}",
-                    fontSize = 10.sp,
-                    color = MutedText
-                )
-                Text(
-                    "🎯 黃金核：${"%.1f".format(select.coreStartSec)}s → ${"%.1f".format(select.coreEndSec)}s ｜ 分級：${editorialGrade.labelZh}（10 大細分池 × 拍攝日雙維金字塔）",
-                    fontSize = 10.sp,
-                    color = AmberAccent
-                )
-                if (select.detectedSignText.isNotBlank()) {
-                    Text("🪧 OCR 看板文字：${select.detectedSignText}", fontSize = 10.sp, color = TealAccent)
+                if (select.clipTopSummary.isNotBlank()) {
+                    Text(
+                        "🧠 ${select.clipTopSummary.split(" · ").take(2).joinToString(" · ")}",
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFC084FC),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // v19.1 5-Root Orthogonal Taxonomy Capsule Row
+                if (select.root1Entity.isNotBlank()) {
+                    val capsules = listOf(
+                        com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.labelZh(select.root1Entity) to Color(0xFF38BDF8),
+                        com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.labelZh(select.root2Activity) to Color(0xFF34D399),
+                        com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.labelZh(select.root3Place) to Color(0xFFA78BFA),
+                        com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.labelZh(select.root4Climate) to Color(0xFFFBBF24),
+                        com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.labelZh(select.root5Intent) to Color(0xFFF472B6)
+                    ).filter { it.first.isNotBlank() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        capsules.forEach { (lbl, tint) ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(tint.copy(alpha = 0.14f))
+                                    .border(0.6.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(lbl, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = tint)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        "ℹ️ 舊版快取片段，重新分析即可啟用 v19.1 五大根系標籤",
+                        fontSize = 9.5.sp,
+                        color = MutedText
+                    )
+                }
+
+                // Collapsible Full 13-Engine Technical Details Drawer
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ElevBg)
+                        .clickable { showFullForensic = !showFullForensic }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (showFullForensic) "收合 13 引擎完整鑑識細節" else "展開 13 引擎完整鑑識紀錄（0.10s · OCR · 攝影指導）",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SkyAccent
+                    )
+                    Text(if (showFullForensic) "▴" else "▾", fontSize = 12.sp, color = SkyAccent)
+                }
+
+                if (showFullForensic) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (select.forensicNotebook.isNotBlank()) {
+                            Text("📝 ${select.forensicNotebook}", fontSize = 10.sp, color = AmberAccent)
+                        }
+                        val dnaLine = buildList {
+                            add("🔥${select.moodTone}")
+                            add("🎬${select.storyRole}")
+                            add("💎稀缺 ${(select.tripUniqueness * 100).toInt()}%")
+                            if (select.envProfile != "CLEAR") add("🛡️${select.envProfile}")
+                            if (select.captureGrammar != "NORMAL") add("🎥${select.captureGrammar}")
+                            if (select.isStepProgression) add("🔄步驟遞進")
+                            if (select.rescuedInStage56) add("🔎階段5-6補撈")
+                        }.joinToString(" · ")
+                        Text("🧬 10 軸基因：$dnaLine", fontSize = 10.sp, color = Color(0xFF67E8F9))
+                        val metaParts = buildList {
+                            add("${select.captureFps.toInt()}fps")
+                            if (select.isHdr10Bit) add("10-bit HDR")
+                            if (select.isSilentTimelapse) add("靜音縮時")
+                            if (select.captureHourOfDay >= 0) add("${select.captureHourOfDay}時拍攝")
+                            if (select.albumBucketName.isNotBlank()) add("📁${select.albumBucketName}")
+                        }
+                        Text("🎞️ 規格：${metaParts.joinToString(" · ")}", fontSize = 10.sp, color = BlueAccent)
+                        if (select.clipCriticNote.isNotBlank()) {
+                            val poseExtra = buildList {
+                                if (select.hasBackViewPose) add("🚶背影骨架")
+                                if (select.isBacklitDarkSubject) add("☀️逆光補亮")
+                                if (kotlin.math.abs(select.headYawDeg) >= 10f) add("Yaw ${select.headYawDeg.toInt()}°")
+                            }.joinToString(" · ")
+                            Text(
+                                "🎬 攝影指導：${select.clipCriticNote}${if (poseExtra.isNotBlank()) " ｜ $poseExtra" else ""}",
+                                fontSize = 10.sp,
+                                color = AmberAccent
+                            )
+                        }
+                        Text(
+                            "👁️ ML Kit：${select.rawLabels.take(6).joinToString(" · ").ifBlank { "無原始標籤" }}",
+                            fontSize = 10.sp,
+                            color = MutedText
+                        )
+                        Text(
+                            "🎭 微表情：${select.faceExpressionLabel.ifBlank { "無人臉" }} ｜ 📐 ${select.shotScale.label}（景深 ${(select.shallowDepthScore * 100).toInt()}% · 傾斜 ${"%.1f".format(select.horizonTiltDeg)}° · 動態 ${(select.motionScore * 100).toInt()}%）",
+                            fontSize = 10.sp,
+                            color = MutedText
+                        )
+                        Text(
+                            "🎙️ 音訊：${select.audioSceneTag}（原音人聲：${if (select.hasSpeech) "有" else "無"}）｜ 🎯 黃金核：${"%.1f".format(select.coreStartSec)}s→${"%.1f".format(select.coreEndSec)}s（${editorialGrade.labelZh}）",
+                            fontSize = 10.sp,
+                            color = MutedText
+                        )
+                        if (select.detectedSignText.isNotBlank()) {
+                            Text("🪧 OCR 看板：${select.detectedSignText}", fontSize = 10.sp, color = TealAccent)
+                        }
+                    }
                 }
             }
 
@@ -1322,7 +1441,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v14.0 離線 AI 引擎狀態（6 階段・10 軸・13 引擎全協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v19.0 離線 AI 引擎狀態（6 階段・全主體記號軌・13 引擎全協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()
@@ -1619,7 +1738,7 @@ fun FullSequencePreviewDialog(
             .setBufferDurationsMs(8_000, 24_000, 150, 300)
             .build()
         ExoPlayer.Builder(context).setLoadControl(fastLoadControl).build().apply {
-            setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+            setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
             // Completely disable audio decoder when 原音關 so Video player NEVER touches Android AudioFlinger!
             if (doc.muteAllOriginalAudio) {
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
@@ -1823,13 +1942,25 @@ fun FullSequencePreviewDialog(
                     val cropShiftX = safePrevPanX * previewStageSize.width * effAnimScale
                     val cropShiftY = safePrevPanY * previewStageSize.height * effAnimScale
 
+                    val previewLutFilter = remember(
+                        doc.lutId, doc.lutIntensity, activeClip?.exposure, activeClip?.contrast, activeClip?.warmth
+                    ) {
+                        lutPreviewColorFilter(
+                            lutId = doc.lutId,
+                            intensity = doc.lutIntensity,
+                            exposure = activeClip?.exposure ?: 0f,
+                            contrast = activeClip?.contrast ?: 0f,
+                            warmth = activeClip?.warmth ?: 0f
+                        )
+                    }
                     Box(modifier = Modifier.fillMaxSize().onSizeChanged { previewStageSize = it }) {
-                        // v16.1 Zero-Black-Flash Underlay with recycled-bitmap safety guard!
+                        // Zero-Black-Flash Underlay with live LUT color grading & recycled-bitmap guard
                         activeClip?.thumbnail?.takeIf { !it.isRecycled }?.let { bmp ->
                             Image(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
+                                colorFilter = previewLutFilter,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer(
@@ -1842,7 +1973,7 @@ fun FullSequencePreviewDialog(
                         }
                         AndroidView(
                             factory = { ctx ->
-                                // v16.8 TextureView PlayerView: supports GPU graphicsLayer alpha/scale/rounded-corners with ZERO black flash!
+                                // TextureView PlayerView: supports GPU graphicsLayer + Android 12+ RenderEffect live LUT!
                                 (android.view.LayoutInflater.from(ctx).inflate(com.travelaieditor.nativeapp.R.layout.texture_player_view, null) as PlayerView).apply {
                                     player = videoPlayer
                                     useController = false
@@ -1851,7 +1982,15 @@ fun FullSequencePreviewDialog(
                                     resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 }
                             },
-                            update = { pv -> if (pv.player !== videoPlayer) pv.player = videoPlayer },
+                            update = { pv ->
+                                if (pv.player !== videoPlayer) pv.player = videoPlayer
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                    val nativeFilter = previewLutFilter?.asAndroidColorFilter()
+                                    pv.setRenderEffect(
+                                        if (nativeFilter != null) android.graphics.RenderEffect.createColorFilterEffect(nativeFilter) else null
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer(

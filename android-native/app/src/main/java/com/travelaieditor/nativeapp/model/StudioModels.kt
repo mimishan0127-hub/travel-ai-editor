@@ -247,7 +247,12 @@ data class ClipMicroSample(
     val bigHead: Boolean = false,
     val smileProb: Float = 0f,
     val eyesOpenProb: Float = 1f,
-    val speechActive: Boolean = false
+    val speechActive: Boolean = false,
+    val halfFaceCut: Boolean = false,
+    val subjectCropped: Boolean = false,
+    val objectAreaRatio: Float = 0f,
+    val blownHighlightPct: Float = 0f,
+    val roiSharpness: Float = 0.50f
 )
 
 data class SelectClip(
@@ -378,15 +383,23 @@ data class SelectClip(
     val trimmedHeadBadSec: Float = 0f,
     val trimmedTailBadSec: Float = 0f,
     val forensicNotebook: String = "",
-    val microSamples: List<ClipMicroSample> = emptyList()
+    val microSamples: List<ClipMicroSample> = emptyList(),
+    // v19.1 Orthogonal 5-Root Global Taxonomy (70 branches, zero cross-overwrite!)
+    val root1Entity: String = "",
+    val root2Activity: String = "",
+    val root3Place: String = "",
+    val root4Climate: String = "",
+    val root5Intent: String = ""
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
+    fun root5DSignature(): String = "$root1Entity|$root2Activity|$root3Place"
 
     /**
-     * v14.0 Single Source of Truth for People Quota (shared identically by UI, ChapterStoryPlanner, and SelfReviewEngineV7!).
-     * Guarantees "目標 30% 人物" and "實測 X%" NEVER diverge!
+     * Single Source of Truth for People Quota (respects Root-1 NON_HUMAN_PURE hard lock!).
      */
     fun isTruePersonShot(): Boolean {
+        if (root1Entity == "NON_HUMAN_PURE") return false
+        if (root1Entity.startsWith("PROTAGONIST") || root1Entity == "COMPANION_CANDID" || root1Entity == "SILHOUETTE_HUMAN") return true
         if (isGroupHero) return true
         if (subjectType == SubjectType.PEOPLE_INTERACTION) return true
         if (faceAreaRatio >= 0.035f) return true
@@ -495,13 +508,21 @@ data class TimelineClip(
     val headCutRatio: Float = 0f,
     val forensicNotebook: String = "",
     val microSamples: List<ClipMicroSample> = emptyList(),
+    val root1Entity: String = "",
+    val root2Activity: String = "",
+    val root3Place: String = "",
+    val root4Climate: String = "",
+    val root5Intent: String = "",
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
     val playDurationSec: Float get() = rawDurationSec / speed.coerceAtLeast(0.5f)
+    fun root5DSignature(): String = "$root1Entity|$root2Activity|$root3Place"
 
     fun isTruePersonShot(): Boolean {
         if (clipKind != ClipKind.VIDEO) return false
+        if (root1Entity == "NON_HUMAN_PURE") return false
+        if (root1Entity.startsWith("PROTAGONIST") || root1Entity == "COMPANION_CANDID" || root1Entity == "SILHOUETTE_HUMAN") return true
         if (isGroupHero) return true
         if (subjectType == SubjectType.PEOPLE_INTERACTION) return true
         if (faceAreaRatio >= 0.035f) return true

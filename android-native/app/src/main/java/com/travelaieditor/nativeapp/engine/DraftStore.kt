@@ -371,6 +371,50 @@ object DraftStore {
                     put("envProfile", s.envProfile)
                     put("captureGrammar", s.captureGrammar)
                     put("rescuedInStage56", s.rescuedInStage56)
+                    // v18.8 Complete Forensic Notebook & 0.10s MicroSample Persistence (zero field loss on reload!)
+                    put("faceAreaRatio", s.faceAreaRatio.toDouble())
+                    put("faceCroppedRatio", s.faceCroppedRatio.toDouble())
+                    put("headCutRatio", s.headCutRatio.toDouble())
+                    put("subjectTopY", s.subjectTopY.toDouble())
+                    put("foregroundFaceCount", s.foregroundFaceCount)
+                    put("captureHourOfDay", s.captureHourOfDay)
+                    put("forensicNotebook", s.forensicNotebook)
+                    put("root1Entity", s.root1Entity)
+                    put("root2Activity", s.root2Activity)
+                    put("root3Place", s.root3Place)
+                    put("root4Climate", s.root4Climate)
+                    put("root5Intent", s.root5Intent)
+                    put("trimmedHeadBadSec", s.trimmedHeadBadSec.toDouble())
+                    put("trimmedTailBadSec", s.trimmedTailBadSec.toDouble())
+                    put("clipAestheticDelta", s.clipAestheticDelta.toDouble())
+                    put("isBacklitDarkSubject", s.isBacklitDarkSubject)
+                    put("hasBackViewPose", s.hasBackViewPose)
+                    put("isSilentTimelapse", s.isSilentTimelapse)
+                    put("albumBucketName", s.albumBucketName)
+                    put("microSamples", JSONArray().apply {
+                        s.microSamples.forEach { m ->
+                            put(JSONObject().apply {
+                                put("t", m.tSec.toDouble())
+                                put("a", m.appeal.toDouble())
+                                put("m", m.motion.toDouble())
+                                put("l", m.luma.toDouble())
+                                put("fx", m.focusX.toDouble())
+                                put("fy", m.faceTopY.toDouble())
+                                put("fa", m.faceAreaRatio.toDouble())
+                                put("fc", m.faceCropped)
+                                put("hc", m.headCut)
+                                put("bh", m.bigHead)
+                                put("sm", m.smileProb.toDouble())
+                                put("eo", m.eyesOpenProb.toDouble())
+                                put("sp", m.speechActive)
+                                put("hfc", m.halfFaceCut)
+                                put("sc", m.subjectCropped)
+                                put("oa", m.objectAreaRatio.toDouble())
+                                put("bh2", m.blownHighlightPct.toDouble())
+                                put("rs", m.roiSharpness.toDouble())
+                            })
+                        }
+                    })
                 })
             }
             root.put("selects", sArr)
@@ -841,7 +885,51 @@ object DraftStore {
                         isStepProgression = o.optBoolean("isStepProgression", false),
                         envProfile = o.optString("envProfile", "CLEAR"),
                         captureGrammar = o.optString("captureGrammar", "NORMAL"),
-                        rescuedInStage56 = o.optBoolean("rescuedInStage56", false)
+                        rescuedInStage56 = o.optBoolean("rescuedInStage56", false),
+                        faceAreaRatio = o.optDouble("faceAreaRatio", 0.0).toFloat(),
+                        faceCroppedRatio = o.optDouble("faceCroppedRatio", 0.0).toFloat(),
+                        headCutRatio = o.optDouble("headCutRatio", 0.0).toFloat(),
+                        subjectTopY = o.optDouble("subjectTopY", 0.28).toFloat(),
+                        foregroundFaceCount = o.optInt("foregroundFaceCount", 0),
+                        captureHourOfDay = o.optInt("captureHourOfDay", -1),
+                        forensicNotebook = o.optString("forensicNotebook", ""),
+                        root1Entity = o.optString("root1Entity", ""),
+                        root2Activity = o.optString("root2Activity", ""),
+                        root3Place = o.optString("root3Place", ""),
+                        root4Climate = o.optString("root4Climate", ""),
+                        root5Intent = o.optString("root5Intent", ""),
+                        trimmedHeadBadSec = o.optDouble("trimmedHeadBadSec", 0.0).toFloat(),
+                        trimmedTailBadSec = o.optDouble("trimmedTailBadSec", 0.0).toFloat(),
+                        clipAestheticDelta = o.optDouble("clipAestheticDelta", 0.0).toFloat(),
+                        isBacklitDarkSubject = o.optBoolean("isBacklitDarkSubject", false),
+                        hasBackViewPose = o.optBoolean("hasBackViewPose", false),
+                        isSilentTimelapse = o.optBoolean("isSilentTimelapse", false),
+                        albumBucketName = o.optString("albumBucketName", ""),
+                        microSamples = (o.optJSONArray("microSamples") ?: JSONArray()).let { arr ->
+                            List(arr.length()) { idx ->
+                                val mo = arr.optJSONObject(idx) ?: JSONObject()
+                                com.travelaieditor.nativeapp.model.ClipMicroSample(
+                                    tSec = mo.optDouble("t", 0.0).toFloat(),
+                                    appeal = mo.optDouble("a", 0.5).toFloat(),
+                                    motion = mo.optDouble("m", 0.2).toFloat(),
+                                    luma = mo.optDouble("l", 0.5).toFloat(),
+                                    focusX = mo.optDouble("fx", 0.5).toFloat(),
+                                    faceTopY = mo.optDouble("fy", 0.28).toFloat(),
+                                    faceAreaRatio = mo.optDouble("fa", 0.0).toFloat(),
+                                    faceCropped = mo.optBoolean("fc", false),
+                                    headCut = mo.optBoolean("hc", false),
+                                    bigHead = mo.optBoolean("bh", false),
+                                    smileProb = mo.optDouble("sm", 0.0).toFloat(),
+                                    eyesOpenProb = mo.optDouble("eo", 1.0).toFloat(),
+                                    speechActive = mo.optBoolean("sp", false),
+                                    halfFaceCut = mo.optBoolean("hfc", false),
+                                    subjectCropped = mo.optBoolean("sc", false),
+                                    objectAreaRatio = mo.optDouble("oa", 0.0).toFloat(),
+                                    blownHighlightPct = mo.optDouble("bh2", 0.0).toFloat(),
+                                    roiSharpness = mo.optDouble("rs", 0.5).toFloat()
+                                )
+                            }
+                        }
                     )
                 )
             }
@@ -994,7 +1082,9 @@ object DraftStore {
                 targetDurationSec = tlObj.optInt("targetDurationSec", 45),
                 beatCutMode = runCatching { BeatCutMode.valueOf(tlObj.optString("beatCutMode", "DRUM_HITS")) }.getOrDefault(BeatCutMode.DRUM_HITS),
                 peopleFocusBias = tlObj.optDouble("peopleFocusBias", 0.5).toFloat(),
-                highlightOrderBias = tlObj.optDouble("highlightOrderBias", 0.2).toFloat(),
+                highlightOrderBias = tlObj.optDouble("highlightOrderBias", 0.5).toFloat().let { raw ->
+                    if (raw in 0.15f..0.35f) 0.5f else raw.coerceIn(0f, 1f)
+                },
                 threeSecShieldEnabled = tlObj.optBoolean("threeSecShieldEnabled", true),
                 variationSeed = tlObj.optInt("variationSeed", 0),
                 hookStyle = runCatching { HookStyle.valueOf(tlObj.optString("hookStyle", "CHRONOLOGICAL")) }.getOrDefault(HookStyle.CHRONOLOGICAL),

@@ -377,16 +377,18 @@ object VideoExporter {
 
             val keepAudio = !isStaticCard && !isCustomImage && !doc.muteAllOriginalAudio && clip.keepOriginalAudio
             if (keepAudio) {
-                val voiceBoost = if (clip.hasSpeech) 1.35f else 1.0f
-                val duckFactor = if (hasMusic && doc.musicPlan.duckingEnabled && !clip.hasSpeech) 0.55f else 1.0f
+                val isTrueVocal = clip.nativeAudioPriority || clip.audioSceneTag == "laughter"
+                val voiceBoost = if (isTrueVocal) 1.28f else 1.0f
+                val duckFactor = if (hasMusic && doc.musicPlan.duckingEnabled && !isTrueVocal) 0.52f else 1.0f
                 val isWindy = doc.windNoiseFilterEnabled && clip.audioSceneTag == "wind_noise"
                 val windAtten = if (isWindy) 0.28f else 1.0f
-                val lufsGain = clip.lufsNormGain.coerceIn(0.60f, 1.45f)
+                // Peak Headroom Guard: never boost ultra-quiet 0.08 lufs up to 0.60 (+17.5dB) or slam loud peaks into clipping!
+                val lufsGain = clip.lufsNormGain.coerceIn(0.25f, 1.30f)
                 val audioFadeIn = if (doc.jCutEnabled) 0.35f else 0.10f
                 val audioFadeOut = if (doc.jCutEnabled) 0.42f else 0.10f
                 perClipAudio.add(
                     EnvelopeAudioProcessor(
-                        gain = (clip.originalAudioGain * duckFactor * voiceBoost * lufsGain * windAtten).coerceIn(0.05f, 1.45f),
+                        gain = (clip.originalAudioGain * duckFactor * voiceBoost * lufsGain * windAtten).coerceIn(0.05f, 1.25f),
                         fadeInSec = audioFadeIn,
                         fadeOutSec = audioFadeOut,
                         totalDurationSec = effClipDursSec[idx],
@@ -417,7 +419,7 @@ object VideoExporter {
             var tCur = 0f
             doc.clips.forEachIndexed { i, cl ->
                 val dur = effClipDursSec[i]
-                if (cl.keepOriginalAudio && (cl.hasSpeech || cl.audioSceneTag == "laughter" || cl.audioSceneTag == "speech")) {
+                if (cl.keepOriginalAudio && (cl.nativeAudioPriority || cl.audioSceneTag == "laughter")) {
                     timelineDuckWindows.add(tCur to (tCur + dur))
                 }
                 tCur += dur

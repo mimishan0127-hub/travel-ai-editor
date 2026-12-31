@@ -678,11 +678,11 @@ object OnDeviceNeuralSuite {
                 faceTopY = forehead.y().coerceIn(0.02f, 0.85f)
                 faceCenterX = nose.x().coerceIn(0.10f, 0.90f)
             }
-            val genuineSmile = bestSmile >= 0.38f || (bestSmile >= 0.25f && maxCheek >= 0.25f)
+            val genuineSmile = bestSmile >= 0.24f || (bestSmile >= 0.16f && maxCheek >= 0.16f)
             val wowSurprise = maxJaw >= 0.38f && maxBrowUp >= 0.28f && !genuineSmile
             val eyesClosed = maxBlink >= 0.62f && !genuineSmile
             val label = when {
-                bestSmile >= 0.62f -> "😄 開懷大笑"
+                bestSmile >= 0.54f -> "😄 開懷大笑"
                 genuineSmile -> "😊 真誠微笑"
                 wowSurprise -> "🤩 驚喜讚嘆"
                 eyesClosed -> "😑 閉眼避開"
@@ -798,7 +798,8 @@ object OnDeviceNeuralSuite {
         geoPriorHint: String = "",
         hasFace: Boolean = true,
         lockedRegionCode: String = "AUTO",
-        isForegroundSmile: Boolean = false
+        isForegroundSmile: Boolean = false,
+        hasWinterOuterwear: Boolean = false
     ): ClipZeroShotResult {
         val valid = bmps.filter { !it.isRecycled && it.width >= 32 && it.height >= 32 }.take(20)
         if (valid.isEmpty()) return ClipZeroShotResult()
@@ -900,8 +901,8 @@ object OnDeviceNeuralSuite {
                     }
                     "AESTHETIC_CRITIC_NEG" -> {
                         val isPortraitNeg = entry.descZh.contains("人臉") || entry.descZh.contains("閉眼") || entry.descZh.contains("切頭")
-                        // v18.6 Black-Jacket Protagonist Shield: NEVER flag the user's own black winter jacket selfie as "路人黑外套背影擋死主體"!
-                        val blockedPasserbyBack = isPasserbyBackCriticBlocked(entry.descZh, hasFace)
+                        // Universal Black-Jacket & Landmark Shield: never falsely flag selfies or open landmark shots as "路人黑外套背影擋死主體"!
+                        val blockedPasserbyBack = isPasserbyBackCriticBlocked(entry.descZh, hasFace, isOpenLandmarkOrStreet = true)
                         if ((hasFace || !isPortraitNeg) && !blockedPasserbyBack && dot > bestNegCritic) {
                             bestNegCritic = dot
                             bestNegDesc = entry.descZh
@@ -919,9 +920,12 @@ object OnDeviceNeuralSuite {
                             }
                             if (matchPrior) dot += 0.042f
                         }
-                        // v14.0 Zero-GPS & Per-Day Region Mutual-Exclusion Shield!
+                        // Region Mutual-Exclusion Shield & Winter Outerwear Kimono/Hanbok Veto
                         if (lockedRegionCode != "AUTO" && lockedRegionCode.isNotBlank()) {
                             dot += regionPriorAdjustment(desc, lockedRegionCode)
+                        }
+                        if (hasWinterOuterwear && (desc.contains("和服") || desc.contains("韓服"))) {
+                            dot -= 0.085f
                         }
                         sceneScored.add(entry to dot)
                     }
@@ -1193,12 +1197,11 @@ object OnDeviceNeuralSuite {
     }
 
     /**
-     * v18.6 Black-Jacket Self-Portrait Shield:
-     * When a foreground face/protagonist is clearly visible in the shot, NEVER trigger
-     * "路人黑外套背影擋死主體" against the traveler's own dark winter jacket!
+     * Universal Passerby-Back Critic Shield:
+     * Prevents false "路人黑外套背影擋死主體" on traveler selfies AND open landmark/street scenes.
      */
-    fun isPasserbyBackCriticBlocked(descZh: String, hasFace: Boolean): Boolean =
-        hasFace && (descZh.contains("路人") || descZh.contains("黑外套") || descZh.contains("背影擋"))
+    fun isPasserbyBackCriticBlocked(descZh: String, hasFace: Boolean, isOpenLandmarkOrStreet: Boolean = false): Boolean =
+        (hasFace || isOpenLandmarkOrStreet) && (descZh.contains("路人") || descZh.contains("黑外套") || descZh.contains("背影擋"))
 
     /** Phase-Serialized Memory Cleanup: releases native model sessions immediately after batch completes (Zero OOM!). */
     @Synchronized

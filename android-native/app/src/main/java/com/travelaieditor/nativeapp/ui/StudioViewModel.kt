@@ -258,6 +258,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         forceRecompute: Boolean,
         replaceExisting: Boolean
     ) {
+        // v19.1 Strict Project Isolation: lock targetDraftId so switching drafts mid-analysis NEVER mixes projects!
+        val targetDraftId = _state.value.currentDraftId
         val workerCount = try {
             val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
@@ -280,7 +282,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             val p = MediaAnalyzer.stage1ScanVideoProfile(ctx, uri, forceRecompute = forceRecompute)
                             val d = s1Done.incrementAndGet()
                             val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
-                            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：v17原生4路通看 ($d / $total) · ${elapsed}s") }
+                            _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：原生4路全片掃描 ($d / $total) · ${elapsed}s") }
                             com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, d, total * 2)
                             p
                         } catch (_: Exception) {
@@ -379,10 +381,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 rescuedInStage56 = true
                             )
                             val vId = videoMap[prof.fingerprint]?.id
-                            val aligned = if (vId != null) rescuedSlices.map { it.copy(videoId = vId) } else rescuedSlices
-                            curList.addAll(aligned)
-                            rescuedThisCycle += aligned.size
-                            totalRescued += aligned.size
+                            val aligned = (if (vId != null) rescuedSlices.map { it.copy(videoId = vId) } else rescuedSlices)
+                                .filter { r ->
+                                    // v19.1 Zero-Overlap Guard: never merge a rescued slice that overlaps an existing slice!
+                                    curList.none { sl -> r.inSec < sl.outSec + 0.50f && r.outSec > sl.inSec - 0.50f }
+                                }
+                            if (aligned.isNotEmpty()) {
+                                curList.addAll(aligned)
+                                videoMap[prof.fingerprint]?.let { vItem ->
+                                    com.travelaieditor.nativeapp.engine.AnalysisCacheStore.saveVideoCache(ctx, prof.fingerprint, vItem, curList)
+                                }
+                                rescuedThisCycle += aligned.size
+                                totalRescued += aligned.size
+                            }
                         } catch (_: Exception) {}
                     }
                 }
@@ -396,20 +407,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val finalVideos = uniqueProfiles.mapNotNull { videoMap[it.fingerprint] }
             val finalRawSlices = uniqueProfiles.flatMap { slicesByFp[it.fingerprint].orEmpty() }
             if (finalVideos.isNotEmpty()) {
-                _state.update { st ->
-                    val baseSelects = if (replaceExisting) emptyList() else st.selects
-                    val baseVideos = if (replaceExisting) emptyList() else st.videos
-                    val clustered = MediaAnalyzer.clusterScenes(baseSelects + finalRawSlices)
-                    st.copy(
-                        videos = baseVideos + finalVideos,
-                        selects = clustered,
-                        analyzingMsg = ""
-                    )
-                }
-                autoSaveDraft()
                 val rescueNote = if (totalRescued > 0) "（補撈 $totalRescued 段漏網高光）" else ""
+                val skippedCorrupt = (uris.size - finalVideos.size).coerceAtLeast(0)
+                val corruptNote = if (skippedCorrupt > 0) " · 已略過 $skippedCorrupt 支損毀檔" else ""
                 val totalSec = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
-                notify("✨ v18.7 原生極速×滿血精準審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段零妥協精選$regBadge$rescueNote")
+                if (_state.value.currentDraftId == targetDraftId) {
+                    _state.update { st ->
+                        val baseSelects = if (replaceExisting) emptyList() else st.selects
+                        val baseVideos = if (replaceExisting) emptyList() else st.videos
+                        val clustered = MediaAnalyzer.clusterScenes(baseSelects + finalRawSlices)
+                        st.copy(
+                            videos = baseVideos + finalVideos,
+                            selects = clustered,
+                            analyzingMsg = ""
+                        )
+                    }
+                    autoSaveDraft()
+                    notify("✨ v19.1 五大根系單向審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
+                } else {
+                    // User switched to another project mid-analysis: commit strictly to original targetDraftId!
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        val orig = DraftStore.loadDraft(ctx, targetDraftId)
+                        if (orig != null) {
+                            val baseSel = if (replaceExisting) emptyList() else orig.selects
+                            val baseVid = if (replaceExisting) emptyList() else orig.videos
+                            val clustered = MediaAnalyzer.clusterScenes(baseSel + finalRawSlices)
+                            DraftStore.saveDraft(
+                                context = ctx,
+                                draftId = targetDraftId,
+                                timeline = orig.timeline,
+                                videos = baseVid + finalVideos,
+                                musicList = orig.musicList,
+                                selects = clustered
+                            )
+                        }
+                    }
+                    val refreshed = kotlinx.coroutines.withContext(Dispatchers.IO) { DraftStore.listDrafts(ctx) }
+                    _state.update { it.copy(analyzingMsg = "", drafts = refreshed) }
+                    notify("🛡️ 背景專案審片完成（${totalSec}s），已安全存回原草稿，未污染目前專案！")
+                }
             } else {
                 _state.update { it.copy(analyzingMsg = "") }
                 notify("影片分析失敗，請確認檔案權限")
@@ -418,6 +454,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
             try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
         }
+    }
+
+    fun importVideosWithIsolation(uris: List<Uri>, createNewProject: Boolean) {
+        if (uris.isEmpty()) return
+        if (createNewProject) {
+            val nextNum = (_state.value.drafts.size + 1).coerceAtLeast(2)
+            createNewDraft("旅遊專案 $nextNum")
+        }
+        importVideos(uris)
     }
 
     fun importVideos(uris: List<Uri>) {
@@ -682,11 +727,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP ||
                 it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.SHOP_CAFE
         } / total
-        val peopleRatio = usable.count {
-            it.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST ||
-                it.personRole == com.travelaieditor.nativeapp.model.PersonRole.SUPPORTING ||
-                it.hasPeople
-        } / total
+        val peopleRatio = usable.count { it.isTruePersonShot() } / total
         val archNatureRatio = usable.count {
             it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK ||
                 it.subjectType == com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY ||
@@ -699,7 +740,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             archNatureRatio >= 0.58f && peopleRatio <= 0.25f -> com.travelaieditor.nativeapp.model.ContentTheme.ATTRACTION_GUIDE
             else -> com.travelaieditor.nativeapp.model.ContentTheme.TRAVEL_VLOG
         }
-        val bestPeopleBias = peopleRatio.coerceIn(0.15f, 0.85f)
+        val bestPeopleBias = ((peopleRatio * 10f).toInt().coerceIn(1, 9)) / 10f
         updateTimeline { cur ->
             val tempDoc = cur.copy(theme = bestTheme, peopleFocusBias = bestPeopleBias)
             val (recLut, _) = LocalStoryEngine.recommendBestLut(tempDoc)

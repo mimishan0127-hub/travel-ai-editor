@@ -231,10 +231,13 @@ object DirectorFeasibilityEngine {
             inv.totalWithRemineSec >= 115f -> 120
             else -> 60
         }
+        val shortEval = evaluateDuration(selects, shortDur, natPpl, 1.0f, PacingDensity.BALANCED, musicItem)
+        val medEval = evaluateDuration(selects, medDur, natPpl, 0.5f, PacingDensity.BALANCED, musicItem)
+        val longEval = evaluateDuration(selects, longDur, natPpl, 0.5f, PacingDensity.BALANCED, musicItem)
         return listOf(
-            GoldenPlanCard("🟢 ${formatDur(shortDur)} 精華爆款", "100% 一軍神畫面・零重複", SupplyLight.GREEN, shortDur, natPpl, 1.0f),
-            GoldenPlanCard("🟡 ${formatDur(medDur)} 完整故事", "智慧順敘・風景${((1f - natPpl) * 100).toInt()}%", SupplyLight.YELLOW, medDur, natPpl, 0.5f),
-            GoldenPlanCard("🟠 ${formatDur(longDur)} 深度長片", "啟用長片次精華・智慧順敘", SupplyLight.ORANGE, longDur, natPpl, 0.5f)
+            GoldenPlanCard("${shortEval.light.icon} ${formatDur(shortDur)} 精華爆款", "100% 一軍神畫面・${shortEval.light.labelZh}", shortEval.light, shortDur, natPpl, 1.0f),
+            GoldenPlanCard("${medEval.light.icon} ${formatDur(medDur)} 完整故事", "智慧順敘・風景${((1f - natPpl) * 100).toInt()}%", medEval.light, medDur, natPpl, 0.5f),
+            GoldenPlanCard("${longEval.light.icon} ${formatDur(longDur)} 深度長片", "${longEval.light.labelZh}・智慧順敘", longEval.light, longDur, natPpl, 0.5f)
         )
     }
 

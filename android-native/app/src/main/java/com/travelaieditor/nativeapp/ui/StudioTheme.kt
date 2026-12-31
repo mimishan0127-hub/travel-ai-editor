@@ -24,26 +24,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val BgDeep = Color(0xFF090C12)
-val BgElev = Color(0xFF101521)
-val CardTop = Color(0xFF171D2B)
-val CardBottom = Color(0xFF111622)
-val CardBg = Color(0xFF131824)
-val ElevBg = Color(0xFF1C2333)
-val BorderCol = Color(0xFF263147)
-val BorderStrong = Color(0xFF3E5075)
+val BgDeep = Color(0xFF070A10)
+val BgElev = Color(0xFF0F1420)
+val CardTop = Color(0xFF161D2C)
+val CardBottom = Color(0xFF101522)
+val CardBg = Color(0xFF121826)
+val ElevBg = Color(0xFF1B2334)
+val BorderCol = Color(0xFF253147)
+val BorderStrong = Color(0xFF3E5278)
 val TealAccent = Color(0xFF2DD4BF)
 val SkyAccent = Color(0xFF38BDF8)
 val BlueAccent = Color(0xFF4F8CFF)
 val AmberAccent = Color(0xFFF59E0B)
 val DangerRed = Color(0xFFEF4444)
-val TextPrimary = Color(0xFFF5F8FF)
+val TextPrimary = Color(0xFFF8FAFC)
 val MutedText = Color(0xFF94A3B8)
 
 val TealGradient = Brush.horizontalGradient(listOf(Color(0xFF2DD4BF), Color(0xFF0EA5E9), Color(0xFF3B82F6)))
 val BlueGradient = Brush.horizontalGradient(listOf(Color(0xFF6366F1), Color(0xFF4F8CFF), Color(0xFF38BDF8)))
 val CardGradient = Brush.verticalGradient(listOf(CardTop, CardBottom))
-val CardBorderBrush = Brush.verticalGradient(listOf(Color(0x28FFFFFF), Color(0x10FFFFFF)))
+val CardBorderBrush = Brush.verticalGradient(listOf(Color(0x30FFFFFF), Color(0x0DFFFFFF)))
 
 @Composable
 fun StudioCard(
@@ -53,11 +53,11 @@ fun StudioCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(CardGradient)
-            .border(1.dp, CardBorderBrush, RoundedCornerShape(16.dp))
-            .padding(13.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+            .border(1.dp, CardBorderBrush, RoundedCornerShape(18.dp))
+            .padding(15.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content
     )
 }
@@ -73,21 +73,21 @@ fun StudioPill(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) accentColor else ElevBg)
+            .background(if (selected) accentColor.copy(alpha = 0.22f) else ElevBg)
             .border(
                 width = 1.dp,
-                color = if (selected) accentColor else Color(0x22FFFFFF),
+                color = if (selected) accentColor else Color(0x20FFFFFF),
                 shape = RoundedCornerShape(999.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color.White else MutedText,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) accentColor else MutedText,
             maxLines = 1
         )
     }
@@ -102,18 +102,18 @@ fun StudioGradientButton(
     isTeal: Boolean = true
 ) {
     val brush = if (isTeal) TealGradient else BlueGradient
-    val textColor = if (isTeal) Color(0xFF051318) else Color.White
+    val textColor = if (isTeal) Color(0xFF041318) else Color.White
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(13.dp))
             .background(if (enabled) brush else Brush.horizontalGradient(listOf(ElevBg, ElevBg)))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            fontSize = 13.sp,
+            fontSize = 13.5.sp,
             fontWeight = FontWeight.Bold,
             color = if (enabled) textColor else MutedText,
             maxLines = 1

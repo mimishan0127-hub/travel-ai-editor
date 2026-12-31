@@ -217,7 +217,8 @@ object SelfReviewEngineV7 {
 
         for (i in clips.indices) {
             val c = clips[i]
-            val endT = tCur + c.playDurationSec
+            val effPlayDur = VideoExporter.effectiveExportDurationSec(c, doc, safeMode = false)
+            val endT = tCur + effPlayDur
             // v14.0 10-Axis Composite Emotional + Motion Energy Correlation (no longer raw motionScore alone!)
             val compEnergy = (c.emotionalEnergy * 0.60f + c.motionScore * 0.40f).coerceIn(0f, 1f)
             clipEnergies.add(compEnergy)
@@ -246,10 +247,10 @@ object SelfReviewEngineV7 {
             val coreOk = c.clipKind != ClipKind.VIDEO || (c.inSec <= c.coreStartSec + 0.15f && c.outSec >= max(c.coreEndSec, c.actionHoldEndSec) - 0.18f)
             if (coreOk) actionIntact++
 
-            // 5. Mid-Vocal Cut Check (v9.1 Calibrated: never penalize cuts locked <=80ms onto a true S/A drum or phrase beat!)
+            // Mid-Vocal Cut Check (calibrated for rock/pop guitar walls: requires sustained >=0.80 vocal energy & off strong beat!)
             if (i < clips.lastIndex && vocal4Hz.isNotEmpty() && !onStrongBeat) {
                 val vIdx = ((endT + musicOff) * 4f).roundToInt()
-                if (vIdx in 1 until vocal4Hz.lastIndex && vocal4Hz[vIdx] >= 0.72f && vocal4Hz[vIdx - 1] >= 0.68f && vocal4Hz[vIdx + 1] >= 0.68f) {
+                if (vIdx in 1 until vocal4Hz.lastIndex && vocal4Hz[vIdx] >= 0.80f && vocal4Hz[vIdx - 1] >= 0.76f && vocal4Hz[vIdx + 1] >= 0.76f) {
                     vocalMidCuts++
                 }
             }
@@ -267,9 +268,13 @@ object SelfReviewEngineV7 {
                 val eyeJump = abs(prev.cropPanEndX - c.cropPanX) > 0.35f
                 val yawClash = (abs(prev.headYawDeg) >= 24f && abs(c.headYawDeg) >= 24f && (prev.headYawDeg * c.headYawDeg) < 0f)
                 if (!panClash && !eyeJump && !yawClash) eyeSmooth++
-                // 9. Color-Mood Flow (avoid jarring cold<->warm temperature jumps within same chapter)
+                // 9. Color-Mood & Day-Night Luma Flow (avoid jarring day<->night hard-cut flash or cold<->warm jumps!)
                 val tempDiff = abs(prev.colorTemp - c.colorTemp)
-                if (prev.sceneGroupId != c.sceneGroupId || tempDiff <= 0.38f) colorSmooth++
+                val dayNightHardFlash = c.transitionIn == "hard_cut" && (
+                    (prev.lightingMood == com.travelaieditor.nativeapp.model.LightingMood.DAYLIGHT && c.lightingMood == com.travelaieditor.nativeapp.model.LightingMood.NIGHT) ||
+                        (prev.lightingMood == com.travelaieditor.nativeapp.model.LightingMood.NIGHT && c.lightingMood == com.travelaieditor.nativeapp.model.LightingMood.DAYLIGHT)
+                    )
+                if (!dayNightHardFlash && (prev.sceneGroupId != c.sceneGroupId || tempDiff <= 0.38f)) colorSmooth++
                 // 10. Breathing Rhythm Contrast
                 if (abs(prev.playDurationSec - c.playDurationSec) >= 0.48f) breathContrasts++
             }
@@ -364,19 +369,23 @@ object SelfReviewEngineV7 {
         val outroPen = if (!isMvOrHighPeople && lastClip != null && (lastClip.personBehaviorTag == "MASK_WALK" || lastClip.isAwkwardExpr)) 3.5f else 0f
         val audit050 = auditFullFilmAt050s(doc)
         val framingDefectPen = min(12.0f, audit050.defectClipIndices.size * 4.5f)
-        // v16.7 Real Time-Weighted People-Ratio & 0.1s Seam Smoothness Closed-Loop Integration!
-        // Never penalize pure-scenery timelines (0% people) when user left default <=55% slider, and cap at 3.0f so Outro/Framing fixes always win!
+        // v19.1 Real Time-Weighted People-Ratio (up to 8.0f) + 5D Intent Mismatch Penalty!
         val targetPeoplePct = (doc.peopleFocusBias * 100f).roundToInt().coerceIn(0, 100)
         val peopleDrift = abs(audit050.timeWeightedPeoplePct - targetPeoplePct)
-        val peopleDriftPen = if (peopleDrift >= 14 && (audit050.timeWeightedPeoplePct > 0 || targetPeoplePct >= 65)) {
-            min(3.0f, (peopleDrift - 12) * 0.15f)
+        val peopleDriftPen = if (peopleDrift >= 12 && (audit050.timeWeightedPeoplePct > 0 || targetPeoplePct >= 65)) {
+            min(8.0f, (peopleDrift - 10) * 0.28f)
         } else 0f
+        val intentMismatchCount = clips.withIndex().count { (idx, c) ->
+            val isHeroSlot = idx == 0 || c.actLabel.contains("高潮") || c.matchedCueTier.startsWith("S_CLIMAX")
+            isHeroSlot && c.root5Intent in setOf("INTENT_TRANSIT_BRIDGE", "EXPR_NEGATIVE_PHONE_BLINK")
+        }
+        val intentMismatchPen = min(7.0f, intentMismatchCount * 3.5f)
         val seamPen = if (audit050.seamSmoothPct < 92) min(3.0f, (92 - audit050.seamSmoothPct) * 0.25f) else 0f
         val abaEchoCount = countAbaPingPong(clips)
         val abaEchoPen = min(8.0f, abaEchoCount * 3.5f)
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen - peopleDriftPen - seamPen - abaEchoPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen - peopleDriftPen - intentMismatchPen - seamPen - abaEchoPen)
             .roundToInt().coerceIn(0, 100)
 
         val abaTag = if (abaEchoCount > 0) " · 乒乓${abaEchoCount}" else ""
@@ -422,9 +431,13 @@ object SelfReviewEngineV7 {
 
         for (round in 1..maxRounds) {
             actualRounds = round
-            if (bestScore >= 95) {
-                audit.add("🏆 達成旗艦目標 $bestScore/100（${bestReport.stopReason}）")
-                bestReport = bestReport.copy(stopReason = "已達旗艦高分目標 ($bestScore/100)｜${bestReport.stopReason}")
+            val curAudit050 = auditFullFilmAt050s(bestDoc)
+            val curTargetPct = (bestDoc.peopleFocusBias * 100f).roundToInt().coerceIn(0, 100)
+            val curDrift = abs(curAudit050.timeWeightedPeoplePct - curTargetPct)
+            val peopleConverged = curDrift <= 10 || (curAudit050.timeWeightedPeoplePct == 0 && curTargetPct < 65)
+            if (bestScore >= 95 && peopleConverged) {
+                audit.add("🏆 達成雙收斂旗艦目標 $bestScore/100（人物漂移 ${curDrift}%｜${bestReport.stopReason}）")
+                bestReport = bestReport.copy(stopReason = "已達雙收斂旗艦高分目標 ($bestScore/100)｜${bestReport.stopReason}")
                 break
             }
 
@@ -733,12 +746,13 @@ object SelfReviewEngineV7 {
         return doc.copy(clips = updated)
     }
 
-    /** v14.0 Unified Adjacent Duplicate Check (Video ID + Axis 8 Sibling Cluster + Semantic Dist < 0.18f, Step-Progression Immune!) */
+    /** v19.1 Unified Adjacent Duplicate Check (Video ID + Sibling Cluster + 5D Root Signature + Semantic Dist < 0.18f, Step-Progression Immune!) */
     fun isAdjacentDup(prev: TimelineClip, cur: TimelineClip): Boolean {
         if (prev.clipKind != ClipKind.VIDEO || cur.clipKind != ClipKind.VIDEO) return false
         if (prev.isStepProgression && cur.isStepProgression) return false
         if (prev.videoId == cur.videoId) return true
         if (prev.siblingGroupId > 0 && prev.siblingGroupId == cur.siblingGroupId) return true
+        if (prev.root1Entity.isNotBlank() && prev.root5DSignature() == cur.root5DSignature()) return true
         if (prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() && l1Dist(prev.semanticSig, cur.semanticSig) < 0.18f) return true
         return false
     }
@@ -1440,6 +1454,11 @@ object SelfReviewEngineV7 {
         headCutRatio = rep.headCutRatio,
         forensicNotebook = rep.forensicNotebook,
         microSamples = rep.microSamples,
+        root1Entity = rep.root1Entity,
+        root2Activity = rep.root2Activity,
+        root3Place = rep.root3Place,
+        root4Climate = rep.root4Climate,
+        root5Intent = rep.root5Intent,
         cropPanX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusStartX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,
         cropPanEndX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusEndX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,
         exposure = if (rep.isBacklitDarkSubject && rep.envProfile != "SILHOUETTE_ART") 0.08f else 0f,

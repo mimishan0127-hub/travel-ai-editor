@@ -1929,7 +1929,7 @@ class V7EngineVerificationTest {
             qualityScore = 0.86f, highlightScore = 0.88f, aestheticScore = 0.88f, summary = "hero"
         )
         val grades = ChapterStoryPlanner.computeStratifiedGrades(listOf(edgeCropped, bigHeadNoSmile, phoneLaughter, cleanSmile))
-        assertEquals("Edge-cropped face must be capped at C_RESERVE!", ChapterStoryPlanner.EditorialGrade.C_RESERVE, grades["p_crop"])
+        assertEquals("Severe edge-cropped face (>=0.40) must be hard-rejected as X_REJECT!", ChapterStoryPlanner.EditorialGrade.X_REJECT, grades["p_crop"])
         assertTrue("Big-head unsmiling selfie must be capped at B_SUPPORT or lower!", (grades["p_big"]?.tierRank ?: 1) >= ChapterStoryPlanner.EditorialGrade.B_SUPPORT.tierRank)
         assertTrue("Phone-gazing with laughter must NEVER get S_CROWN!", grades["p_phone"] != ChapterStoryPlanner.EditorialGrade.S_CROWN)
         assertEquals("Clean centered smiling hero earns S_CROWN!", ChapterStoryPlanner.EditorialGrade.S_CROWN, grades["p_hero"])
@@ -2003,7 +2003,7 @@ class V7EngineVerificationTest {
 
     @Test
     fun testV186_CacheSchemaVersionIs23AndAccuracyShieldsWork() {
-        assertEquals("v18.6 must bump CACHE_SCHEMA_VERSION to 23!", 23, AnalysisCacheStore.CACHE_SCHEMA_VERSION)
+        assertTrue("v19.1 must bump CACHE_SCHEMA_VERSION >= 191!", AnalysisCacheStore.CACHE_SCHEMA_VERSION >= 191)
 
         // 1. Black-Jacket Self-Portrait Shield
         assertTrue(
@@ -2174,5 +2174,147 @@ class V7EngineVerificationTest {
         val planned = BeatCutPlannerV7.planGlobalBeatCuts(doc, listOf(song), 8f)
         assertTrue("v16.4 average cut error must stay <= 35ms with ZERO ±144ms domino drift (got ${planned.avgCutErrorMs}ms)!", planned.avgCutErrorMs <= 35)
         assertTrue("v16.4 DYNAMIC_STUTTER must hit S-tier stutter/big_hit cues (hits=${planned.sTierHits})!", planned.sTierHits >= 1)
+    }
+
+    @Test
+    fun testV191_FiveRootGlobalTaxonomyAndOcrShieldsAndPostTrimRedline() {
+        // 1. Complex Couple Playful Interaction on Crosswalk in Sunbreak + Drizzle + Passing Dog/Car -> NEVER transit!
+        val coupleRes = com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.classify5D(
+            com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.Signals(
+                rawLabels = listOf("person", "people", "smile", "street", "crosswalk", "dog", "car"),
+                clipTopSummary = "主角開心微笑看鏡頭(64%) · 情侶互動打鬧(58%)",
+                clipCriticNote = "",
+                ocrText = "",
+                faceAreaRatio = 0.08f,
+                foregroundFaceCount = 2,
+                hasBodyPose = true,
+                isBackViewPose = false,
+                isSilhouetteHuman = false,
+                hasHandAction = true,
+                objectAreaRatio = 0.28f,
+                isSmiling = true,
+                isLaughingAudio = true,
+                isAwkwardExpr = false,
+                motionScore = 0.35f,
+                panX = 0.05f,
+                endsWithSettle = false,
+                isRevealArc = false,
+                meanLuma = 0.44f,
+                lumaSpan = 0.14f,
+                saturation = 0.24f,
+                warmth = 0.03f,
+                centerPop = 0.48f,
+                blownHighlightPct = 0.02f,
+                roiSharpness = 0.65f,
+                captureHourOfDay = 14,
+                captureFps = 60f,
+                isSilentTimelapse = false,
+                shotScale = ShotScale.MEDIUM,
+                lightingMood = LightingMood.DAYLIGHT,
+                headCutRatioPostTrim = 0f,
+                faceCroppedRatioPostTrim = 0f,
+                halfFaceCutRatioPostTrim = 0f,
+                hasGenuineVocal = false,
+                audioSceneTag = "laughter"
+            )
+        )
+        assertEquals("PROTAGONIST_COUPLE", coupleRes.root1Entity)
+        assertEquals("PLAYFUL_INTERACTION", coupleRes.root2Activity)
+        assertTrue("Foreground couple playful interaction must be transit-exempt!", coupleRes.isTransitExempt)
+        assertEquals(SubjectType.PEOPLE_INTERACTION, coupleRes.canonicalSubject)
+        assertFalse("Clean post-trim couple shot must NOT be hard rejected!", coupleRes.isHardRejected)
+
+        // 2. Zero-Face River / Scenery -> NON_HUMAN_PURE hard lock (cannot become PEOPLE_INTERACTION)
+        val riverRes = com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.classify5D(
+            com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.Signals(
+                rawLabels = listOf("river", "water", "sky", "bridge"),
+                clipTopSummary = "河岸風景(62%)",
+                clipCriticNote = "⚠️雜亂路人背景",
+                ocrText = "",
+                faceAreaRatio = 0f,
+                foregroundFaceCount = 0,
+                hasBodyPose = false,
+                isBackViewPose = false,
+                isSilhouetteHuman = false,
+                hasHandAction = false,
+                objectAreaRatio = 0.10f,
+                isSmiling = false,
+                isLaughingAudio = false,
+                isAwkwardExpr = false,
+                motionScore = 0.18f,
+                panX = 0.12f,
+                endsWithSettle = true,
+                isRevealArc = false,
+                meanLuma = 0.62f,
+                lumaSpan = 0.08f,
+                saturation = 0.36f,
+                warmth = 0.02f,
+                centerPop = 0.55f,
+                blownHighlightPct = 0.04f,
+                roiSharpness = 0.70f,
+                captureHourOfDay = 15,
+                captureFps = 60f,
+                isSilentTimelapse = false,
+                shotScale = ShotScale.WIDE,
+                lightingMood = LightingMood.DAYLIGHT,
+                headCutRatioPostTrim = 0f,
+                faceCroppedRatioPostTrim = 0f,
+                halfFaceCutRatioPostTrim = 0f,
+                hasGenuineVocal = false,
+                audioSceneTag = "ambient"
+            )
+        )
+        assertEquals("NON_HUMAN_PURE", riverRes.root1Entity)
+        assertTrue("Negative critic note must apply score penalty!", riverRes.criticScorePenalty > 0f)
+
+        // 3. Fake Statue Face Exception -> NEVER treated as human protagonist!
+        val statueRes = com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.classify5D(
+            com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.Signals(
+                rawLabels = listOf("statue", "sculpture", "temple", "building"),
+                clipTopSummary = "神社雕像古蹟(70%)",
+                clipCriticNote = "",
+                ocrText = "",
+                faceAreaRatio = 0.09f,
+                foregroundFaceCount = 1,
+                hasBodyPose = false,
+                isBackViewPose = false,
+                isSilhouetteHuman = false,
+                hasHandAction = false,
+                objectAreaRatio = 0.45f,
+                isSmiling = false,
+                isLaughingAudio = false,
+                isAwkwardExpr = false,
+                motionScore = 0.12f,
+                panX = 0f,
+                endsWithSettle = true,
+                isRevealArc = false,
+                meanLuma = 0.55f,
+                lumaSpan = 0.05f,
+                saturation = 0.30f,
+                warmth = 0.04f,
+                centerPop = 0.65f,
+                blownHighlightPct = 0f,
+                roiSharpness = 0.72f,
+                captureHourOfDay = 11,
+                captureFps = 60f,
+                isSilentTimelapse = false,
+                shotScale = ShotScale.MEDIUM,
+                lightingMood = LightingMood.DAYLIGHT,
+                headCutRatioPostTrim = 0f,
+                faceCroppedRatioPostTrim = 0f,
+                halfFaceCutRatioPostTrim = 0f,
+                hasGenuineVocal = false,
+                audioSceneTag = "ambient"
+            )
+        )
+        assertEquals("Fake statue face must be routed to NON_HUMAN_PURE!", "NON_HUMAN_PURE", statueRes.root1Entity)
+
+        // 4. OCR Sanitizer rejects v19.0 live leaks ("bbece", "Fnity", "NOLLIAHO", "おが") while keeping real signs!
+        assertEquals("", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("bbece"))
+        assertEquals("", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("Fnity"))
+        assertEquals("", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("NOLLIAHO"))
+        assertEquals("", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("おが"))
+        assertEquals("通天閣", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("通天閣"))
+        assertEquals("STARBUCKS", com.travelaieditor.nativeapp.engine.OnDeviceVisionAI.sanitizeOcrSignText("STARBUCKS"))
     }
 }

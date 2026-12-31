@@ -220,17 +220,26 @@ object ChapterStoryPlanner {
         return transitKeywords.any { txt.contains(it) }
     }
 
-    fun isTransitBroll(c: SelectClip, nimaP50: Float = 4.4f): Boolean = isTransitBroll(
-        c.storyRole, c.subjectType, c.clipTopSummary, c.subClusterTag, c.isTruePersonShot(),
-        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy,
-        c.aestheticScore, c.hasActionPose, c.detectedSignText, c.nimaScore10, nimaP50
-    )
+    fun isTransitBroll(c: SelectClip, nimaP50: Float = 4.4f): Boolean {
+        // v19.1 5-Root Transit Exemption: foreground couple/protagonist playful interaction is NEVER transit!
+        if (c.root2Activity == "PLAYFUL_INTERACTION" && c.root1Entity.startsWith("PROTAGONIST_")) return false
+        if (c.root5Intent == "INTENT_TRANSIT_BRIDGE") return true
+        return isTransitBroll(
+            c.storyRole, c.subjectType, c.clipTopSummary, c.subClusterTag, c.isTruePersonShot(),
+            c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy,
+            c.aestheticScore, c.hasActionPose, c.detectedSignText, c.nimaScore10, nimaP50
+        )
+    }
 
-    fun isTransitBroll(c: com.travelaieditor.nativeapp.model.TimelineClip, nimaP50: Float = 4.4f): Boolean = isTransitBroll(
-        c.storyRole, c.subjectType, c.clipTopSummary, "", c.isTruePersonShot(),
-        c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy,
-        c.aestheticScore, c.hasActionPose, c.detectedSignText, c.nimaScore10, nimaP50
-    )
+    fun isTransitBroll(c: com.travelaieditor.nativeapp.model.TimelineClip, nimaP50: Float = 4.4f): Boolean {
+        if (c.root2Activity == "PLAYFUL_INTERACTION" && c.root1Entity.startsWith("PROTAGONIST_")) return false
+        if (c.root5Intent == "INTENT_TRANSIT_BRIDGE") return true
+        return isTransitBroll(
+            c.storyRole, c.subjectType, c.clipTopSummary, "", c.isTruePersonShot(),
+            c.isAnimalHero, c.isGroupHero, c.captureGrammar, c.lightingMood, c.emotionalEnergy,
+            c.aestheticScore, c.hasActionPose, c.detectedSignText, c.nimaScore10, nimaP50
+        )
+    }
 
     /**
      * v16.3 Person Framing 4 Hard Redlines (Single Source of Truth across Stratified Pyramid & Single-Clip Grading!):
@@ -270,7 +279,7 @@ object ChapterStoryPlanner {
      * and ZERO blind laughter/passerby S-tier backdoors!
      */
     fun gradeClip(c: SelectClip, th: ProjectTierThresholds = ProjectTierThresholds()): EditorialGrade {
-        if (c.excluded || c.subjectType == SubjectType.NO_SUBJECT_DEFECT) return EditorialGrade.X_REJECT
+        if (c.excluded || c.subjectType == SubjectType.NO_SUBJECT_DEFECT || c.root5Intent == "GATE_REJECT_REDLINE") return EditorialGrade.X_REJECT
         if (c.mustInclude) return EditorialGrade.S_CROWN
         val isTransit = isTransitBroll(c, th.nimaP50)
         if (isTransit) return EditorialGrade.T_TRANSIT
@@ -321,11 +330,17 @@ object ChapterStoryPlanner {
         val gradeable = mutableListOf<SelectClip>()
         for (c in allSelects) {
             when {
-                c.excluded || c.subjectType == SubjectType.NO_SUBJECT_DEFECT -> result[c.id] = EditorialGrade.X_REJECT
+                c.excluded || c.subjectType == SubjectType.NO_SUBJECT_DEFECT || c.root5Intent == "GATE_REJECT_REDLINE" -> result[c.id] = EditorialGrade.X_REJECT
                 c.mustInclude -> result[c.id] = EditorialGrade.S_CROWN
                 isTransitBroll(c, globalTh.nimaP50) -> result[c.id] = EditorialGrade.T_TRANSIT
-                isSevereFaceOrHeadCrop(c) -> result[c.id] =
-                    if (c.faceCroppedRatio >= 0.78f || c.headCutRatio >= 0.78f) EditorialGrade.X_REJECT else EditorialGrade.C_RESERVE
+                isSevereFaceOrHeadCrop(c) -> {
+                    val halfCutRatio = if (c.microSamples.isNotEmpty()) c.microSamples.count { it.halfFaceCut }.toFloat() / c.microSamples.size else 0f
+                    result[c.id] = if (c.faceCroppedRatio >= 0.40f || c.headCutRatio >= 0.45f || halfCutRatio >= 0.25f) {
+                        EditorialGrade.X_REJECT
+                    } else {
+                        EditorialGrade.C_RESERVE
+                    }
+                }
                 else -> gradeable.add(c)
             }
         }
@@ -351,9 +366,14 @@ object ChapterStoryPlanner {
             }
         }
 
-        // 10 Fine-Grained Subject Pools (People strictly separated from all Scenery/Food/Event pools!)
-        fun finePoolKey(c: SelectClip): SubjectType =
-            if (c.isTruePersonShot()) SubjectType.PEOPLE_INTERACTION else c.subjectType
+        // 10+ Fine-Grained Subject Pools (People strictly separated; large People pool sub-split into Smile Hero vs General!)
+        val rawPeopleCount = gradeable.count { it.isTruePersonShot() }
+        fun finePoolKey(c: SelectClip): String = when {
+            c.isTruePersonShot() && rawPeopleCount >= 14 ->
+                if (hasGenuinePersonSmile(c) || c.isGroupHero || c.emotionalEnergy >= 0.65f) "PEOPLE_SMILE_HERO" else "PEOPLE_GENERAL"
+            c.isTruePersonShot() -> SubjectType.PEOPLE_INTERACTION.name
+            else -> c.subjectType.name
+        }
 
         gradeable.groupBy { finePoolKey(it) }.values.forEach { pool ->
             val sortedAsc = pool.sortedBy { clipCompositeQuality(it) }
@@ -367,7 +387,7 @@ object ChapterStoryPlanner {
                 pPct * 0.70f + dPct * 0.30f + clipCompositeQuality(c) * 0.05f
             }
 
-            // Strict S-tier scarcity cap: top 18% of each fine pool (min 1 when pool >= 2 and passes quality floor)
+            // Strict S-tier scarcity cap: top 20% of each fine pool; single-item pools require true P75+ quality gate
             val maxSInPool = when {
                 pool.size == 1 -> 1
                 pool.size <= 5 -> 1
@@ -383,13 +403,17 @@ object ChapterStoryPlanner {
                 val negBehavior = hasNegativePersonBehavior(c)
                 val bigHead = isOversizedBigHead(c)
                 val smile = hasGenuinePersonSmile(c)
-                val qualityFloorS = !smallPool || (c.highlightScore >= 0.58f && c.aestheticScore >= 0.58f)
+                val qualityFloorS = when {
+                    pool.size == 1 -> c.highlightScore >= 0.72f && c.aestheticScore >= 0.68f
+                    smallPool -> c.highlightScore >= 0.58f && c.aestheticScore >= 0.58f
+                    else -> true
+                }
                 val qualityFloorA = !smallPool || (c.highlightScore >= 0.46f && c.aestheticScore >= 0.46f)
                 val siblingAlreadyS = c.videoId in sUsedVideos || (c.siblingGroupId > 0 && c.siblingGroupId in sUsedSiblings)
 
                 var g = when {
                     sCount < maxSInPool && !negBehavior && !bigHead && qualityFloorS && !siblingAlreadyS &&
-                        (fracFromTop < 0.22f || (pool.size == 1 && c.highlightScore >= 0.62f)) -> {
+                        (fracFromTop < 0.22f || (pool.size == 1 && qualityFloorS)) -> {
                         sCount++
                         sUsedVideos.add(c.videoId)
                         if (c.siblingGroupId > 0) sUsedSiblings.add(c.siblingGroupId)
@@ -410,6 +434,18 @@ object ChapterStoryPlanner {
                     g = EditorialGrade.B_SUPPORT
                 }
                 result[c.id] = g
+            }
+        }
+
+        // Per-Day S-tier floor: ensure every shooting day with >=4 clean clips has at least 1 crown hero shot
+        gradeable.groupBy { it.dayIndex }.values.forEach { dayClips ->
+            if (dayClips.size >= 4 && dayClips.none { result[it.id] == EditorialGrade.S_CROWN }) {
+                val bestDayHero = dayClips
+                    .filter { !hasNegativePersonBehavior(it) && (!isOversizedBigHead(it) || hasGenuinePersonSmile(it)) && it.highlightScore >= 0.60f }
+                    .maxByOrNull { clipCompositeQuality(it) }
+                if (bestDayHero != null) {
+                    result[bestDayHero.id] = EditorialGrade.S_CROWN
+                }
             }
         }
         return result

@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 23
+    const val CACHE_SCHEMA_VERSION = 191
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -349,6 +349,11 @@ object AnalysisCacheStore {
                         put("trimmedHeadBadSec", s.trimmedHeadBadSec.toDouble())
                         put("trimmedTailBadSec", s.trimmedTailBadSec.toDouble())
                         put("forensicNotebook", s.forensicNotebook)
+                        put("root1Entity", s.root1Entity)
+                        put("root2Activity", s.root2Activity)
+                        put("root3Place", s.root3Place)
+                        put("root4Climate", s.root4Climate)
+                        put("root5Intent", s.root5Intent)
                         val msArr = JSONArray()
                         s.microSamples.forEach { ms ->
                             msArr.put(JSONObject().apply {
@@ -524,6 +529,11 @@ object AnalysisCacheStore {
                     trimmedHeadBadSec = o.optDouble("trimmedHeadBadSec", 0.0).toFloat(),
                     trimmedTailBadSec = o.optDouble("trimmedTailBadSec", 0.0).toFloat(),
                     forensicNotebook = o.optString("forensicNotebook", ""),
+                    root1Entity = o.optString("root1Entity", ""),
+                    root2Activity = o.optString("root2Activity", ""),
+                    root3Place = o.optString("root3Place", ""),
+                    root4Climate = o.optString("root4Climate", ""),
+                    root5Intent = o.optString("root5Intent", ""),
                     microSamples = (o.optJSONArray("microSamples") ?: JSONArray()).let { ma ->
                         List(ma.length()) { mi ->
                             val mo = ma.getJSONObject(mi)

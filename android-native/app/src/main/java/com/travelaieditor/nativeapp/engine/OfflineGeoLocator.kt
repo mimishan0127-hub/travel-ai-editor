@@ -126,7 +126,8 @@ object OfflineGeoLocator {
     )
 
     fun lookup(lat: Double?, lng: Double?): String? {
-        if (lat == null || lng == null) return null
+        if (lat == null || lng == null || !lat.isFinite() || !lng.isFinite()) return null
+        if ((lat == 0.0 && lng == 0.0) || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return null
         // Prefer most specific landmark (smallest radius first, then closest distance)
         var bestName: String? = null
         var bestScore = Double.MAX_VALUE
@@ -153,7 +154,7 @@ object OfflineGeoLocator {
             spotName.contains("寺") || spotName.contains("神社") || spotName.contains("稻荷") || spotName.contains("神宮") || spotName.contains("宮") || spotName.contains("廟") || spotName.contains("韓屋") -> "SHRINE_TEMPLE"
             spotName.contains("鴨川") || spotName.contains("湖") || spotName.contains("海") || spotName.contains("淡水") || spotName.contains("墾丁") || spotName.contains("沖繩") || spotName.contains("普吉") || spotName.contains("下龍灣") -> "WATER_RIVER"
             spotName.contains("市場") || spotName.contains("道頓堀") || spotName.contains("夜市") || spotName.contains("市集") -> "FOOD_MARKET"
-            spotName.contains("山") || spotName.contains("竹林") || spotName.contains("太魯閣") || spotName.contains("峽谷") -> "NATURE_MOUNTAIN"
+            (spotName.contains("山") && !spotName.contains("釜山") && !spotName.contains("舊金山") && !spotName.contains("檀香山") && !spotName.contains("岡山") && !spotName.contains("富山")) || spotName.contains("竹林") || spotName.contains("太魯閣") || spotName.contains("峽谷") -> "NATURE_MOUNTAIN"
             else -> ""
         }
     }
@@ -163,7 +164,7 @@ object OfflineGeoLocator {
     fun resolveSpotName(context: android.content.Context?, lat: Double?, lng: Double?): String {
         val offline = lookup(lat, lng)
         if (offline != null) return offline
-        if (context == null || lat == null || lng == null) return ""
+        if (context == null || lat == null || lng == null || !lat.isFinite() || !lng.isFinite() || (lat == 0.0 && lng == 0.0)) return ""
         return try {
             if (!android.location.Geocoder.isPresent()) return ""
             val geocoder = android.location.Geocoder(context, java.util.Locale.TRADITIONAL_CHINESE)

@@ -1,0 +1,127 @@
+# Travel AI Editor — v20.0 Full Changelog (from v19.1.0 `ec9b6d5`)
+
+**Total Modified / Added Files**: 33 files (30 Kotlin files + `AndroidManifest.xml` + 2 Antigravity docs).
+**Target Device Optimization**: OPPO Find X8 (Dimensity 9400 / Mali Immortalis-G925 / Android 15).
+
+---
+
+## Wave A — Stability, GPU Shaders, Export Pipeline & Data Integrity (10 Files)
+
+1. **`android-native/app/src/main/AndroidManifest.xml`**
+   - Added `android.permission.READ_MEDIA_IMAGES` for Android 13–15 custom image/cover imports.
+   - Added `android:largeHeap="true"` to support concurrent 4K export and on-device ONNX inference.
+2. **`engine/ExportForegroundService.kt`**
+   - Implemented Android 15 `onTimeout(startId, fgsType)` to gracefully cancel active export, release WakeLock, and stop service cleanly.
+   - Updated `stop()` to invoke `context.stopService(...)`.
+   - Released WakeLock in `startForeground()` error path and enabled `setOnlyAlertOnce(true)` on progress notifications.
+3. **`engine/BackupManager.kt`**
+   - Replaced untyped SharedPreferences serialization with typed JSON entries (`type` + `value`) to eliminate `Float`→`Int` `ClassCastException` on restore, while remaining backwards-compatible with legacy backups.
+   - Switched large file backup copy to buffered streaming.
+4. **`engine/TextOverlayRenderer.kt`**
+   - Replaced unsynchronized `typefaceCache` with `ConcurrentHashMap`.
+   - Switched typewriter text slicing to Unicode `codePointCount` / `offsetByCodePoints` so multi-byte emojis never corrupt into ``.
+   - Fixed `neon_glow` alpha blending and added zero-dimension/recycled Bitmap guards.
+5. **`engine/AiRuntimeTelemetry.kt`**
+   - Replaced non-atomic map read-modify-write with `computeIfPresent` and clamped negative/outlier latency values.
+6. **`engine/CinematicMotionTransitionGlEffect.kt`**
+   - Fixed all 7 Arm Mali GPU undefined-behavior `smoothstep(edge0 > edge1, ...)` calls to valid `1.0 - smoothstep(lo, hi, ...)`.
+   - Prevented `release()` from recycling caller-owned `prevTailBitmap` and isolated GL resource deletes.
+   - Added `mode == uInMode` guard so outgoing transitions do not erroneously blend `uPrevTex`.
+7. **`engine/LutGlEffect.kt`**
+   - Clamped `s_curve` shader input to `[0.0, 1.0]` to stop bright highlight inversion.
+   - Isolated GL shader/texture deletion in `release()`.
+8. **`engine/VideoExporter.kt`**
+   - Moved `saveToGallery()` off the main thread (`Dispatchers.IO`) to eliminate 4K export ANR.
+   - Added `IS_PENDING` MediaStore orphan cleanup on write failure.
+   - Checked `cancelRequested` inside progress poller, recycled temporary `overlayBmp`, used `OPTION_CLOSEST` + `finally { mmr.release() }` in `extractTailFrameForBlend`, and included `CUSTOM_MEDIA` images in `effectiveExportDurationSec`.
+9. **`engine/DraftStore.kt`**
+   - Switched draft writes to atomic `Files.move(..., REPLACE_EXISTING)` with sanitized `draftId`.
+   - Fixed `gpsLat`/`gpsLng` deserialization with `!o.isNull(...)` and `isFinite()` guards against `NaN`.
+10. **`engine/AnalysisCacheStore.kt`**
+    - Switched video and Stage-1 cache writes to atomic `Files.move(..., REPLACE_EXISTING)`.
+    - Fixed `gpsLat`/`gpsLng` `NaN` serialization/deserialization guards.
+
+---
+
+## Wave B — 6-Stage Full-Watch Vision, Audio DSP & Deepened Taxonomy (8 Files)
+
+11. **`engine/OnDeviceVisionAI.kt`**
+    - Added per-detector coroutine mutexes (`faceMutex`, `labelMutex`, `objectMutex`, `ocrMutex`, `poseMutex`) to prevent ML Kit concurrent-call corruption.
+    - Fixed `ANIMAL_PET` priority above architecture/nature so pet close-ups aren't misclassified.
+    - Expanded signage OCR character filter to allow Thai and Vietnamese scripts.
+    - Fixed missing capturing group in CJK repeat regex with precompiled regex constants.
+12. **`engine/OnDeviceNeuralSuite.kt`**
+    - Wrapped ONNX `SessionOptions` in `.use {}` and guaranteed tensor cleanup in `finally`.
+    - Implemented stateful continuous `scanContinuousSpeechVad` preserving Silero VAD v5 `state` / v4 `h, c` hidden states across sequential chunks.
+    - Fixed `isOpenScene` check (`SHRINE_TEMPLE`, `WATER_RIVER`, `NATURE_MOUNTAIN`) and removed over-penalization of `烤肉`/`夜市` under region priors.
+13. **`engine/FastSequentialFrameDecoder.kt`**
+    - Guaranteed `img.close()` inside `finally`, split `codec?.stop()` and `codec?.release()` into independent `runCatching` blocks, and rethrew `CancellationException`.
+14. **`engine/OnDeviceAudioAI.kt`**
+    - Replaced integer downsampling step with exact fractional `dsPhaseStep = sampleRate / 16000.0` (fixing 22.05 kHz pitch/tempo distortion into YAMNet/VAD).
+    - Reset DSP filter/chunk state after `seekTo` + `flush` and split codec `stop()`/`release()`.
+15. **`engine/RootTaxonomyEngine.kt`**
+    - Added word-boundary matcher `hasWord` to eliminate substring false positives (`street→tree`, `sandwich→sand`, `seat→sea`, `carpet→car`, `party→art`).
+    - Expanded `root2` food/landmark terms to cover `clip_concepts.tsv` and wired all 12 `AESTHETIC_CRITIC_NEG` concepts into `criticPen`.
+    - Changed `root3` catch-all fallback from `OLD_TOWN_COBBLESTONE` to `URBAN_GENERAL_STREET`.
+16. **`engine/VisionTaxonomyCatalog.kt`**
+    - Added word-boundary `matchToken`/`hasBoundWord` eliminating `bowl→owl`, `cathedral→cat`, `water→wat`.
+    - Removed duplicate 0.5x `learnedPenaltyFn` application and enforced `parentMatches` before tower/castle early returns.
+17. **`engine/OfflineGeoLocator.kt`**
+    - Added `(0.0, 0.0)`, `NaN`, and coordinate bounds guards.
+    - Excluded coastal/urban `"山"` city names (`釜山`, `舊金山`, `檀香山`, `岡山`, `富山`) from `NATURE_MOUNTAIN` tagging.
+18. **`engine/MediaAnalyzer.kt`**
+    - Fixed 4 misspelled `root4Climate` constants (`SNOW_POLAR_HIGHKEY`, `NEON_URBAN_NIGHT`, `WARM_COZY_INDOOR`, `MIST_FOG_STEAM`).
+    - Preserved fine-grained MobileCLIP2 `topSubTag` instead of overwriting with coarse 16 tags, and allowed coarse fallback tags to refine in `assignDynamicTwelveSubClusters`.
+
+---
+
+## Wave C — Precision Beat-Sync, Dual-Brain Editor, 20-Round Self-Review & UI Wiring (13 Files)
+
+19. **`engine/MusicAnalyzerV7.kt`**
+    - Mixed stereo L+R channels instead of reading left channel only.
+    - Removed `firstPtsSec` offset shift so beat timestamps match true playback time.
+    - Improved beat tracking with median interval + dampened ±2 frame phase lock, raised slow-song double-time threshold to `0.78`, and split codec `stop()`/`release()`.
+20. **`engine/BeatCutPlannerV7.kt`**
+    - Projected `userAnchors` across multi-segment BGM with `1.50f` priority and 40ms cue deduplication protection.
+    - Aligned hard-locked clip duration accounting to `VideoExporter.effectiveExportDurationSec`.
+    - Clamped `speed` to `0.5f..2.0f` and switched beat-snapped trim points to millisecond-accurate `round3`.
+21. **`engine/ChapterStoryPlanner.kt`**
+    - Fixed `min(3, usable.size)` crash on small clip pools and hoisted `usedVideoIds` to a `HashSet` for `O(1)` lookup.
+22. **`engine/EditorBrain.kt`**
+    - Clamped `computePeakCenteredWindow` within valid clip bounds.
+    - Added `allMusic` parameter to `snapTimelineToBeats` for multi-segment BGM awareness.
+    - Removed duplicate clip insertion when a clip is both `locked` and `mustInclude`, and added non-inverted interval guards on 0.1s micro-samples.
+23. **`engine/SelfReviewEngineV7.kt`**
+    - Replaced inflated `energyCorrPct` with honest capped correlation scoring.
+    - Enforced strict dual-convergence requiring `zeroHardDefects`.
+    - Re-aligned `trim_` mutations onto the beat grid and speed-converted transit duration donations.
+24. **`engine/AestheticMemory.kt`**
+    - Added `isFinite()` guards to prevent `NaN` poisoning of learned user preferences.
+25. **`engine/LocalStoryEngine.kt`**
+    - Replaced non-thread-safe counter with `AtomicInteger`, switched hardcoded year to dynamic `Calendar.getInstance().get(Calendar.YEAR)`, and sanitized generated hashtags.
+26. **`engine/AudioMixerStudioEngine.kt`**
+    - Split codec `stop()` and `release()` into independent cleanup blocks.
+27. **`MainActivity.kt`**
+    - Guarded `transPickerTarget?.let` against null-race crashes and surfaced Play/Share intent errors via `vm.notify(...)`.
+28. **`ui/StudioViewModel.kt`**
+    - Tracked `flushCurrentDraftAsync` in `saveJob`.
+    - Rethrew `CancellationException` in Stage 1, Stage 3-4, and Stage 5-6 coroutines.
+    - Awaited `prevJob?.join()` in `importVideos` and `reanalyzeAllVideos` to prevent ONNX session teardown races.
+    - Added `currentDraftId` guard in `runAiDirector` so switching drafts mid-review cannot overwrite the wrong project.
+    - Passed `allMusic = _state.value.musicList` into manual `snapTimelineToBeats`.
+29. **`ui/StudioInspector.kt`**
+    - Added `doc.targetDurationSec` to `feasibilityMap` `remember` keys.
+    - Computed `actualPeoplePct` using `playDurationSec` so speed-ramped clips reflect real exported time.
+    - Cleared stale `segments = emptyList()` when switching BGM tracks.
+30. **`ui/AudioStudioBottomSheet.kt`**
+    - Preserved manual track order when adjusting the `perTrackSec` slider and invalidated stale `exportedUri`.
+31. **`ui/StudioModals.kt`**
+    - Synchronized `lockLevel = ClipLockLevel.HARD_USER` / `NONE` across all 15 manual clip edit & lock-toggle actions.
+    - Synchronized `fontWeight = 700 / 400` on the bold toggle button.
+
+---
+
+## Documentation Added (2 Files)
+
+32. **`docs/ANTIGRAVITY_HANDOFF_V20.md`** — Full architecture spec, non-negotiable invariants, OPPO Find X8 rules, and subsystem map for Google Antigravity.
+33. **`docs/CHANGELOG_V20.md`** — Complete file-by-file v20.0 upgrade log.

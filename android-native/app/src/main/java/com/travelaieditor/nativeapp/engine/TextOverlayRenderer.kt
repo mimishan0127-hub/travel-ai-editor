@@ -17,7 +17,7 @@ import kotlin.math.max
  * for Media3 BitmapOverlay hardware compositing.
  */
 object TextOverlayRenderer {
-    private val typefaceCache = mutableMapOf<String, Typeface>()
+    private val typefaceCache = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
 
     fun resolveTypeface(context: Context, fontId: String, bold: Boolean, weight: Int = if (bold) 700 else 400, italic: Boolean = false): Typeface {
         val safeW = weight.coerceIn(200, 900)
@@ -83,7 +83,11 @@ object TextOverlayRenderer {
         }
         when (ov.bgStyle) {
             "shadow" -> paint.setShadowLayer(textPx * 0.16f, 0f, textPx * 0.06f, Color.argb((215 * alpha).toInt(), 0, 0, 0))
-            "neon_glow" -> paint.setShadowLayer(textPx * 0.28f, 0f, 0f, ov.colorHex.toInt())
+            "neon_glow" -> {
+                val baseC = ov.colorHex.toInt()
+                val glowA = (Color.alpha(baseC) * alpha).toInt().coerceIn(0, 255)
+                paint.setShadowLayer(textPx * 0.28f, 0f, 0f, Color.argb(glowA, Color.red(baseC), Color.green(baseC), Color.blue(baseC)))
+            }
             "gold_gradient" -> {
                 paint.shader = android.graphics.LinearGradient(
                     cx - textPx * 3f, cy - textPx, cx + textPx * 3f, cy + textPx,
@@ -102,6 +106,7 @@ object TextOverlayRenderer {
         width: Int,
         height: Int
     ): Bitmap? {
+        if (width <= 0 || height <= 0) return null
         val active = overlays.filter { it.enabled && it.text.isNotBlank() }
         if (active.isEmpty()) return null
 
@@ -181,6 +186,7 @@ object TextOverlayRenderer {
         totalVideoSec: Float,
         targetBmp: Bitmap
     ): Boolean {
+        if (!targetBmp.isMutable || targetBmp.isRecycled || targetBmp.width <= 0 || targetBmp.height <= 0) return false
         val width = targetBmp.width
         val height = targetBmp.height
         val canvas = Canvas(targetBmp)
@@ -219,11 +225,13 @@ object TextOverlayRenderer {
                 "slide_left" -> { dx = (1f - easeIn) * (width * 0.07f) - (1f - easeOut) * (width * 0.04f) }
                 "zoom_in" -> { scale = 0.78f + 0.22f * easeIn }
                 "typewriter" -> {
-                    val chars = ov.text.length
+                    // v20.0 Unicode CodePoint slicing so travel emojis (✈️ 🇯🇵 🍜) never break into 
+                    val totalCp = ov.text.codePointCount(0, ov.text.length)
                     val typeDur = kotlin.math.min(1.2f, (endS - startS) * 0.45f).coerceAtLeast(0.3f)
                     val tp = ((globalTimeSec - startS) / typeDur).coerceIn(0f, 1f)
-                    val visCount = max(1, (chars * tp).toInt().coerceAtMost(chars))
-                    displayText = ov.text.substring(0, visCount)
+                    val visCp = max(1, (totalCp * tp).toInt().coerceAtMost(totalCp))
+                    val endIdx = ov.text.offsetByCodePoints(0, visCp)
+                    displayText = ov.text.substring(0, endIdx)
                     alpha = easeOut
                 }
             }

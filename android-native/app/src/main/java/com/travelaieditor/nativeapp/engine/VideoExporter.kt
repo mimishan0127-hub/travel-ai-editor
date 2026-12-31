@@ -540,26 +540,38 @@ object VideoExporter {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     finished = true
                     activeTransformer = null
+                    overlayBmp?.let { if (!it.isRecycled) it.recycle() }
                     sharedAnimWorkBmp?.let { if (!it.isRecycled) it.recycle() }
                     sharedAnimWorkBmp = null
-                    ExportForegroundService.stop(context)
                     if (cancelRequested) {
+                        ExportForegroundService.stop(context)
                         tempFile.delete()
                         return
                     }
-                    try {
-                        val suffix = if (cleanNoText) "${doc.projectName}_無字純淨版" else doc.projectName
-                        val saved = saveToGallery(context, tempFile, suffix, is4K)
-                        tempFile.delete()
-                        if (saved != null) {
-                            onProgress(1f, "匯出完成！已存入相簿 Movies/TravelAIStudio")
-                            onSuccess(saved.first, saved.second)
-                        } else {
-                            onError("寫入系統相簿失敗，請確認儲存權限")
+                    // v20.0: Copy 4K MP4 to MediaStore off Main Thread to eliminate ANR on OPPO Find X8
+                    onProgress(0.99f, "正在寫入系統相簿 Movies/TravelAIStudio...")
+                    Thread {
+                        try {
+                            val suffix = if (cleanNoText) "${doc.projectName}_無字純淨版" else doc.projectName
+                            val saved = saveToGallery(context, tempFile, suffix, is4K)
+                            tempFile.delete()
+                            ExportForegroundService.stop(context)
+                            mainHandler.post {
+                                if (saved != null) {
+                                    onProgress(1f, "匯出完成！已存入相簿 Movies/TravelAIStudio")
+                                    onSuccess(saved.first, saved.second)
+                                } else {
+                                    onError("寫入系統相簿失敗，請確認儲存權限")
+                                }
+                            }
+                        } catch (e: Exception) {
+                            tempFile.delete()
+                            ExportForegroundService.stop(context)
+                            mainHandler.post {
+                                onError("儲存成片失敗：${e.message}")
+                            }
                         }
-                    } catch (e: Exception) {
-                        onError("儲存成片失敗：${e.message}")
-                    }
+                    }.start()
                 }
 
                 override fun onError(
@@ -569,6 +581,7 @@ object VideoExporter {
                 ) {
                     finished = true
                     activeTransformer = null
+                    overlayBmp?.let { if (!it.isRecycled) it.recycle() }
                     sharedAnimWorkBmp?.let { if (!it.isRecycled) it.recycle() }
                     sharedAnimWorkBmp = null
                     ExportForegroundService.stop(context)
@@ -612,7 +625,7 @@ object VideoExporter {
         var lastNotifPct = -5
         val poller = object : Runnable {
             override fun run() {
-                if (finished) return
+                if (finished || cancelRequested) return
                 val state = transformer.getProgress(progressHolder)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                     val pInt = progressHolder.progress
@@ -649,17 +662,26 @@ object VideoExporter {
         }
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-        resolver.openOutputStream(uri)?.use { out ->
-            FileInputStream(mp4File).use { input ->
-                input.copyTo(out)
+        return try {
+            val outStream = resolver.openOutputStream(uri) ?: run {
+                resolver.delete(uri, null, null)
+                return null
             }
+            outStream.use { out ->
+                FileInputStream(mp4File).use { input ->
+                    input.copyTo(out)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            uri to fileName
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }
-        return uri to fileName
     }
 
     private fun centerCropBitmap(src: android.graphics.Bitmap, dstW: Int, dstH: Int): android.graphics.Bitmap {
@@ -687,12 +709,13 @@ object VideoExporter {
         prevClip: com.travelaieditor.nativeapp.model.TimelineClip,
         targetAspect: Float
     ): android.graphics.Bitmap? {
+        val mmr = android.media.MediaMetadataRetriever()
         return try {
-            val mmr = android.media.MediaMetadataRetriever()
             mmr.setDataSource(context, prevClip.uri)
             val tailUs = ((prevClip.outSec - 0.08f).coerceAtLeast(prevClip.inSec) * 1_000_000L).toLong()
-            val raw = mmr.getFrameAtTime(tailUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            mmr.release()
+            // v20.0: Prefer OPTION_CLOSEST so dual-blend transition never flashes a distant I-frame
+            val raw = mmr.getFrameAtTime(tailUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: mmr.getFrameAtTime(tailUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             if (raw == null) return null
             val outW = if (targetAspect < 1f) 540 else 960
             val outH = (outW / targetAspect).toInt().coerceAtLeast(320)
@@ -701,6 +724,8 @@ object VideoExporter {
             cropped
         } catch (_: Exception) {
             null
+        } finally {
+            runCatching { mmr.release() }
         }
     }
 
@@ -713,7 +738,10 @@ object VideoExporter {
         val raw = clip.rawDurationSec.coerceAtLeast(0.4f)
         if (safeMode) return raw
         val isStatic = clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.SOLID_COLOR ||
-            clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT
+            clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.GRADIENT ||
+            (clip.clipKind == com.travelaieditor.nativeapp.model.ClipKind.CUSTOM_MEDIA &&
+                (clip.displayName.endsWith(".jpg", true) || clip.displayName.endsWith(".jpeg", true) ||
+                    clip.displayName.endsWith(".png", true) || clip.displayName.endsWith(".webp", true)))
         if (isStatic) return clip.playDurationSec.coerceAtLeast(0.5f)
         val effectiveRamp = if (clip.speedRamp != "none") clip.speedRamp
             else if (doc.speedRampEnabled && (clip.transitionIn.contains("whip") || clip.transitionIn.contains("zoom"))) "whip_in_out"

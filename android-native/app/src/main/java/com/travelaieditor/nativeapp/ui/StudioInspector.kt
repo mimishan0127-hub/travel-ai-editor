@@ -239,6 +239,7 @@ private fun AiDirectorSection(
                 val musicItem = doc.musicPlan.musicItem
                 val feasibilityMap = remember(
                     state.selects,
+                    doc.targetDurationSec,
                     doc.peopleFocusBias,
                     doc.highlightOrderBias,
                     doc.pacingDensity,
@@ -617,8 +618,8 @@ private fun AiDirectorSection(
                         // 1. Scenery/People Slider with crisp 10% discrete snapping (0 / 10 / 20 / ... / 100%)
                         val videoClipsOnly = doc.clips.filter { it.clipKind == com.travelaieditor.nativeapp.model.ClipKind.VIDEO }
                         val actualPeoplePct = if (videoClipsOnly.isNotEmpty()) {
-                            val totalDur = videoClipsOnly.sumOf { (it.outSec - it.inSec).coerceAtLeast(0.1f).toDouble() }.toFloat().coerceAtLeast(0.1f)
-                            val peopleDur = videoClipsOnly.filter { it.isTruePersonShot() }.sumOf { (it.outSec - it.inSec).coerceAtLeast(0.1f).toDouble() }.toFloat()
+                            val totalDur = videoClipsOnly.sumOf { it.playDurationSec.coerceAtLeast(0.1f).toDouble() }.toFloat().coerceAtLeast(0.1f)
+                            val peopleDur = videoClipsOnly.filter { it.isTruePersonShot() }.sumOf { it.playDurationSec.coerceAtLeast(0.1f).toDouble() }.toFloat()
                             ((peopleDur / totalDur) * 100f).roundToInt()
                         } else (doc.peopleFocusBias * 100).roundToInt()
                         val snappedPeoplePct = ((doc.peopleFocusBias * 10f).roundToInt() * 10).coerceIn(0, 100)
@@ -955,7 +956,7 @@ private fun MusicFineTunePanel(
                 onClick = {
                     auditionPlayer.pause()
                     isAuditioning = false
-                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = m, startOffsetSec = 0f, userAnchors = emptyList())) }
+                    vm.updateTimeline { it.copy(musicPlan = it.musicPlan.copy(musicItem = m, startOffsetSec = 0f, segments = emptyList(), userAnchors = emptyList())) }
                 },
                 accentColor = TealAccent
             )

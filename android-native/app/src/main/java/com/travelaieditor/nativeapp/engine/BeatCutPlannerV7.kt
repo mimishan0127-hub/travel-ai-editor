@@ -74,11 +74,11 @@ object BeatCutPlannerV7 {
                     raw.add(cue.copy(timeSec = round2(rel)))
                 }
             }
-            // User-tapped anchors always become top-priority S-tier cues
+            // User-tapped anchors always become top-priority S-tier cues (boosted strength 1.50f in v20.0!)
             doc.musicPlan.userAnchors.forEach { a ->
                 val rel = a - off
                 if (rel in 0.45f..(targetSec + 4f)) {
-                    raw.add(MusicalCutCue(round2(rel), CutCueTier.S_CLIMAX, "user_anchor", 1.15f))
+                    raw.add(MusicalCutCue(round2(rel), CutCueTier.S_CLIMAX, "user_anchor", 1.50f))
                 }
             }
         } else if (segs.isNotEmpty()) {
@@ -93,6 +93,15 @@ object BeatCutPlannerV7 {
                             raw.add(cue.copy(timeSec = round2(rel)))
                         }
                     }
+                    // v20.0 CRITICAL FIX: Project user-tapped anchors into multi-segment / Auto-Remix timelines too!
+                    if (primary == null || item.id == primary.id) {
+                        doc.musicPlan.userAnchors.filter { it in seg.startSec..seg.endSec }.forEach { a ->
+                            val rel = cursor + (a - seg.startSec)
+                            if (rel in 0.45f..(targetSec + 4f)) {
+                                raw.add(MusicalCutCue(round2(rel), CutCueTier.S_CLIMAX, "user_anchor", 1.50f))
+                            }
+                        }
+                    }
                 }
                 // Segment splice point itself is an S-tier transition opportunity
                 if (cursor > 1.0f) {
@@ -101,7 +110,19 @@ object BeatCutPlannerV7 {
                 cursor += seg.playDurationSec
             }
         }
-        return raw.sortedBy { it.timeSec }
+        // v20.0 Deduplicate near-identical cues (< 40ms) keeping the highest priority / user_anchor cue
+        val sorted = raw.sortedBy { it.timeSec }
+        val deduped = mutableListOf<MusicalCutCue>()
+        for (c in sorted) {
+            val last = deduped.lastOrNull()
+            if (last != null && abs(c.timeSec - last.timeSec) < 0.04f) {
+                val cWins = c.kind == "user_anchor" || (last.kind != "user_anchor" && c.strength > last.strength)
+                if (cWins) deduped[deduped.lastIndex] = c
+            } else {
+                deduped.add(c)
+            }
+        }
+        return deduped
     }
 
     /**
@@ -465,7 +486,8 @@ object BeatCutPlannerV7 {
             val cue = candCues[chosenIdx[i]]
             val isHardLocked = c.locked || c.lockLevel == ClipLockLevel.HARD_USER || c.bypassSelfReview
             if (isHardLocked) {
-                runningTime += c.playDurationSec
+                // v20.0 Use exact effectiveExportDurationSec so hard-locked clips with speedRamp never drift subsequent cuts!
+                runningTime += VideoExporter.effectiveExportDurationSec(c, doc, safeMode = false)
                 return@mapIndexed c
             }
 
@@ -478,7 +500,7 @@ object BeatCutPlannerV7 {
             // Frame quantization to exact export FPS
             val quantizedEnd = (rawTargetEnd / frameDur).roundToInt() * frameDur
             val desiredPlayDur = (quantizedEnd - runningTime).coerceIn(minDurs[i], maxDurs[i])
-            val baseRawSpan = desiredPlayDur * c.speed.coerceAtLeast(0.5f)
+            val baseRawSpan = desiredPlayDur * c.speed.coerceIn(0.5f, 2.0f)
             val effectiveClip = c
             var desiredRawSpan = baseRawSpan
             if (doc.speedRampEnabled) {
@@ -550,9 +572,10 @@ object BeatCutPlannerV7 {
                 }
             }
 
+            // v20.0 Keep millisecond precision (round3) so 30/60fps frame quantization isn't degraded by ±10ms round2!
             val updatedClip = effectiveClip.copy(
-                inSec = round2(newIn),
-                outSec = round2(newOut)
+                inSec = (newIn * 1000f).roundToInt() / 1000f,
+                outSec = (newOut * 1000f).roundToInt() / 1000f
             )
             val actualPlayDur = VideoExporter.effectiveExportDurationSec(updatedClip, doc, safeMode = false)
             val actualEnd = runningTime + actualPlayDur

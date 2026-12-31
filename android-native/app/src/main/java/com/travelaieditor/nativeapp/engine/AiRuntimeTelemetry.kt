@@ -44,32 +44,36 @@ object AiRuntimeTelemetry {
     }
 
     fun recordSuccess(id: String, latencyMs: Long, resultHint: String) {
-        val cur = statuses[id] ?: return
-        val newCount = cur.inferenceCount + 1
-        val newAvg = if (cur.inferenceCount == 0) latencyMs.toInt() else ((cur.avgLatencyMs * 0.8f) + latencyMs * 0.2f).toInt()
-        statuses[id] = cur.copy(
-            state = "ACTIVE",
-            inferenceCount = newCount,
-            avgLatencyMs = newAvg.coerceAtLeast(1),
-            lastResultHint = resultHint.take(48),
-            lastError = ""
-        )
+        val safeMs = latencyMs.coerceIn(0L, 600_000L).toInt()
+        statuses.computeIfPresent(id) { _, cur ->
+            val newCount = cur.inferenceCount + 1
+            val newAvg = if (cur.inferenceCount == 0) safeMs else ((cur.avgLatencyMs * 0.8f) + safeMs * 0.2f).toInt()
+            cur.copy(
+                state = "ACTIVE",
+                inferenceCount = newCount,
+                avgLatencyMs = newAvg.coerceAtLeast(1),
+                lastResultHint = resultHint.take(48),
+                lastError = ""
+            )
+        }
     }
 
     fun recordFallback(id: String, reason: String) {
-        val cur = statuses[id] ?: return
-        statuses[id] = cur.copy(
-            state = "FALLBACK",
-            lastError = reason.take(64)
-        )
+        statuses.computeIfPresent(id) { _, cur ->
+            cur.copy(
+                state = "FALLBACK",
+                lastError = reason.take(64)
+            )
+        }
     }
 
     fun recordError(id: String, err: String) {
-        val cur = statuses[id] ?: return
-        statuses[id] = cur.copy(
-            state = "ERROR",
-            lastError = err.take(64)
-        )
+        statuses.computeIfPresent(id) { _, cur ->
+            cur.copy(
+                state = "ERROR",
+                lastError = err.take(64)
+            )
+        }
     }
 
     fun getAllStatuses(): List<ModelStatus> {

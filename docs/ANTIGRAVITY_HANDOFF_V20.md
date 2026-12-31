@@ -1,0 +1,61 @@
+# Travel AI Editor — v20.0 Architecture & Google Antigravity Handoff Specification
+
+> **Document Purpose**: Authoritative engineering handoff for **Google Antigravity** (and future maintainers) summarizing the v20.0 deep audit, architecture hardening, precision beat-sync upgrade, taxonomy/model utilization alignment, and non-negotiable product invariants.
+> **Base Version**: v19.1.0 (`ec9b6d5`) → **Upgraded Version**: **v20.0**
+> **Target Device Profile**: **OPPO Find X8** (MediaTek Dimensity 9400, `arm64-v8a`, Arm Mali Immortalis-G925 GPU, 12–16 GB RAM, Android 15 / ColorOS 15).
+
+---
+
+## 1. Non-Negotiable Product Invariants (DO NOT REGRESS)
+
+1. **6-Stage 100% Full-Watch Footage Analysis (`StudioViewModel.runSixStageVideoReview` + `MediaAnalyzer`)**
+   - Every imported clip MUST continue to pass through **all 6 full-watch stages** (Stage 1 pre-scan → Stage 2 trip/geo clustering → Stage 3-4 dense 0.25s + 0.1s + 20-frame MobileCLIP2 inspection → Stage 5-6 missed-window rescue & 10-axis scarcity verification).
+   - **NEVER** skip stages, downsample away full-watch coverage, or replace multi-round watching with single-pass heuristics.
+   - `CancellationException` MUST always be rethrown in Stage 1, Stage 3-4, and Stage 5-6 coroutines, and `importVideos` / `reanalyzeAllVideos` MUST await `prevJob?.join()` before starting a new run so `finally { OnDeviceNeuralSuite.releaseAll() }` from a canceled job never tears down an active run's ONNX sessions.
+
+2. **Preserve Existing UI Buttons & Options**
+   - All existing Compose controls, sliders, pills, and modals are intentionally preserved.
+   - When modifying clip properties in `StudioModals.kt`, ALWAYS keep `locked` and `lockLevel` synchronized (`ClipLockLevel.HARD_USER` / `ClipLockLevel.NONE`), and keep `bold` and `fontWeight` (`700` / `400`) synchronized on `TextOverlay`.
+
+3. **Precision Beat-Sync & `userAnchors` Priority**
+   - `MusicAnalyzerV7`, `BeatCutPlannerV7`, `EditorBrain`, `SelfReviewEngineV7`, and `VideoExporter` share **one unified timing truth**: `VideoExporter.effectiveExportDurationSec(clip, doc, safeMode = false)`.
+   - `userAnchors` (user-tapped beat pins) MUST project cleanly across both single-track and multi-segment BGM plans, receive priority weight `1.50f`, and be protected from 40ms cue deduplication loss.
+   - All clip `inSec`/`outSec` beat snaps use millisecond-accurate `round3` rounding (0.001s), NOT coarse 0.1s truncation, and `SelfReviewEngineV7` mutations (including `trim_` mutations) MUST re-snap onto the beat grid rather than drifting off-beat.
+
+4. **Deepened Fine-Grained Travel Taxonomy & 100% Model Utilization**
+   - **NEVER** overwrite fine-grained MobileCLIP2 `topSubTag` (164 semantic concepts + 16 `AESTHETIC_CRITIC_POS` + 12 `AESTHETIC_CRITIC_NEG` in `clip_concepts.tsv`) with coarse 5-Root fallback tags.
+   - Token matching in `RootTaxonomyEngine` and `VisionTaxonomyCatalog` MUST use word-boundary matching (`hasWord` / `hasBoundWord`) to prevent false-positive substring matches (`"street"→"tree"`, `"sandwich"→"sand"`, `"seat"→"sea"`, `"carpet"→"car"`, `"party"→"art"`, `"bowl"→"owl"`, `"cathedral"→"cat"`, `"water"→"wat"`).
+   - `RootTaxonomyEngine.root4Climate` constants MUST strictly match `MediaAnalyzer` (`SNOW_POLAR_HIGHKEY`, `NEON_URBAN_NIGHT`, `WARM_COZY_INDOOR`, `MIST_FOG_STEAM`).
+
+---
+
+## 2. OPPO Find X8 (Dimensity 9400 / Mali Immortalis-G925 / Android 15) Engineering Rules
+
+- **Arm Mali GLSL Compliance (`CinematicMotionTransitionGlEffect.kt`, `LutGlEffect.kt`)**:
+  - Mali GPUs exhibit undefined behavior (black/corrupted frames) when `smoothstep(edge0, edge1, x)` is called with `edge0 >= edge1`. Always write `1.0 - smoothstep(lo, hi, x)` where `lo < hi`.
+  - Always clamp `s_curve` inputs to `[0.0, 1.0]` before cubic Hermite evaluation to prevent 10-bit/HDR highlight inversion.
+  - Never recycle caller-owned `prevTailBitmap` inside `GlShaderProgram.release()`; isolate each GL delete call in its own `runCatching` block.
+- **Android 15 Foreground Service & Permissions (`AndroidManifest.xml`, `ExportForegroundService.kt`)**:
+  - `ExportForegroundService` implements `onTimeout(startId, fgsType)` to gracefully cancel export, release WakeLock, and call `stopSelf()` before Android 15's `dataSync` timeout throws `RemoteServiceException`.
+  - `AndroidManifest.xml` declares `READ_MEDIA_IMAGES` (for custom photo/cover imports) and `android:largeHeap="true"` (for 4K + multi-ONNX concurrent workloads on 12–16 GB RAM).
+  - `VideoExporter.saveToGallery()` runs strictly on `Dispatchers.IO` (never main thread) and cleans up orphaned `IS_PENDING = 1` MediaStore entries on failure.
+
+---
+
+## 3. Core Subsystem Map (v20.0 State)
+
+| Subsystem | Key Files | v20.0 Upgraded Behavior |
+|---|---|---|
+| **Media & 6-Stage Vision** | `MediaAnalyzer.kt`, `OnDeviceVisionAI.kt`, `OnDeviceNeuralSuite.kt`, `FastSequentialFrameDecoder.kt` | Per-detector mutexes (`faceMutex`/`labelMutex`/`objectMutex`/`ocrMutex`/`poseMutex`); stateful continuous Silero VAD (`scanContinuousSpeechVad`); `ANIMAL_PET` priority fix; Thai/Vietnamese OCR support; precompiled CJK repeat regex; `SessionOptions.use{}` & `finally` tensor/image cleanup. |
+| **Taxonomy & Geo** | `RootTaxonomyEngine.kt`, `VisionTaxonomyCatalog.kt`, `OfflineGeoLocator.kt` | Word-boundary matching; all 12 `AESTHETIC_CRITIC_NEG` penalties wired; `root3` catch-all changed to `URBAN_GENERAL_STREET`; `(0.0, 0.0)`/NaN GPS guards; coastal/city `"山"` false-mountain exclusions (釜山/舊金山/檀香山/岡山/富山); fine MobileCLIP2 tags preserved through `assignDynamicTwelveSubClusters`. |
+| **Audio & Beat Engine** | `MusicAnalyzerV7.kt`, `OnDeviceAudioAI.kt`, `BeatCutPlannerV7.kt`, `AudioMixerStudioEngine.kt` | Stereo L+R downmix; removed `firstPtsSec` offset; median-interval + dampened ±2 frame phase-lock; 0.78 double-time guard for slow ballads; exact fractional `dsPhaseStep = sampleRate / 16000.0` (fixing 22.05 kHz YAMNet pitch shift); DSP state reset on `seekTo`; multi-segment `userAnchors` projection; hard-lock `effectiveExportDurationSec`. |
+| **Dual-Brain & Self-Review** | `EditorBrain.kt`, `ChapterStoryPlanner.kt`, `SelfReviewEngineV7.kt`, `AestheticMemory.kt`, `LocalStoryEngine.kt` | Clamped `computePeakCenteredWindow`; `allMusic` wired into `snapTimelineToBeats` (auto & manual); removed locked+mustInclude duplicate bug; honest `energyCorrPct` cap; strict dual-convergence requiring `zeroHardDefects`; beat-realigned `trim_` mutations; NaN guards in `AestheticMemory`; thread-safe `AtomicInteger` & dynamic year in `LocalStoryEngine`. |
+| **Export, Persistence & UI** | `VideoExporter.kt`, `DraftStore.kt`, `AnalysisCacheStore.kt`, `BackupManager.kt`, `TextOverlayRenderer.kt`, `StudioViewModel.kt`, `StudioInspector.kt`, `AudioStudioBottomSheet.kt`, `StudioModals.kt`, `MainActivity.kt` | Atomic `Files.move(..., REPLACE_EXISTING)` for drafts & analysis caches; typed SharedPreferences backup/restore; Unicode code-point emoji typewriter slicing; `ConcurrentHashMap` typeface cache; `currentDraftId` guard in `runAiDirector`; manual track order preserved in `AudioStudioBottomSheet`. |
+
+---
+
+## 4. Guidance for Future Antigravity Sessions
+
+1. **Before editing beat-sync or export duration logic**: Always route duration math through `VideoExporter.effectiveExportDurationSec(clip, doc, safeMode = false)`. Never mix raw `(outSec - inSec) / speed` with `effectiveExportDurationSec` in the same timeline pass.
+2. **Before editing `MediaAnalyzer` or `RootTaxonomyEngine`**: Verify any new scene keywords against `android-native/app/src/main/assets/models/clip_concepts.tsv` (192 lines) and always use `hasWord` / `hasBoundWord` instead of raw `.contains(...)`.
+3. **CI/CD Build Pipeline**: Pushing to `main` automatically triggers `.github/workflows/build-android-apk.yml` (verified green on Run #1, ~4m30s, producing `travel-ai-editor-debug-apk`).

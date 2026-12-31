@@ -2081,8 +2081,7 @@ private fun DirectorTimelineScreen(
         )
     }
 
-    if (transPickerTarget != null) {
-        val target = transPickerTarget!!
+    transPickerTarget?.let { target ->
         val currentTransId = when (target) {
             "intro" -> doc.introTransition
             "outro" -> doc.outroTransition
@@ -2660,7 +2659,7 @@ private fun ExportStudioScreen(
                                         setDataAndType(state.exportedUri, "video/mp4")
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    try { context.startActivity(intent) } catch (_: Exception) {}
+                                    try { context.startActivity(intent) } catch (_: Exception) { vm.notify("找不到可用的影片播放器") }
                                 },
                                 modifier = Modifier.weight(1f),
                                 isTeal = false
@@ -2675,7 +2674,7 @@ private fun ExportStudioScreen(
                                     }
                                     try {
                                         context.startActivity(Intent.createChooser(shareIntent, "分享旅剪成片"))
-                                    } catch (_: Exception) {}
+                                    } catch (_: Exception) { vm.notify("無法開啟分享選單，請直接從相簿分享") }
                                 },
                                 modifier = Modifier.weight(1f),
                                 isTeal = true

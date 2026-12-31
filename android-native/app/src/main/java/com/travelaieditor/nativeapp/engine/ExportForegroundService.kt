@@ -46,6 +46,13 @@ class ExportForegroundService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // v20.0 Android 15 (API 35) dataSync 6-hour FGS timeout guard
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             releaseWakeLock()
@@ -65,7 +72,9 @@ class ExportForegroundService : Service() {
                 startForeground(NOTIF_ID, notif)
             }
         } catch (_: Exception) {
-            // Gracefully fall back if OS denies foreground service in restricted mode
+            // v20.0: never leak WakeLock if startForeground fails
+            releaseWakeLock()
+            stopSelf()
         }
         return START_NOT_STICKY
     }
@@ -87,6 +96,7 @@ class ExportForegroundService : Service() {
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setProgress(100, progress.coerceIn(0, 100), progress <= 0)
             .build()
     }
@@ -179,10 +189,8 @@ class ExportForegroundService : Service() {
 
         fun stop(context: Context) {
             try {
-                val intent = Intent(context, ExportForegroundService::class.java).apply {
-                    action = ACTION_STOP
-                }
-                context.startService(intent)
+                // v20.0: stopService works safely even when app is in background (Android 8+/15)
+                context.stopService(Intent(context, ExportForegroundService::class.java))
             } catch (_: Exception) {}
         }
     }

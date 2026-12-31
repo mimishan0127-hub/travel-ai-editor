@@ -153,20 +153,20 @@ object OnDeviceNeuralSuite {
     private fun createFlagshipOrtSession(env: OrtEnvironment, modelBytes: ByteArray, tryNnapi: Boolean = false): OrtSession {
         if (tryNnapi && android.os.Build.VERSION.SDK_INT >= 29) {
             val nnapiSess = runCatching {
-                val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(flagshipThreadCount())
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    addNnapi(java.util.EnumSet.of(ai.onnxruntime.providers.NNAPIFlags.USE_FP16))
+                OrtSession.SessionOptions().use { opts ->
+                    opts.setIntraOpNumThreads(flagshipThreadCount())
+                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    opts.addNnapi(java.util.EnumSet.of(ai.onnxruntime.providers.NNAPIFlags.USE_FP16))
+                    env.createSession(modelBytes, opts)
                 }
-                env.createSession(modelBytes, opts)
             }.getOrNull()
             if (nnapiSess != null) return nnapiSess
         }
-        val cpuOpts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(flagshipThreadCount())
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        return OrtSession.SessionOptions().use { cpuOpts ->
+            cpuOpts.setIntraOpNumThreads(flagshipThreadCount())
+            cpuOpts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            env.createSession(modelBytes, cpuOpts)
         }
-        return env.createSession(modelBytes, cpuOpts)
     }
 
     private fun assetExists(context: Context, path: String): Boolean {
@@ -435,18 +435,24 @@ object OnDeviceNeuralSuite {
                 inputs["h"] = hTensor
                 inputs["c"] = cTensor
             }
-            val prob = synchronized(session) {
-                session.run(inputs).use { out ->
-                    val rawOut = out[0].value
-                    when (rawOut) {
-                        is Array<*> -> (rawOut[0] as? FloatArray)?.firstOrNull() ?: 0f
-                        is FloatArray -> rawOut.firstOrNull() ?: 0f
-                        else -> 0f
+            val prob = try {
+                synchronized(session) {
+                    session.run(inputs).use { out ->
+                        val rawOut = out[0].value
+                        when (rawOut) {
+                            is Array<*> -> (rawOut[0] as? FloatArray)?.firstOrNull() ?: 0f
+                            is FloatArray -> rawOut.firstOrNull() ?: 0f
+                            else -> 0f
+                        }
                     }
-                }
-            }.coerceIn(0f, 1f)
-            inTensor.close(); srTensor.close()
-            stateTensor?.close(); hTensor?.close(); cTensor?.close()
+                }.coerceIn(0f, 1f)
+            } finally {
+                runCatching { inTensor.close() }
+                runCatching { srTensor.close() }
+                runCatching { stateTensor?.close() }
+                runCatching { hTensor?.close() }
+                runCatching { cTensor?.close() }
+            }
             AiRuntimeTelemetry.recordSuccess("silero_vad", System.currentTimeMillis() - t0, "人聲機率 ${(prob * 100).toInt()}%")
             prob
         } catch (e: Exception) {
@@ -456,34 +462,103 @@ object OnDeviceNeuralSuite {
     }
 
     /**
-     * v13.0 Multi-Window Silero VAD Full-Clip Speech & Tail-Boundary Scanner (Bug D7 Fix):
-     * Scans up to 16 evenly-spaced 512-sample windows across the full 16kHz buffer in ~10ms
-     * so we detect speech anywhere in the clip AND protect active end-of-sentence dialogue!
+     * v20.0 Stateful Continuous Silero VAD Scanner:
+     * Feeds sequential 512-sample (32ms) chunks while preserving Silero RNN state (v5 state / v4 h,c)
+     * across consecutive frames so continuous speech & end-of-sentence dialogue are accurately tracked!
      */
     fun scanContinuousSpeechVad(context: Context, pcm16k: FloatArray): VadScanResult {
         if (pcm16k.size < 512) return VadScanResult()
-        val numWins = min(16, pcm16k.size / 512).coerceAtLeast(1)
-        val stride = max(512, (pcm16k.size - 512) / max(1, numWins - 1))
+        val session = getSileroSession(context) ?: return VadScanResult()
+        val env = ortEnv ?: return VadScanResult()
+        val totalChunks = (pcm16k.size / 512).coerceIn(1, 64)
+        val chunkStride = max(1, (pcm16k.size / 512) / totalChunks)
         var sum = 0f
         var maxP = 0f
         var active = 0
         var tailActive = false
         val win = FloatArray(512)
-        for (w in 0 until numWins) {
-            val start = (w * stride).coerceAtMost(pcm16k.size - 512)
-            System.arraycopy(pcm16k, start, win, 0, 512)
-            val p = estimateSpeechProbVad(context, win) ?: 0f
-            sum += p
-            if (p > maxP) maxP = p
-            if (p >= 0.48f) {
-                active++
-                if (w >= numWins - 2) tailActive = true
+        val inputNames = session.inputNames
+        val isV5 = "state" in inputNames
+        val isV4 = !isV5 && "h" in inputNames && "c" in inputNames
+        var stateArr = FloatArray(2 * 1 * 128)
+        var hArr = FloatArray(2 * 1 * 64)
+        var cArr = FloatArray(2 * 1 * 64)
+
+        fun flattenTo(raw: Any?, dst: FloatArray) {
+            var idx = 0
+            fun rec(a: Any?) {
+                if (idx >= dst.size || a == null) return
+                when (a) {
+                    is FloatArray -> {
+                        val n = min(a.size, dst.size - idx)
+                        System.arraycopy(a, 0, dst, idx, n)
+                        idx += n
+                    }
+                    is Array<*> -> for (el in a) rec(el)
+                }
             }
+            rec(raw)
+        }
+
+        val t0 = System.currentTimeMillis()
+        try {
+            synchronized(session) {
+                for (w in 0 until totalChunks) {
+                    val start = (w * chunkStride * 512).coerceAtMost(pcm16k.size - 512)
+                    System.arraycopy(pcm16k, start, win, 0, 512)
+                    val inTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(win, 0, 512), longArrayOf(1, 512))
+                    val srTensor = OnnxTensor.createTensor(env, java.nio.LongBuffer.wrap(longArrayOf(16000L)), longArrayOf(1))
+                    var stTensor: OnnxTensor? = null
+                    var hTensor: OnnxTensor? = null
+                    var cTensor: OnnxTensor? = null
+                    try {
+                        val inputs = mutableMapOf<String, OnnxTensor>("input" to inTensor)
+                        if ("sr" in inputNames) inputs["sr"] = srTensor
+                        if (isV5) {
+                            stTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(stateArr), longArrayOf(2, 1, 128))
+                            inputs["state"] = stTensor
+                        } else if (isV4) {
+                            hTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(hArr), longArrayOf(2, 1, 64))
+                            cTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(cArr), longArrayOf(2, 1, 64))
+                            inputs["h"] = hTensor
+                            inputs["c"] = cTensor
+                        }
+                        session.run(inputs).use { out ->
+                            val rawOut = out[0].value
+                            val p = when (rawOut) {
+                                is Array<*> -> (rawOut[0] as? FloatArray)?.firstOrNull() ?: 0f
+                                is FloatArray -> rawOut.firstOrNull() ?: 0f
+                                else -> 0f
+                            }.coerceIn(0f, 1f)
+                            if (isV5 && out.size() >= 2) flattenTo(out[1].value, stateArr)
+                            else if (isV4 && out.size() >= 3) {
+                                flattenTo(out[1].value, hArr)
+                                flattenTo(out[2].value, cArr)
+                            }
+                            sum += p
+                            if (p > maxP) maxP = p
+                            if (p >= 0.48f) {
+                                active++
+                                if (w >= totalChunks - 3) tailActive = true
+                            }
+                        }
+                    } finally {
+                        runCatching { inTensor.close() }
+                        runCatching { srTensor.close() }
+                        runCatching { stTensor?.close() }
+                        runCatching { hTensor?.close() }
+                        runCatching { cTensor?.close() }
+                    }
+                }
+            }
+            AiRuntimeTelemetry.recordSuccess("silero_vad", System.currentTimeMillis() - t0, "連續人聲 ${(maxP * 100).toInt()}%")
+        } catch (e: Exception) {
+            AiRuntimeTelemetry.recordFallback("silero_vad", e.message ?: "fallback")
         }
         return VadScanResult(
-            meanProb = sum / numWins,
+            meanProb = sum / totalChunks,
             maxProb = maxP,
-            activeRatio = active.toFloat() / numWins,
+            activeRatio = active.toFloat() / totalChunks,
             speechAtTail = tailActive
         )
     }
@@ -902,7 +977,9 @@ object OnDeviceNeuralSuite {
                     "AESTHETIC_CRITIC_NEG" -> {
                         val isPortraitNeg = entry.descZh.contains("人臉") || entry.descZh.contains("閉眼") || entry.descZh.contains("切頭")
                         // Universal Black-Jacket & Landmark Shield: never falsely flag selfies or open landmark shots as "路人黑外套背影擋死主體"!
-                        val blockedPasserbyBack = isPasserbyBackCriticBlocked(entry.descZh, hasFace, isOpenLandmarkOrStreet = true)
+                        // v20.0: Only shield open landmark/street scenes when actually detected as landmark/street, not blindly true
+                        val isOpenScene = geoPriorHint in setOf("SHRINE_TEMPLE", "WATER_RIVER", "NATURE_MOUNTAIN")
+                        val blockedPasserbyBack = isPasserbyBackCriticBlocked(entry.descZh, hasFace, isOpenLandmarkOrStreet = isOpenScene)
                         if ((hasFace || !isPortraitNeg) && !blockedPasserbyBack && dot > bestNegCritic) {
                             bestNegCritic = dot
                             bestNegDesc = entry.descZh
@@ -1177,12 +1254,12 @@ object OnDeviceNeuralSuite {
     fun regionPriorAdjustment(desc: String, lockedRegionCode: String): Float {
         if (lockedRegionCode == "AUTO" || lockedRegionCode.isBlank()) return 0f
         val jpKeys = listOf("日本", "京都", "大阪", "東京", "神社", "鳥居", "鴨川", "抹茶", "拉麵", "和服", "嵐山", "清水", "富士山", "北海道", "沖繩", "居酒屋", "町家", "通天閣")
-        val krKeys = listOf("首爾", "韓國", "明洞", "弘大", "韓屋", "韓服", "釜山", "濟州", "南山", "烤肉")
+        val krKeys = listOf("首爾", "韓國", "明洞", "弘大", "韓屋", "韓服", "釜山", "濟州", "南山", "韓式烤肉")
         val thKeys = listOf("泰國", "曼谷", "清邁", "嘟嘟車", "泰式", "水上市場", "普吉")
         val vnKeys = listOf("越南", "胡志明", "河內", "峴港", "河粉", "奧黛", "下龍灣")
         val hkKeys = listOf("香港", "維多利亞", "尖沙咀", "旺角", "叮叮車", "港式", "茶餐廳")
         val usKeys = listOf("美國", "紐約", "洛杉磯", "舊金山", "大峽谷", "好萊塢", "金門大橋", "拉斯維加斯")
-        val twKeys = listOf("台灣", "台北", "九份", "夜市", "墾丁", "阿里山", "太魯閣", "101")
+        val twKeys = listOf("台灣", "台北", "九份", "台灣夜市", "墾丁", "阿里山", "太魯閣", "101")
 
         val buckets = mapOf(
             "JP" to jpKeys, "KR" to krKeys, "TH" to thKeys,

@@ -58,8 +58,14 @@ data class VisionAnalysisResult(
  */
 object OnDeviceVisionAI {
 
-    // Protects shared ML Kit native pipelines during 3-4 core parallel video analysis!
-    private val mlMutex = kotlinx.coroutines.sync.Mutex()
+    // v20.0 Per-Detector Mutexes: lets 4 parallel workers pipeline ML Kit stages on Dimensity 9400 without global lock stalls!
+    private val faceMutex = kotlinx.coroutines.sync.Mutex()
+    private val labelMutex = kotlinx.coroutines.sync.Mutex()
+    private val objectMutex = kotlinx.coroutines.sync.Mutex()
+    private val ocrMutex = kotlinx.coroutines.sync.Mutex()
+    private val poseMutex = kotlinx.coroutines.sync.Mutex()
+    private val cjkRepeatRegex = Regex("([\\u4E00-\\u9FFF])\\1")
+    private val tripleRepeatRegex = Regex("(.)\\1{2,}")
 
     private val faceDetector by lazy {
         FaceDetection.getClient(
@@ -494,28 +500,25 @@ object OnDeviceVisionAI {
             val image = InputImage.fromBitmap(bitmap, 0)
             val semanticSig = extractSemanticEmbedding(bitmap)
 
-            // Thread-safe ML Kit Neural Inference Block (ZH / JA / KO / EN / VI OCR + Face + 400-Class + Object + Pose)
-            mlMutex.lock()
-            val faces: List<Face>
-            val labels: List<com.google.mlkit.vision.label.ImageLabel>
-            val objects: List<com.google.mlkit.vision.objects.DetectedObject>
-            val ocrRaw: String
-            var pose: com.google.mlkit.vision.pose.Pose? = null
-            try {
-                faces = runCatching { faceDetector.process(image).await() }.getOrDefault(emptyList())
-                labels = runCatching { imageLabeler.process(image).await() }.getOrDefault(emptyList())
-                objects = runCatching { objectDetector.process(image).await() }.getOrDefault(emptyList())
-                val ocrCn = runCatching { chineseOcr.process(image).await().text }.getOrDefault("")
-                val ocrJp = if (ocrCn.isBlank()) runCatching { japaneseOcr.process(image).await().text }.getOrDefault("") else ""
-                val ocrKo = if (ocrCn.isBlank() && ocrJp.isBlank()) runCatching { koreanOcr.process(image).await().text }.getOrDefault("") else ""
-                ocrRaw = listOf(ocrCn, ocrJp, ocrKo).firstOrNull { it.isNotBlank() } ?: ""
-                val hasPersonSignal = faces.isNotEmpty() || labels.any { lbl -> PEOPLE_KEYWORDS.any { lbl.text.lowercase(Locale.US).contains(it) } }
-                if (hasPersonSignal) {
-                    pose = runCatching { poseDetector.process(image).await() }.getOrNull()
+            // v20.0 Fine-Grained Per-Detector ML Kit Pipeline (high concurrency on 8-core Dimensity 9400)
+            val faces: List<Face> = faceMutex.let { m -> m.lock(); try { runCatching { faceDetector.process(image).await() }.getOrDefault(emptyList()) } finally { m.unlock() } }
+            val labels: List<com.google.mlkit.vision.label.ImageLabel> = labelMutex.let { m -> m.lock(); try { runCatching { imageLabeler.process(image).await() }.getOrDefault(emptyList()) } finally { m.unlock() } }
+            val objects: List<com.google.mlkit.vision.objects.DetectedObject> = objectMutex.let { m -> m.lock(); try { runCatching { objectDetector.process(image).await() }.getOrDefault(emptyList()) } finally { m.unlock() } }
+            val ocrRaw: String = ocrMutex.let { m ->
+                m.lock()
+                try {
+                    val ocrCn = runCatching { chineseOcr.process(image).await().text }.getOrDefault("")
+                    val ocrJp = if (ocrCn.isBlank()) runCatching { japaneseOcr.process(image).await().text }.getOrDefault("") else ""
+                    val ocrKo = if (ocrCn.isBlank() && ocrJp.isBlank()) runCatching { koreanOcr.process(image).await().text }.getOrDefault("") else ""
+                    listOf(ocrCn, ocrJp, ocrKo).firstOrNull { it.isNotBlank() } ?: ""
+                } finally {
+                    m.unlock()
                 }
-            } finally {
-                mlMutex.unlock()
             }
+            val hasPersonSignal = faces.isNotEmpty() || labels.any { lbl -> PEOPLE_KEYWORDS.any { lbl.text.lowercase(Locale.US).contains(it) } }
+            val pose: com.google.mlkit.vision.pose.Pose? = if (hasPersonSignal) {
+                poseMutex.let { m -> m.lock(); try { runCatching { poseDetector.process(image).await() }.getOrNull() } finally { m.unlock() } }
+            } else null
 
             val faceCount = faces.size
             val isSmiling = faces.any { (it.smilingProbability ?: 0f) >= 0.45f }
@@ -644,12 +647,12 @@ object OnDeviceVisionAI {
                     Triple(SubjectType.NATURE_WATER, waterScore.coerceAtMost(0.99f), "海岸湖泊")
                 shopScore >= 0.64f && shopScore >= archScore ->
                     Triple(SubjectType.SHOP_CAFE, shopScore.coerceAtMost(0.99f), if (signText.isNotBlank()) "🪧$signText" else "探店")
+                animalScore >= 0.78f && animalScore > nonAnimalTop + 0.08f ->
+                    Triple(SubjectType.ANIMAL_PET, animalScore.coerceAtMost(0.99f), "活體萌寵")
                 archScore >= natureScore && archScore >= 0.56f ->
                     Triple(SubjectType.ARCHITECTURE_LANDMARK, archScore.coerceAtMost(0.99f), if (signText.isNotBlank()) "🪧$signText" else "地標建築")
                 natureScore >= 0.56f ->
                     Triple(SubjectType.NATURE_SCENERY, natureScore.coerceAtMost(0.99f), "山林自然")
-                animalScore >= 0.78f && animalScore > nonAnimalTop + 0.08f ->
-                    Triple(SubjectType.ANIMAL_PET, animalScore.coerceAtMost(0.99f), "活體萌寵")
                 faceCount > 0 ->
                     Triple(SubjectType.AMBIENT_BROLL, 0.58f, "遠景路人")
                 ambientScore >= 0.54f ->
@@ -901,6 +904,8 @@ object OnDeviceVisionAI {
                 ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
                 ch in '0'..'9' -> digits++
                 ch.code in 0xAC00..0xD7AF -> hangul++
+                ch.code in 0x0E00..0x0E7F -> latin++ // v20.0 Allow Thai signage characters instead of discarding as weirdSymbols
+                ch.code in 0x00C0..0x024F || ch.code in 0x1E00..0x1EFF -> latin++ // v20.0 Allow Vietnamese & European diacritics
                 ch == ' ' || ch == '・' || ch == '-' || ch == '&' || ch == '\'' -> {}
                 else -> weirdSymbols++
             }
@@ -915,8 +920,9 @@ object OnDeviceVisionAI {
         // Reject 1-2 char lone Hangul hallucinations on Japanese/Chinese signage (e.g. "기주")
         if (hangul in 1..2 && cleaned.length <= 2) return ""
         // Reject repeated 2+ identical CJK/non-Latin noise or 3+ identical Latin characters (e.g. "記無無", "tttu")
-        if (Regex("(.)\\1{2,}").containsMatchIn(cleaned)) return ""
-        if (cjk > 0 && Regex("[\\u4E00-\\u9FFF]\\1").containsMatchIn(cleaned) && cleaned.length <= 4) return ""
+        if (tripleRepeatRegex.containsMatchIn(cleaned)) return ""
+        // v20.0 Fixed missing capturing group (...) that previously threw PatternSyntaxException on EVERY CJK OCR string!
+        if (cjk > 0 && cjkRepeatRegex.containsMatchIn(cleaned) && cleaned.length <= 4) return ""
         if (cjk in 1..3 && cleaned.contains('·')) return ""
         // Reject random Latin/Digit OCR gibberish with no CJK/Kana (e.g. "is.ho", "TITTEY", "bbece", "Fnity", "NOLLIAHO")
         if (cjk == 0 && kana == 0 && hangul == 0) {

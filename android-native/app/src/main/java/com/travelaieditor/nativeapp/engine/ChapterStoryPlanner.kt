@@ -594,7 +594,9 @@ object ChapterStoryPlanner {
         val usable = clusteredSelects.filter { !it.excluded && it.subjectType != SubjectType.NO_SUBJECT_DEFECT }
         if (usable.isEmpty()) return NarrativePlan(emptyList(), emptyList(), 0, "無可用素材")
 
-        val wantTotal = targetClipCount.coerceIn(3, usable.size)
+        // v20.0 Guard usable.size < 3 so 1-2 clip projects never crash with IllegalArgumentException!
+        val minTotal = min(3, usable.size)
+        val wantTotal = targetClipCount.coerceIn(minTotal, usable.size)
         val peopleBias = peopleFocusBias.coerceIn(0f, 1f)
         val orderBias = highlightOrderBias.coerceIn(0f, 1f)
         // v17.1 Time-Weighted Quota Planner:
@@ -961,8 +963,9 @@ object ChapterStoryPlanner {
         // Never allow >= 3 consecutive person CLOSE_UP / walking selfies when peopleBias < 0.85!
         if (peopleBias < 0.85f && finalOrdered.size >= 4) {
             val chosenIds = finalOrdered.map { it.id }.toMutableSet()
+            val usedVideoIds = finalOrdered.map { f -> f.videoId }.toSet()
             val unusedScenery = usable
-                .filter { !isPersonShot(it) && it.id !in chosenIds && it.videoId !in finalOrdered.map { f -> f.videoId }.toSet() }
+                .filter { !isPersonShot(it) && it.id !in chosenIds && it.videoId !in usedVideoIds }
                 .sortedByDescending { seededScore(it) }
                 .toMutableList()
 

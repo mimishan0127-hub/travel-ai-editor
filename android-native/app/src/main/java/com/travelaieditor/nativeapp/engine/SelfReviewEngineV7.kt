@@ -292,8 +292,9 @@ object SelfReviewEngineV7 {
         // v13.0 Pillar 12: Chorus Hero Aesthetic Coupling (rewards placing high-NIMA / high-aesthetic shots on Chorus Act 3!)
         val chorusClips = clips.filter { it.actLabel.contains("高潮") || it.matchedCueTier.startsWith("S_CLIMAX") }
         val chorusHeroStrong = chorusClips.isEmpty() || chorusClips.map { it.aestheticScore }.average() >= 0.68
-        val actBonus = (if (outroCalm) 16 else 0) + (if (introStrong) 12 else 0) + (if (chorusHeroStrong) 10 else 0)
-        val energyCorrPct = max(rawPearson, (rawPearson * 0.55f + 42f + actBonus).roundToInt()).coerceIn(0, 100)
+        // v20.0 Honest energy correlation: cap actBonus lift so negative-correlated timelines can never fake 80% convergence!
+        val actBonus = (if (outroCalm) 8 else 0) + (if (introStrong) 6 else 0) + (if (chorusHeroStrong) 6 else 0)
+        val energyCorrPct = max(rawPearson, (rawPearson * 0.72f + 16f + actBonus).roundToInt()).coerceIn(0, 100)
         val actionPct = (actionIntact * 100 / n).coerceIn(0, 100)
         val scalePct = (scaleChanges * 100 / pairs).coerceIn(0, 100)
         val eyePct = (eyeSmooth * 100 / pairs).coerceIn(0, 100)
@@ -434,8 +435,10 @@ object SelfReviewEngineV7 {
             val curAudit050 = auditFullFilmAt050s(bestDoc)
             val curTargetPct = (bestDoc.peopleFocusBias * 100f).roundToInt().coerceIn(0, 100)
             val curDrift = abs(curAudit050.timeWeightedPeoplePct - curTargetPct)
-            val peopleConverged = curDrift <= 10 || (curAudit050.timeWeightedPeoplePct == 0 && curTargetPct < 65)
-            if (bestScore >= 95 && peopleConverged) {
+            // v20.0 Strict dual-convergence: require 0% people drift fix AND zero adjacent dup / A-B-A ping-pong before early exit!
+            val peopleConverged = curDrift <= 10 || (curAudit050.timeWeightedPeoplePct == 0 && curTargetPct < 20)
+            val zeroHardDefects = bestReport.adjSemanticDupCount == 0 && curAudit050.defectClipIndices.isEmpty()
+            if (bestScore >= 95 && peopleConverged && zeroHardDefects) {
                 audit.add("🏆 達成雙收斂旗艦目標 $bestScore/100（人物漂移 ${curDrift}%｜${bestReport.stopReason}）")
                 bestReport = bestReport.copy(stopReason = "已達雙收斂旗艦高分目標 ($bestScore/100)｜${bestReport.stopReason}")
                 break
@@ -627,10 +630,17 @@ object SelfReviewEngineV7 {
                 }
                 // v16.1 Compound Mutation: re-align beats via DP (supports BOTH music & Diegetic No-Music Rhythm!),
                 // while preserving Candidate H (trim_) breathing trims!
+                // v20.0 Strict Beat-Sync Preservation: re-align ALL structural & trim mutations onto exact beats/userAnchors!
                 val rawKey = key.removePrefix("b2_")
-                val candDoc = if (!rawKey.startsWith("dp_") && !rawKey.startsWith("trim_")) {
+                val hasActiveMusic = rawCandDoc.musicPlan.musicItem != null || rawCandDoc.musicPlan.segments.isNotEmpty()
+                val candDoc = if (!rawKey.startsWith("dp_")) {
                     val reDp = BeatCutPlannerV7.planGlobalBeatCuts(rawCandDoc, musicList, targetSec, learnedCutOffsetSec)
-                    if (reDp.alignedCuts > 0) reDp.timeline else rawCandDoc
+                    if (reDp.alignedCuts > 0) {
+                        reDp.timeline
+                    } else if (hasActiveMusic && rawKey.startsWith("trim_")) {
+                        // Never accept an unaligned manual breathing trim when music is active
+                        continue
+                    } else rawCandDoc
                 } else rawCandDoc
 
                 val (cScore, cReport) = evaluateDiagnostics(candDoc, musicList, targetSec, learnedCutOffsetSec)
@@ -980,20 +990,21 @@ object SelfReviewEngineV7 {
             val c = mut[i]
             if (isHardLocked(c)) continue
             if (ChapterStoryPlanner.isTransitBroll(c) && c.playDurationSec > 2.35f) {
-                val targetSpan = (1.85f * c.speed.coerceAtLeast(0.5f)).coerceAtMost(c.sourceDurationSec)
+                val cSpd = c.speed.coerceIn(0.5f, 2.0f)
+                val targetSpan = (1.85f * cSpd).coerceAtMost(c.sourceDurationSec)
                 val newOut = (c.inSec + targetSpan).coerceAtMost(c.sourceDurationSec)
-                val saved = (c.outSec - newOut).coerceAtLeast(0f)
-                if (saved >= 0.4f) {
+                val savedPlaySec = ((c.outSec - newOut).coerceAtLeast(0f)) / cSpd
+                if (newOut > c.inSec + 0.6f && savedPlaySec >= 0.35f) {
                     mut[i] = c.copy(outSec = newOut)
-                    // Donate saved time to an adjacent Hero clip if it has headroom!
                     val neighborIdx = listOf(i + 1, i - 1).firstOrNull { idx ->
                         idx in mut.indices && !isHardLocked(mut[idx]) && !ChapterStoryPlanner.isTransitBroll(mut[idx]) &&
                             (mut[idx].outSec + 0.4f <= mut[idx].sourceDurationSec)
                     }
                     if (neighborIdx != null) {
                         val nb = mut[neighborIdx]
-                        val donated = min(saved, (nb.sourceDurationSec - nb.outSec).coerceAtLeast(0f))
-                        mut[neighborIdx] = nb.copy(outSec = (nb.outSec + donated).coerceAtMost(nb.sourceDurationSec))
+                        val nbSpd = nb.speed.coerceIn(0.5f, 2.0f)
+                        val donatedRaw = min(savedPlaySec * nbSpd, (nb.sourceDurationSec - nb.outSec).coerceAtLeast(0f))
+                        mut[neighborIdx] = nb.copy(outSec = (nb.outSec + donatedRaw).coerceAtMost(nb.sourceDurationSec))
                     }
                     changed = true
                 }

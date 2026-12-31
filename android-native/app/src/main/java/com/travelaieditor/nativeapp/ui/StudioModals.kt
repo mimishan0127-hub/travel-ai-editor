@@ -240,7 +240,7 @@ fun ClipTrimBottomSheet(
                                 val maxShift = minOf(0.18f, (0.5f - 0.5f / clip.cropZoom).coerceAtLeast(0.02f))
                                 px = (px + dragAmount.x / size.width.coerceAtLeast(1)).coerceIn(-maxShift, maxShift)
                                 py = (py + dragAmount.y / size.height.coerceAtLeast(1)).coerceIn(-maxShift, maxShift)
-                                onUpdateClip(clip.copy(cropPanX = px, cropPanY = py, locked = true))
+                                onUpdateClip(clip.copy(cropPanX = px, cropPanY = py, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                             }
                         }
                     }
@@ -320,7 +320,7 @@ fun ClipTrimBottomSheet(
                         "↺ 重置構圖",
                         fontSize = 11.sp,
                         color = MutedText,
-                        modifier = Modifier.clickable { onUpdateClip(clip.copy(cropZoom = 1.0f, cropPanX = 0f, cropPanY = 0f, locked = true)) }
+                        modifier = Modifier.clickable { onUpdateClip(clip.copy(cropZoom = 1.0f, cropPanX = 0f, cropPanY = 0f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER)) }
                     )
                 }
             }
@@ -334,7 +334,8 @@ fun ClipTrimBottomSheet(
                             cropZoom = nz,
                             cropPanX = clip.cropPanX.coerceIn(-maxS, maxS),
                             cropPanY = clip.cropPanY.coerceIn(-maxS, maxS),
-                            locked = true
+                            locked = true,
+                            lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER
                         )
                     )
                 },
@@ -407,11 +408,11 @@ fun ClipTrimBottomSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StudioPill(label = "-0.5s", selected = false, onClick = {
                             val v = max(0f, clip.inSec - 0.5f)
-                            onUpdateClip(clip.copy(inSec = (v * 10f).toInt() / 10f, locked = true))
+                            onUpdateClip(clip.copy(inSec = (v * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                         })
                         StudioPill(label = "+0.5s", selected = false, onClick = {
                             val v = min(clip.outSec - 0.5f, clip.inSec + 0.5f)
-                            onUpdateClip(clip.copy(inSec = (v * 10f).toInt() / 10f, locked = true))
+                            onUpdateClip(clip.copy(inSec = (v * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                         })
                     }
                 }
@@ -420,7 +421,7 @@ fun ClipTrimBottomSheet(
                     value = clip.inSec.coerceIn(0f, inMax),
                     onValueChange = { v ->
                         val nextIn = min(clip.outSec - 0.5f, max(0f, v))
-                        onUpdateClip(clip.copy(inSec = (nextIn * 10f).toInt() / 10f, locked = true))
+                        onUpdateClip(clip.copy(inSec = (nextIn * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                     },
                     valueRange = 0f..inMax,
                     colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
@@ -435,11 +436,11 @@ fun ClipTrimBottomSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StudioPill(label = "-0.5s", selected = false, onClick = {
                             val v = max(clip.inSec + 0.5f, clip.outSec - 0.5f)
-                            onUpdateClip(clip.copy(outSec = (v * 10f).toInt() / 10f, locked = true))
+                            onUpdateClip(clip.copy(outSec = (v * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                         })
                         StudioPill(label = "+0.5s", selected = false, onClick = {
                             val v = min(maxDur, clip.outSec + 0.5f)
-                            onUpdateClip(clip.copy(outSec = (v * 10f).toInt() / 10f, locked = true))
+                            onUpdateClip(clip.copy(outSec = (v * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                         })
                     }
                 }
@@ -470,7 +471,7 @@ fun ClipTrimBottomSheet(
                                 nextOut = (clip.inSec + snappedDur).coerceIn(clip.inSec + 0.5f, maxDur)
                             }
                         }
-                        onUpdateClip(clip.copy(outSec = (nextOut * 10f).toInt() / 10f, locked = true))
+                        onUpdateClip(clip.copy(outSec = (nextOut * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                     },
                     valueRange = outMin..outMax,
                     colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
@@ -521,7 +522,7 @@ fun ClipTrimBottomSheet(
                                     onClick = {
                                         val wantRaw = (cueT - clipStartInTimelineSec) * clip.speed.coerceAtLeast(0.5f)
                                         val snappedOut = (clip.inSec + wantRaw).coerceIn(clip.inSec + 0.5f, maxDur)
-                                        onUpdateClip(clip.copy(outSec = (snappedOut * 10f).toInt() / 10f, locked = true))
+                                        onUpdateClip(clip.copy(outSec = (snappedOut * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                                     },
                                     accentColor = if (cueLabel.contains("頓點") || cueLabel.contains("轉折")) AmberAccent else TealAccent
                                 )
@@ -538,7 +539,7 @@ fun ClipTrimBottomSheet(
                     StudioPill(
                         label = "${spd}x",
                         selected = clip.speed == spd,
-                        onClick = { onUpdateClip(clip.copy(speed = spd, locked = true)) },
+                        onClick = { onUpdateClip(clip.copy(speed = spd, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER)) },
                         accentColor = BlueAccent
                     )
                 }
@@ -552,7 +553,7 @@ fun ClipTrimBottomSheet(
                     StudioPill(
                         label = lbl,
                         selected = clip.speedRamp == id,
-                        onClick = { onUpdateClip(clip.copy(speedRamp = id, locked = true)) },
+                        onClick = { onUpdateClip(clip.copy(speedRamp = id, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER)) },
                         accentColor = AmberAccent
                     )
                 }
@@ -744,14 +745,14 @@ fun ClipTrimBottomSheet(
                         selected = clip.originalAudioGain >= 0.95f,
                         onClick = {
                             val nextG = if (clip.originalAudioGain >= 0.95f) 0.45f else 1.0f
-                            onUpdateClip(clip.copy(originalAudioGain = nextG, locked = true))
+                            onUpdateClip(clip.copy(originalAudioGain = nextG, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                         },
                         accentColor = AmberAccent
                     )
                 }
                 Slider(
                     value = clip.originalAudioGain.coerceIn(0.1f, 1.0f),
-                    onValueChange = { g -> onUpdateClip(clip.copy(originalAudioGain = g, locked = true)) },
+                    onValueChange = { g -> onUpdateClip(clip.copy(originalAudioGain = g, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER)) },
                     valueRange = 0.1f..1.0f,
                     colors = SliderDefaults.colors(thumbColor = TealAccent, activeTrackColor = TealAccent)
                 )
@@ -772,7 +773,7 @@ fun ClipTrimBottomSheet(
                     StudioPill(
                         label = if (clip.locked) "🔒 已鎖定" else "🔓 鎖定",
                         selected = clip.locked,
-                        onClick = { onUpdateClip(clip.copy(locked = !clip.locked)) },
+                        onClick = { val nextLock = !clip.locked; onUpdateClip(clip.copy(locked = nextLock, lockLevel = if (nextLock) com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER else com.travelaieditor.nativeapp.model.ClipLockLevel.NONE)) },
                         accentColor = AmberAccent
                     )
                 }
@@ -2331,7 +2332,7 @@ fun QuickOverlayEditBottomSheet(
                 StudioPill(
                     label = if (overlay.bold) "B 粗體" else "細體",
                     selected = overlay.bold,
-                    onClick = { onUpdate(overlay.copy(bold = !overlay.bold)) },
+                    onClick = { val nextBold = !overlay.bold; onUpdate(overlay.copy(bold = nextBold, fontWeight = if (nextBold) 700 else 400)) },
                     accentColor = TealAccent
                 )
             }

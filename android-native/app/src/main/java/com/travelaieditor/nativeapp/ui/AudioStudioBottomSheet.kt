@@ -170,7 +170,15 @@ fun AudioStudioBottomSheet(
                         valueRange = 10f..45f,
                         onValueChangeFinished = {
                             if (tracks.isNotEmpty()) {
-                                tracks = AudioMixerStudioEngine.autoArrangeMedley(tracks.map { it.musicItem }, perTrackSec)
+                                tracks = tracks.map { t ->
+                                    val dur = t.musicItem.durationSec.coerceAtLeast(1f)
+                                    val span = perTrackSec.coerceIn(5f, dur)
+                                    val newEnd = (t.startSec + span).coerceAtMost(dur)
+                                    val newStart = (newEnd - span).coerceAtLeast(0f)
+                                    t.copy(startSec = newStart, endSec = newEnd)
+                                }
+                                exportedUri = null
+                                exportedInfo = ""
                             }
                         }
                     )

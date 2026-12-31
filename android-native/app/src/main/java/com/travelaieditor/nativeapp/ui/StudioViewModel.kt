@@ -129,7 +129,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ctx = getApplication<Application>()
         val snap = _state.value
         if (snap.videos.isEmpty() && snap.timeline.clips.isEmpty() && snap.musicList.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        saveJob = viewModelScope.launch(Dispatchers.IO) {
             DraftStore.saveDraft(ctx, snap.currentDraftId, snap.videos, snap.musicList, snap.selects, snap.timeline)
         }
     }
@@ -285,6 +285,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：原生4路全片掃描 ($d / $total) · ${elapsed}s") }
                             com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, d, total * 2)
                             p
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
                         } catch (_: Exception) {
                             s1Done.incrementAndGet()
                             null
@@ -344,6 +346,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             }
                             videoMap[prof.fingerprint] = pair.first
                             slicesByFp[prof.fingerprint] = pair.second.toMutableList()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
                         } catch (_: Exception) {
                         } finally {
                             val d = s3Done.incrementAndGet()
@@ -394,6 +398,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 rescuedThisCycle += aligned.size
                                 totalRescued += aligned.size
                             }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
                         } catch (_: Exception) {}
                     }
                 }
@@ -468,8 +474,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
-        analysisJob?.cancel()
+        val prevJob = analysisJob
+        prevJob?.cancel()
         analysisJob = viewModelScope.launch {
+            try { prevJob?.join() } catch (_: Exception) {}
             try {
                 uris.forEach { uri ->
                     try {
@@ -565,8 +573,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val ctx = getApplication<Application>()
-        analysisJob?.cancel()
+        val prevJob = analysisJob
+        prevJob?.cancel()
         analysisJob = viewModelScope.launch {
+            try { prevJob?.join() } catch (_: Exception) {}
             try {
                 runSixStageVideoReview(ctx, currentVideos.map { it.uri }, forceRecompute = true, replaceExisting = true)
             } finally {
@@ -881,6 +891,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             st.timeline.totalPlaySec / st.timeline.clips.size
         } else 0f
         val ctx = getApplication<Application>()
+        val targetDraftId = st.currentDraftId
         directorJob?.cancel()
         directorJob = viewModelScope.launch {
             try {
@@ -917,6 +928,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val nextAvgSec = next.totalPlaySec / next.clips.size
                     AestheticMemory.recordVariationPreference(ctx, next.theme.id, nextAvgSec, prevAvgSec)
                 }
+                if (_state.value.currentDraftId != targetDraftId) return@launch
                 undoStack.addLast(st.timeline)
                 if (undoStack.size > 30) undoStack.removeFirst()
                 redoStack.clear()
@@ -1469,7 +1481,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun snapToMusicBeats() {
         val ctx = getApplication<Application>()
         val learnedOff = AestheticMemory.getLearnedCutOffsetSec(ctx)
-        val (updated, count) = EditorBrain.snapTimelineToBeats(_state.value.timeline, learnedCutOffsetSec = learnedOff)
+        val (updated, count) = EditorBrain.snapTimelineToBeats(_state.value.timeline, learnedCutOffsetSec = learnedOff, allMusic = _state.value.musicList)
         updateTimeline { updated }
         val bpm = updated.musicPlan.musicItem?.bpm?.toInt() ?: 115
         val avgErr = if (updated.clips.isNotEmpty()) updated.clips.map { it.cutErrorMs }.average().toInt() else 0

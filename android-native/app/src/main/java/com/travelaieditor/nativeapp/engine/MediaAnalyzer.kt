@@ -1276,10 +1276,11 @@ object MediaAnalyzer {
                 }
                 val v14EnvProfile = when {
                     root5d.root1Entity == "SILHOUETTE_HUMAN" -> "SILHOUETTE_ART"
-                    root5d.root4Climate == "SNOW_GLACIER_HIGHKEY" -> "SNOW_HIGH_KEY"
-                    root5d.root4Climate == "NIGHT_NEON_URBAN" -> "NEON_STAGE"
-                    root5d.root4Climate == "INDOOR_WARM_TUNGSTEN" -> "LOW_LIGHT_WARM"
-                    root5d.root4Climate == "FOG_MIST_STEAM" -> "MIST_STEAM"
+                    // v20.0 Fixed 4 misspelled root4Climate constants so envProfile actually activates!
+                    root5d.root4Climate == "SNOW_POLAR_HIGHKEY" -> "SNOW_HIGH_KEY"
+                    root5d.root4Climate == "NEON_URBAN_NIGHT" -> "NEON_STAGE"
+                    root5d.root4Climate == "WARM_COZY_INDOOR" -> "LOW_LIGHT_WARM"
+                    root5d.root4Climate == "MIST_FOG_STEAM" -> "MIST_STEAM"
                     root5d.root4Climate in setOf("RAIN_DRIZZLE_WET", "OVERCAST_SUNBREAK", "OVERCAST_FLAT") -> "RAIN_OVERCAST"
                     else -> "CLEAR"
                 }
@@ -1344,9 +1345,13 @@ object MediaAnalyzer {
                     else -> "A_GROOVE"
                 }
 
+                // v20.0 Fine-Grained Taxonomy Preservation: keep MobileCLIP2's 192-concept fine subTag (e.g. 🍜麵食湯品, 🍣壽司海鮮, ⛩神社古寺)
+                // instead of crushing it down to RootTaxonomyEngine's 16 coarse tags!
+                val fineClipSubTag = clipZeroShot.topSubTag.takeIf { it.isNotBlank() && !it.startsWith("⚠") && clipZeroShot.topSim >= 0.21f }
                 val v10SubClusterInit = when {
                     savedOv?.subClusterTag?.isNotBlank() == true -> savedOv.subClusterTag
                     isMemoryLocked -> finalSubjectType.let { "${it.icon} ${it.label}" }
+                    fineClipSubTag != null && !finalExcluded -> fineClipSubTag
                     else -> root5d.canonicalSubCluster
                 }
 
@@ -1963,8 +1968,9 @@ object MediaAnalyzer {
             .toSet()
 
         return clips.mapIndexed { idx, c ->
-            // v19.1 Single-Pass Lock: honor canonical subClusterTag produced by 5-Root Taxonomy!
-            if (c.root1Entity.isNotBlank() && c.subClusterTag.isNotBlank()) return@mapIndexed c
+            // v20.0 Honor fine-grained CLIP / user-overridden subClusterTag; allow coarse 5-Root fallback tags to be refined by VisionTaxonomyCatalog!
+            val isCoarseFallback = c.subClusterTag in setOf("🍽 全球美食飲品", "🚆 交通載具移動", "🏛 宗教聖地古寺", "🌆 城市建築街景", "🌿 自然山林水景")
+            if (c.root1Entity.isNotBlank() && c.subClusterTag.isNotBlank() && !isCoarseFallback) return@mapIndexed c
             val rawTag = initialTags[idx]
             val finalTag = if (rawTag in top12 || rawTag.startsWith("⚠️")) {
                 rawTag

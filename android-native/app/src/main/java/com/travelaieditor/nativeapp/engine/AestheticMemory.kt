@@ -158,7 +158,7 @@ object AestheticMemory {
     }
 
     fun recordManualClipTrim(context: Context, oldDurSec: Float, newDurSec: Float) {
-        if (kotlin.math.abs(newDurSec - oldDurSec) < 0.25f) return
+        if (!oldDurSec.isFinite() || !newDurSec.isFinite() || kotlin.math.abs(newDurSec - oldDurSec) < 0.25f) return
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val curBias = sp.getFloat("learn_user_trim_bias", 1.0f)
         val delta = if (newDurSec > oldDurSec) 0.025f else -0.025f
@@ -507,7 +507,7 @@ object AestheticMemory {
 
     /** L1: Learn personal cut-timing early/late preference via bounded EMA (max ±0.12s). */
     fun recordCutTimingOffset(context: Context, deltaSec: Float) {
-        if (kotlin.math.abs(deltaSec) > 0.45f) return
+        if (!deltaSec.isFinite() || kotlin.math.abs(deltaSec) > 0.45f) return
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val cur = sp.getFloat("v7_cut_offset_sec", 0f)
         val next = (cur * 0.92f + deltaSec.coerceIn(-0.15f, 0.15f) * 0.08f).coerceIn(-0.12f, 0.12f)
@@ -520,7 +520,7 @@ object AestheticMemory {
 
     /** L2: Zero-friction A/B Variation preference learning (chosen vs skipped variation avg clip length). */
     fun recordVariationPreference(context: Context, themeId: String, chosenAvgSec: Float, skippedAvgSec: Float) {
-        if (kotlin.math.abs(chosenAvgSec - skippedAvgSec) < 0.15f) return
+        if (!chosenAvgSec.isFinite() || !skippedAvgSec.isFinite() || kotlin.math.abs(chosenAvgSec - skippedAvgSec) < 0.15f) return
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val key = "v7_theme_avg_sec_$themeId"
         val cur = sp.getFloat(key, chosenAvgSec)

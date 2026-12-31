@@ -82,16 +82,18 @@ object EditorBrain {
             inPt = max(safeHead, outPt - span)
         }
         val finalOut = max(inPt + effectiveMin, outPt).coerceAtMost(sourceDur)
-        return ((inPt * 10f).roundToInt() / 10f) to ((finalOut * 10f).roundToInt() / 10f)
+        val rIn = ((inPt * 10f).roundToInt() / 10f).coerceIn(0f, max(0f, sourceDur - 0.1f))
+        val rOut = ((finalOut * 10f).roundToInt() / 10f).coerceIn(rIn + 0.1f, sourceDur)
+        return rIn to rOut
     }
 
     /**
      * v7.0 Manual 1-click Beat-Snap alignment: delegates directly to BeatCutPlannerV7 Global DP Engine!
      */
-    fun snapTimelineToBeats(doc: TimelineDoc, learnedCutOffsetSec: Float = 0f): Pair<TimelineDoc, Int> {
+    fun snapTimelineToBeats(doc: TimelineDoc, learnedCutOffsetSec: Float = 0f, allMusic: List<MusicItem> = emptyList()): Pair<TimelineDoc, Int> {
         val music = doc.musicPlan.musicItem
         if (doc.clips.isEmpty() || (music == null && doc.musicPlan.segments.isEmpty())) return doc to 0
-        val musicList = listOfNotNull(music)
+        val musicList = if (allMusic.isNotEmpty()) allMusic else listOfNotNull(music)
         val res = BeatCutPlannerV7.planGlobalBeatCuts(
             doc = doc,
             musicList = musicList,
@@ -161,7 +163,8 @@ object EditorBrain {
             current.clips.filter { !it.locked && it.lockLevel != com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER }.map { it.videoId }.toSet()
         } else emptySet()
         val plan = ChapterStoryPlanner.planNarrative(
-            clusteredSelects = clustered.filter { it.videoId !in lockedVideoIds || it.mustInclude },
+            // v20.0 Never duplicate a clip that is BOTH locked and mustInclude
+            clusteredSelects = clustered.filter { it.videoId !in lockedVideoIds },
             theme = current.theme,
             hookStyle = current.hookStyle,
             peopleFocusBias = current.peopleFocusBias,
@@ -452,18 +455,23 @@ object EditorBrain {
             if (c.microSamples.isNotEmpty()) {
                 val active = c.microSamples.filter { it.tSec in (c.inSec - 0.05f)..(c.outSec + 0.05f) }.sortedBy { it.tSec }
                 if (active.size >= 4) {
-                    val hasBadAt020s = active.indices.step(2).any { idx -> active[idx].faceCropped || active[idx].headCut }
-                    if (hasBadAt020s) {
+                    // v20.0 Check ALL 0.1s micro-samples (not step(2)) and guard against inverted intervals!
+                    val hasBadAt010s = active.any { it.faceCropped || it.headCut }
+                    if (hasBadAt010s) {
                         val cal = MediaAnalyzer.calibrateFramingAndTrim(active, c.inSec, c.outSec, c.peakSec)
                         if ((cal.trimmedHeadBadSec >= 0.20f || cal.trimmedTailBadSec >= 0.20f) && (cal.cleanOutSec - cal.cleanInSec) >= 1.1f) {
+                            val newStIn = max(c.stableInSec, cal.cleanInSec).coerceAtMost(cal.cleanOutSec - 0.2f)
+                            val newStOut = min(c.stableOutSec, cal.cleanOutSec).coerceAtLeast(newStIn + 0.2f)
+                            val newCoreIn = max(c.coreStartSec, cal.cleanInSec).coerceAtMost(cal.cleanOutSec - 0.2f)
+                            val newCoreOut = min(c.coreEndSec, cal.cleanOutSec).coerceAtLeast(newCoreIn + 0.2f)
                             mut[i] = c.copy(
                                 inSec = cal.cleanInSec,
                                 outSec = cal.cleanOutSec,
-                                stableInSec = max(c.stableInSec, cal.cleanInSec),
-                                stableOutSec = min(c.stableOutSec, cal.cleanOutSec),
+                                stableInSec = newStIn,
+                                stableOutSec = newStOut,
                                 peakSec = cal.calibratedPeakSec,
-                                coreStartSec = max(c.coreStartSec, cal.cleanInSec),
-                                coreEndSec = min(c.coreEndSec, cal.cleanOutSec),
+                                coreStartSec = newCoreIn,
+                                coreEndSec = newCoreOut,
                                 faceCroppedRatio = cal.faceCroppedRatio,
                                 headCutRatio = cal.headCutRatio
                             )

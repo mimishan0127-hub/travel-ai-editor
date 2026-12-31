@@ -351,18 +351,30 @@ object VisionTaxonomyCatalog {
             var vetoHits = 0
             var matchedTopLabel = ""
 
+            // v20.0 Word-boundary match for short English tokens (prevents "bowl"->"owl", "cathedral"->"cat", "street"->"tree", "seat"->"sea")
+            fun matchToken(lbl: String, kw: String): Boolean {
+                if (kw.length <= 4 && kw.all { it in 'a'..'z' }) {
+                    val idx = lbl.indexOf(kw)
+                    if (idx < 0) return false
+                    val beforeOk = idx == 0 || !lbl[idx - 1].isLetter()
+                    val afterIdx = idx + kw.length
+                    val afterOk = afterIdx == lbl.length || !lbl[afterIdx].isLetter()
+                    return beforeOk && afterOk
+                }
+                return lbl.contains(kw)
+            }
             for ((lbl, conf) in lowerLabels) {
-                if (rule.corePositive.any { lbl.contains(it) }) {
+                if (rule.corePositive.any { matchToken(lbl, it) }) {
                     val adj = conf + (learnedPenaltyFn?.invoke(lbl, rule.subject) ?: 0f)
                     if (adj > coreMax) {
                         coreMax = adj
                         matchedTopLabel = lbl
                     }
-                } else if (rule.supportContext.any { lbl.contains(it) }) {
+                } else if (rule.supportContext.any { matchToken(lbl, it) }) {
                     val adj = conf * 0.58f + (learnedPenaltyFn?.invoke(lbl, rule.subject) ?: 0f)
                     if (adj > supportMax) supportMax = adj
                 }
-                if (rule.negativeVeto.any { lbl.contains(it) } && conf >= 0.52f) {
+                if (rule.negativeVeto.any { matchToken(lbl, it) } && conf >= 0.52f) {
                     vetoHits++
                 }
             }
@@ -410,9 +422,7 @@ object VisionTaxonomyCatalog {
                 }
             }
 
-            if (matchedTopLabel.isNotBlank() && learnedPenaltyFn != null) {
-                raw += learnedPenaltyFn(matchedTopLabel, rule.subject) * 0.5f
-            }
+            // v20.0 Removed duplicate 0.5x learnedPenaltyFn (already applied once inside coreMax/supportMax loop)
             scores[rule.subject] = raw.coerceIn(0f, 1.20f)
         }
         return scores
@@ -466,13 +476,19 @@ object VisionTaxonomyCatalog {
         }
 
         // Physical Veto 3: Wide nature/forest shot NEVER becomes Food (salad)
-        val hasForestCue = listOf("forest", "tree", "woodland", "mountain", "sky", "sakura", "blossom").any { combined.contains(it) }
+        fun hasBoundWord(text: String, kw: String): Boolean {
+            if (kw.length <= 4 && kw.all { it in 'a'..'z' }) {
+                return Regex("\\b" + Regex.escape(kw) + "\\b").containsMatchIn(text)
+            }
+            return text.contains(kw)
+        }
+        val hasForestCue = listOf("forest", "tree", "woodland", "mountain", "sky", "sakura", "blossom").any { hasBoundWord(combined, it) }
         if (shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE && hasForestCue && parentSubject == SubjectType.FOOD_SHOP) {
             return "🌸 森林花景"
         }
 
         // Physical Veto 4: Shrine / Torii / Temple vs High Tower disambiguation!
-        val hasShrineOcr = listOf("神社", "神宮", "大社", "鳥居", "寺", "本殿", "temple", "shrine", "pagoda", "torii", "wat", "chùa").any { combined.contains(it) }
+        val hasShrineOcr = listOf("神社", "神宮", "大社", "鳥居", "寺", "本殿", "temple", "shrine", "pagoda", "torii", "wat", "chùa").any { hasBoundWord(combined, it) }
         if (hasShrineOcr && parentSubject == SubjectType.ARCHITECTURE_LANDMARK) {
             return "⛩️ 神社古寺"
         }
@@ -480,7 +496,11 @@ object VisionTaxonomyCatalog {
         val hasTrueSkyscraper = listOf("skyscraper", "ferris wheel", "observation", "展望台", "鐵塔", "晴空塔", "101", "타워").any { combined.contains(it) }
 
         for ((keys, tagPair) in DYNAMIC_CLUSTER_MAP) {
-            if (keys.any { combined.contains(it) }) {
+            if (keys.any { hasBoundWord(combined, it) }) {
+                val parentMatches = tagPair.second == parentSubject ||
+                    (parentSubject == SubjectType.FOOD_SHOP && tagPair.second == SubjectType.SHOP_CAFE) ||
+                    (parentSubject == SubjectType.SHOP_CAFE && tagPair.second == SubjectType.FOOD_SHOP)
+                if (!parentMatches) continue
                 val candidateTag = tagPair.first
                 // Confidence-Gated Honesty for high-risk specific labels!
                 if (candidateTag == "🗼 地標高塔") {
@@ -494,12 +514,7 @@ object VisionTaxonomyCatalog {
                         return "🏛️ 歷史建築"
                     }
                 }
-                if (tagPair.second == parentSubject ||
-                    (parentSubject == SubjectType.FOOD_SHOP && tagPair.second == SubjectType.SHOP_CAFE) ||
-                    (parentSubject == SubjectType.SHOP_CAFE && tagPair.second == SubjectType.FOOD_SHOP)
-                ) {
-                    return candidateTag
-                }
+                return candidateTag
             }
         }
         if (isNight && parentSubject in setOf(SubjectType.ARCHITECTURE_LANDMARK, SubjectType.AMBIENT_BROLL, SubjectType.SHOP_CAFE)) {

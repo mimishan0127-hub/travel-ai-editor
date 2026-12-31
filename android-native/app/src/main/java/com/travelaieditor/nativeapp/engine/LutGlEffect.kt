@@ -83,12 +83,18 @@ private class LutShaderProgram(
     }
 
     override fun release() {
-        super.release()
+        var firstErr: Exception? = null
+        try {
+            super.release()
+        } catch (e: Exception) {
+            firstErr = e
+        }
         try {
             glProgram.delete()
         } catch (e: Exception) {
-            throw VideoFrameProcessingException(e)
+            if (firstErr == null) firstErr = e
         }
+        if (firstErr != null) throw VideoFrameProcessingException(firstErr)
     }
 
     companion object {
@@ -112,7 +118,8 @@ private class LutShaderProgram(
             varying vec2 vTexSamplingCoord;
 
             float s_curve(float x, float strength) {
-              return clamp(x + strength * (x - 0.5) * x * (1.0 - x) * 4.0, 0.0, 1.0);
+              float cx = clamp(x, 0.0, 1.0);
+              return clamp(cx + strength * (cx - 0.5) * cx * (1.0 - cx) * 4.0, 0.0, 1.0);
             }
 
             vec3 apply_sat(vec3 c, float factor) {

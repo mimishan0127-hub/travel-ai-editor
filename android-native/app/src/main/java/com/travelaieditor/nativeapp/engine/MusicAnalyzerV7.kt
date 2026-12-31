@@ -819,7 +819,8 @@ object MusicAnalyzerV7 {
         for (b in 0..128) if (bins[b] > bins[bestIdx]) bestIdx = b
         var est = 68f + bestIdx
         // Octave preference: lift sluggish <82 BPM if true double-time exists; preserve fast 160..192 BPM rock intact!
-        if (est < 82f && est * 2f <= 188f && bins[(est * 2f - 68f).toInt().coerceIn(0, 128)] >= bins[bestIdx] * 0.52f) {
+        // v20.0 Raised double-time threshold (0.52 -> 0.78) so slow 72-81 BPM songs aren't misread as 144-162 BPM
+        if (est < 82f && est * 2f <= 188f && bins[(est * 2f - 68f).toInt().coerceIn(0, 128)] >= bins[bestIdx] * 0.78f) {
             est *= 2f
         }
         return est.coerceIn(72f, 194f)
@@ -838,12 +839,13 @@ object MusicAnalyzerV7 {
         n: Int
     ): List<Int> {
         if (dpBeats.size < 8 || periodFrames < 10) return dpBeats
-        val intervals = (1 until dpBeats.size).map { (dpBeats[it] - dpBeats[it - 1]).toFloat() }
+        val intervals = (1 until dpBeats.size).map { (dpBeats[it] - dpBeats[it - 1]).toFloat() }.sorted()
+        // v20.0 Use robust median interval (immune to DP outlier gaps) for rock-solid tempo lock
+        val medianI = intervals[intervals.size / 2].coerceAtLeast(10f)
         val meanI = intervals.average().toFloat().coerceAtLeast(10f)
         val stdI = sqrt(intervals.map { (it - meanI) * (it - meanI) }.average().toFloat())
-        // If tempo varies widely (rubato solo piano/flute), keep DP's flexible tracking!
         if (stdI / meanI > 0.16f) return dpBeats
-        val step = meanI.coerceIn(periodFrames * 0.92f, periodFrames * 1.08f)
+        val step = medianI.coerceIn(periodFrames * 0.94f, periodFrames * 1.06f)
         val phaseCount = step.roundToInt().coerceAtLeast(10)
         // Initial phase from the first ~32 beats
         val initHorizon = min(n, (step * 32f).roundToInt())
@@ -866,7 +868,8 @@ object MusicAnalyzerV7 {
             // Every 16 beats (4 bars), re-lock local phase over the next 16 beats to kill cumulative 3-4 min drift!
             if (beatCount > 0 && beatCount % 16 == 0) {
                 val segEnd = min(n.toFloat(), f + step * 16f)
-                val bestShift = (-4..4).maxByOrNull { sh ->
+                // v20.0 Dampened ±2 frame (±40ms) phase tracking prevents syncopated bars from permanently shifting rest of song
+                val bestShift = (-2..2).maxByOrNull { sh ->
                     var sum = 0f
                     var sf = f + sh
                     while (sf < segEnd) {
@@ -876,7 +879,7 @@ object MusicAnalyzerV7 {
                     }
                     sum
                 } ?: 0
-                f += bestShift.toFloat()
+                f += (bestShift * 0.5f)
             }
             val center = f.roundToInt().coerceIn(0, n - 1)
             val lo = (center - 2).coerceAtLeast(0)
@@ -1141,9 +1144,16 @@ object MusicAnalyzerV7 {
                         var p = info.offset
                         val end = info.offset + info.size
                         while (p + 1 < end && totalSamples < maxSamples) {
+                            // v20.0 Mix L+R stereo channels so right-panned drums/percussion are never missed
                             val lo = outBuf.get(p).toInt() and 0xFF
                             val hi = outBuf.get(p + 1).toInt()
-                            val s = ((hi shl 8) or lo) / 32768f
+                            val left = ((hi shl 8) or lo) / 32768f
+                            val s = if (channels >= 2 && p + 3 < end) {
+                                val rLo = outBuf.get(p + 2).toInt() and 0xFF
+                                val rHi = outBuf.get(p + 3).toInt()
+                                val right = ((rHi shl 8) or rLo) / 32768f
+                                (left + right) * 0.5f
+                            } else left
                             if ((s >= 0f && prevSample < 0f) || (s < 0f && prevSample >= 0f)) zc++
                             prevSample = s
 
@@ -1172,8 +1182,8 @@ object MusicAnalyzerV7 {
                             totalSamples++
 
                             if (fCnt >= frameSamples) {
-                                val ptsOrigin = if (firstPtsSec >= 0f) firstPtsSec else 0f
-                                val tSec = ptsOrigin + (totalSamples.toFloat() / sampleRate) - FRAME_HOP_SEC * 0.5f
+                                // v20.0 Anchor beat timestamps to 0s decoded audio timeline (eliminates +0..200ms firstPtsSec phase offset!)
+                                val tSec = (totalSamples.toFloat() / sampleRate) - FRAME_HOP_SEC * 0.5f
                                 val pitchHint = estimateNormalizedPitch(pitchBuf, pIdx, sampleRate / 4)
                                 frames.add(
                                     FrameFeatures(
@@ -1197,7 +1207,8 @@ object MusicAnalyzerV7 {
             }
         } catch (_: Exception) {
         } finally {
-            runCatching { codec?.stop(); codec?.release() }
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
             runCatching { extractor.release() }
         }
         return frames to (if (bgm16kIdx > 0) bgm16k.copyOf(bgm16kIdx) else FloatArray(0))

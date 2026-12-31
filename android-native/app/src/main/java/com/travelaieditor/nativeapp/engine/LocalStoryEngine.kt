@@ -14,7 +14,7 @@ import com.travelaieditor.nativeapp.model.TimelineDoc
  */
 object LocalStoryEngine {
 
-    private var variantCounter = 0
+    private val variantCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * AI-Vision LUT Recommender: analyzes the timeline's real 10-class subjects & lighting mood
@@ -56,7 +56,7 @@ object LocalStoryEngine {
     }
 
     fun generateLocalReelsCopy(doc: TimelineDoc): CloudCopyResult {
-        val v = variantCounter++
+        val v = (variantCounter.getAndIncrement() and 0x7FFFFFFF)
         val clips = doc.clips
 
         // 1. Read REAL sanitized OCR landmark/shop signs + MobileCLIP2 Zero-Shot Recognized Scenes!
@@ -133,12 +133,13 @@ object LocalStoryEngine {
             )[v % 3]
         }
 
+        val curYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         val subtitleLine = when {
-            hasWater -> listOf("OCEAN BREEZE · CINEMA CUT", "BY THE WATER · TRAVEL FILM", "BLUE HORIZON · 2026")[v % 3]
+            hasWater -> listOf("OCEAN BREEZE · CINEMA CUT", "BY THE WATER · TRAVEL FILM", "BLUE HORIZON · $curYear")[v % 3]
             hasFood -> listOf("TASTE OF THE JOURNEY", "WARM FLAVORS · FOOD DIARY", "CRAVING FIRST · REELS")[v % 3]
-            hasMountain -> listOf("INTO THE WILD · SLOW TRAVEL", "MOUNTAIN LIGHT · 35MM", "NATURE ARCHIVE · 2026")[v % 3]
+            hasMountain -> listOf("INTO THE WILD · SLOW TRAVEL", "MOUNTAIN LIGHT · 35MM", "NATURE ARCHIVE · $curYear")[v % 3]
             protagCnt >= 2 -> listOf("A SHORT FILM OF US", "GOOD VIBES & LAUGHTER", "OUR TRAVEL MEMORIES")[v % 3]
-            else -> listOf("SLOW TRAVEL · WARM MEMORIES", "CINEMATIC DIARY · 35MM", "SOFT MOMENTS · 2026")[v % 3]
+            else -> listOf("SLOW TRAVEL · WARM MEMORIES", "CINEMATIC DIARY · 35MM", "SOFT MOMENTS · $curYear")[v % 3]
         }
 
         val locationTag = if (signs.isNotEmpty()) {
@@ -152,7 +153,10 @@ object LocalStoryEngine {
         }
 
         val extraTags = buildList {
-            if (signs.isNotEmpty()) add("#${signs.first().replace(" ", "")}")
+            if (signs.isNotEmpty()) {
+                val cleanTag = signs.first().replace(Regex("[\\s·/#@!?,。、]+"), "")
+                if (cleanTag.isNotBlank()) add("#$cleanTag")
+            }
             if (hasFood) add("#美食紀錄")
             if (hasWater) add("#海景旅拍")
             if (hasMountain) add("#山林散步")

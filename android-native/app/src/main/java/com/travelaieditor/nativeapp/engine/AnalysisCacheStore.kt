@@ -378,12 +378,12 @@ object AnalysisCacheStore {
                 put("slices", arr)
             }
             val target = File(cacheDir(context), "video_$fingerprint.json")
-            val tmp = File(cacheDir(context), "video_$fingerprint.json.tmp")
+            val tmp = File(cacheDir(context), "video_${fingerprint}_${System.nanoTime()}.tmp")
             tmp.writeText(obj.toString())
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                target.writeText(obj.toString())
-                tmp.delete()
+            try {
+                java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                if (!tmp.renameTo(target)) { target.writeText(obj.toString()); tmp.delete() }
             }
         } catch (_: Exception) {}
     }
@@ -413,8 +413,8 @@ object AnalysisCacheStore {
                 width = vObj.optInt("width", 1920),
                 height = vObj.optInt("height", 1080),
                 capturedAtMs = vObj.optLong("capturedAtMs", 0L),
-                gpsLat = if (vObj.has("gpsLat")) vObj.optDouble("gpsLat") else null,
-                gpsLng = if (vObj.has("gpsLng")) vObj.optDouble("gpsLng") else null,
+                gpsLat = if (!vObj.isNull("gpsLat")) vObj.optDouble("gpsLat").takeIf { it.isFinite() } else null,
+                gpsLng = if (!vObj.isNull("gpsLng")) vObj.optDouble("gpsLng").takeIf { it.isFinite() } else null,
                 qualityScore = vObj.optDouble("qualityScore", 0.7).toFloat(),
                 thumbnail = null
             )
@@ -607,12 +607,12 @@ object AnalysisCacheStore {
                 put("candidateWindows", wArr)
             }
             val target = File(cacheDir(context), "stage1_${profile.fingerprint}.json")
-            val tmp = File(cacheDir(context), "stage1_${profile.fingerprint}.json.tmp")
+            val tmp = File(cacheDir(context), "stage1_${profile.fingerprint}_${System.nanoTime()}.tmp")
             tmp.writeText(obj.toString())
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                target.writeText(obj.toString())
-                tmp.delete()
+            try {
+                java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                if (!tmp.renameTo(target)) { target.writeText(obj.toString()); tmp.delete() }
             }
         } catch (_: Exception) {}
     }
@@ -654,8 +654,8 @@ object AnalysisCacheStore {
                 width = o.optInt("width", 1920),
                 height = o.optInt("height", 1080),
                 capturedAtMs = o.optLong("capturedAtMs", 0L),
-                gpsLat = if (o.has("gpsLat")) o.optDouble("gpsLat") else null,
-                gpsLng = if (o.has("gpsLng")) o.optDouble("gpsLng") else null,
+                gpsLat = if (!o.isNull("gpsLat")) o.optDouble("gpsLat").takeIf { it.isFinite() } else null,
+                gpsLng = if (!o.isNull("gpsLng")) o.optDouble("gpsLng").takeIf { it.isFinite() } else null,
                 geoSpotName = o.optString("geoSpotName", ""),
                 albumBucketName = o.optString("albumBucketName", ""),
                 captureHourOfDay = o.optInt("captureHourOfDay", -1),

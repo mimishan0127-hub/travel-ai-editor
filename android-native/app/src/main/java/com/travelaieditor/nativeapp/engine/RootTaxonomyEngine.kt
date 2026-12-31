@@ -114,19 +114,23 @@ object RootTaxonomyEngine {
             else -> "NON_HUMAN_PURE"
         }
 
-        // === ROOT 2: Global Activity / Food / Transit / Object (16 Global Branches) ===
-        val isFoodHot = lblStr.contains("soup") || lblStr.contains("noodle") || lblStr.contains("ramen") || lblStr.contains("curry") || lblStr.contains("stew") || lblStr.contains("rice") || clip.contains("拉麵") || clip.contains("火鍋") || clip.contains("湯")
-        val isFoodGrill = lblStr.contains("steak") || lblStr.contains("barbecue") || lblStr.contains("grill") || lblStr.contains("meat") || clip.contains("燒肉") || clip.contains("烤")
-        val isFoodSeafood = lblStr.contains("sushi") || lblStr.contains("seafood") || lblStr.contains("sashimi") || lblStr.contains("crab") || clip.contains("海鮮") || clip.contains("壽司")
-        val isFoodBakeryPasta = lblStr.contains("bread") || lblStr.contains("pasta") || lblStr.contains("pizza") || lblStr.contains("burger") || lblStr.contains("brunch") || lblStr.contains("sandwich") || lblStr.contains("pastry")
-        val isFoodDessertDrink = lblStr.contains("dessert") || lblStr.contains("cake") || lblStr.contains("ice cream") || lblStr.contains("coffee") || lblStr.contains("tea") || lblStr.contains("drink") || lblStr.contains("beverage") || clip.contains("咖啡") || clip.contains("甜點") || clip.contains("抹茶")
-        val isFoodStreet = lblStr.contains("snack") || lblStr.contains("food") || lblStr.contains("dish") || lblStr.contains("cuisine") || lblStr.contains("meal") || clip.contains("美食") || clip.contains("小吃")
-        val isToast = clip.contains("乾杯") || clip.contains("舉杯") || (lblStr.contains("wine") && sig.hasHandAction)
-        val isRail = lblStr.contains("train") || lblStr.contains("railway") || lblStr.contains("subway") || lblStr.contains("tram") || lblStr.contains("locomotive")
-        val isRoadVehicle = lblStr.contains("car") || lblStr.contains("vehicle") || lblStr.contains("bus") || lblStr.contains("windshield") || lblStr.contains("bicycle") || lblStr.contains("motorcycle")
-        val isAirSeaCable = lblStr.contains("airplane") || lblStr.contains("aircraft") || lblStr.contains("boat") || lblStr.contains("ship") || lblStr.contains("ferry") || lblStr.contains("gondola") || lblStr.contains("cable car") || lblStr.contains("balloon")
-        val isWorshipRitual = clip.contains("參拜") || clip.contains("祈福") || clip.contains("達摩") || clip.contains("御守") || lblStr.contains("temple") || lblStr.contains("shrine") || lblStr.contains("church")
-        val isMuseumCraft = lblStr.contains("museum") || lblStr.contains("art") || lblStr.contains("souvenir") || lblStr.contains("gift") || lblStr.contains("shop") || lblStr.contains("store") || clip.contains("伴手禮") || clip.contains("開箱") || clip.contains("市集")
+        // v20.0 Word-boundary matcher so short tokens ("car", "art", "sea", "tree", "sand", "bar", "room") never false-match substrings!
+        val lblTokens = Regex("[a-z0-9]+").findAll(lblStr).map { it.value }.toSet()
+        fun hasWord(w: String): Boolean = if (' ' in w) lblStr.contains(w) else w in lblTokens
+
+        // === ROOT 2: Global Activity / Food / Transit / Object (Expanded v20.0 Coverage) ===
+        val isFoodHot = hasWord("soup") || hasWord("noodle") || hasWord("noodles") || hasWord("ramen") || hasWord("curry") || hasWord("stew") || hasWord("rice") || clip.contains("拉麵") || clip.contains("烏龍麵") || clip.contains("河粉") || clip.contains("牛肉麵") || clip.contains("火鍋") || clip.contains("湯") || clip.contains("小籠包")
+        val isFoodGrill = hasWord("steak") || hasWord("barbecue") || hasWord("grill") || hasWord("meat") || clip.contains("燒肉") || clip.contains("串炸") || clip.contains("烤")
+        val isFoodSeafood = hasWord("sushi") || hasWord("seafood") || hasWord("sashimi") || hasWord("crab") || clip.contains("海鮮") || clip.contains("壽司")
+        val isFoodBakeryPasta = hasWord("bread") || hasWord("pasta") || hasWord("pizza") || hasWord("burger") || hasWord("brunch") || hasWord("sandwich") || hasWord("pastry") || clip.contains("麵包") || clip.contains("早午餐") || clip.contains("義大利麵")
+        val isFoodDessertDrink = hasWord("dessert") || hasWord("cake") || hasWord("ice cream") || hasWord("coffee") || hasWord("tea") || hasWord("drink") || hasWord("beverage") || clip.contains("咖啡") || clip.contains("甜點") || clip.contains("抹茶") || clip.contains("和菓子") || clip.contains("聖代") || clip.contains("霜淇淋") || clip.contains("珍珠奶茶")
+        val isFoodStreet = hasWord("snack") || hasWord("food") || hasWord("dish") || hasWord("cuisine") || hasWord("meal") || clip.contains("美食") || clip.contains("小吃") || clip.contains("章魚燒")
+        val isToast = clip.contains("乾杯") || clip.contains("舉杯") || (hasWord("wine") && sig.hasHandAction)
+        val isRail = hasWord("train") || hasWord("railway") || hasWord("subway") || hasWord("tram") || hasWord("locomotive") || clip.contains("電車") || clip.contains("鐵道")
+        val isRoadVehicle = hasWord("car") || hasWord("vehicle") || hasWord("bus") || hasWord("windshield") || hasWord("bicycle") || hasWord("motorcycle")
+        val isAirSeaCable = hasWord("airplane") || hasWord("aircraft") || hasWord("boat") || hasWord("ship") || hasWord("ferry") || hasWord("gondola") || hasWord("cable car") || hasWord("balloon") || clip.contains("纜車") || clip.contains("航程")
+        val isWorshipRitual = clip.contains("參拜") || clip.contains("祈福") || clip.contains("達摩") || clip.contains("御守") || hasWord("temple") || hasWord("shrine") || hasWord("church")
+        val isMuseumCraft = hasWord("museum") || hasWord("art") || hasWord("souvenir") || hasWord("gift") || hasWord("shop") || hasWord("store") || clip.contains("伴手禮") || clip.contains("開箱") || clip.contains("市集") || clip.contains("文創")
         val isAdventure = lblStr.contains("ski") || lblStr.contains("surf") || lblStr.contains("hiking") || lblStr.contains("kayak") || isUnderwater || (sig.motionScore >= 0.65f && !isRoadVehicle)
         val isStayRelax = lblStr.contains("hotel") || lblStr.contains("resort") || lblStr.contains("pool") || lblStr.contains("bed") || lblStr.contains("spa")
 
@@ -156,22 +160,23 @@ object RootTaxonomyEngine {
 
         // === ROOT 3: Global Place / Terrain (16 Global Branches + Attribute Fallback) ===
         val root3 = when {
-            isUnderwater || lblStr.contains("ocean") || lblStr.contains("beach") || lblStr.contains("coast") || lblStr.contains("sea") || clip.contains("海") -> "OCEAN_ISLAND_COAST"
-            lblStr.contains("river") || lblStr.contains("lake") || lblStr.contains("waterfall") || lblStr.contains("canal") || clip.contains("河") || clip.contains("湖") || clip.contains("鴨川") -> "RIVER_WATERFALL_LAKE"
-            lblStr.contains("glacier") || lblStr.contains("mountain") || lblStr.contains("snow") || lblStr.contains("volcano") || clip.contains("富士山") || clip.contains("雪山") -> "ALPINE_MOUNTAIN_GLACIER"
-            lblStr.contains("desert") || lblStr.contains("canyon") || lblStr.contains("dune") || lblStr.contains("sand") -> "CANYON_DESERT_DUNES"
-            lblStr.contains("flower") || lblStr.contains("blossom") || lblStr.contains("sakura") || lblStr.contains("maple") || lblStr.contains("garden") || clip.contains("櫻花") || clip.contains("楓") -> "SEASONAL_BOTANICAL"
-            lblStr.contains("forest") || lblStr.contains("woodland") || lblStr.contains("bamboo") || lblStr.contains("jungle") || lblStr.contains("tree") && !lblStr.contains("building") -> "FOREST_WOODLAND_TRAIL"
-            lblStr.contains("cathedral") || lblStr.contains("church") || lblStr.contains("mosque") || lblStr.contains("shrine") || lblStr.contains("temple") || clip.contains("神社") || clip.contains("鳥居") || clip.contains("古寺") || ocr.contains("神社") || ocr.contains("cathedral") -> "RELIGIOUS_SACRED_SITE"
-            lblStr.contains("castle") || lblStr.contains("palace") || lblStr.contains("ruin") || lblStr.contains("monument") || clip.contains("城堡") || clip.contains("天守閣") -> "HISTORIC_CASTLE_RUINS"
-            lblStr.contains("station") || lblStr.contains("airport") || lblStr.contains("harbor") || lblStr.contains("platform") || lblStr.contains("subway") -> "TRANSIT_HUB_STATION"
-            lblStr.contains("cafe") || lblStr.contains("restaurant") || lblStr.contains("bistro") || lblStr.contains("bar") || clip.contains("咖啡廳") || clip.contains("居酒屋") -> "DINING_CAFE_AMBIENCE"
-            lblStr.contains("market") || lblStr.contains("bazaar") || lblStr.contains("mall") || lblStr.contains("arcade") || clip.contains("商店街") || clip.contains("市集") || clip.contains("夜市") -> "LOCAL_MARKET_ARCADE"
-            lblStr.contains("museum") || lblStr.contains("gallery") || lblStr.contains("library") -> "GALLERY_INDOOR_CULTURE"
-            lblStr.contains("hotel") || lblStr.contains("resort") || lblStr.contains("room") || lblStr.contains("interior") -> "RESORT_STAY_INTERIOR"
-            sig.lightingMood == LightingMood.NIGHT && (lblStr.contains("neon") || lblStr.contains("city") || lblStr.contains("street") || isFireworksOrStage) -> "NEON_NIGHT_DISTRICT"
-            lblStr.contains("skyscraper") || lblStr.contains("tower") || lblStr.contains("bridge") || lblStr.contains("skyline") || clip.contains("展望台") || clip.contains("通天閣") -> "MODERN_SKYLINE_TOWER"
-            else -> "OLD_TOWN_COBBLESTONE"
+            isUnderwater || hasWord("ocean") || hasWord("beach") || hasWord("coast") || hasWord("sea") || clip.contains("海岸") || clip.contains("沙灘") || clip.contains("大海") -> "OCEAN_ISLAND_COAST"
+            hasWord("river") || hasWord("lake") || hasWord("waterfall") || hasWord("canal") || clip.contains("河") || clip.contains("湖") || clip.contains("鴨川") || clip.contains("瀑布") -> "RIVER_WATERFALL_LAKE"
+            hasWord("glacier") || hasWord("mountain") || hasWord("snow") || hasWord("volcano") || clip.contains("富士山") || clip.contains("雪山") || clip.contains("山岳") -> "ALPINE_MOUNTAIN_GLACIER"
+            hasWord("desert") || hasWord("canyon") || hasWord("dune") || hasWord("sand") -> "CANYON_DESERT_DUNES"
+            hasWord("flower") || hasWord("blossom") || hasWord("sakura") || hasWord("maple") || hasWord("garden") || clip.contains("櫻花") || clip.contains("楓") || clip.contains("花景") -> "SEASONAL_BOTANICAL"
+            hasWord("forest") || hasWord("woodland") || hasWord("bamboo") || hasWord("jungle") || (hasWord("tree") && !hasWord("building") && !hasWord("street")) -> "FOREST_WOODLAND_TRAIL"
+            hasWord("cathedral") || hasWord("church") || hasWord("mosque") || hasWord("shrine") || hasWord("temple") || clip.contains("神社") || clip.contains("鳥居") || clip.contains("古寺") || ocr.contains("神社") || ocr.contains("cathedral") -> "RELIGIOUS_SACRED_SITE"
+            hasWord("castle") || hasWord("palace") || hasWord("ruin") || hasWord("monument") || clip.contains("城堡") || clip.contains("天守閣") -> "HISTORIC_CASTLE_RUINS"
+            hasWord("station") || hasWord("airport") || hasWord("harbor") || hasWord("platform") || hasWord("subway") -> "TRANSIT_HUB_STATION"
+            hasWord("cafe") || hasWord("restaurant") || hasWord("bistro") || hasWord("bar") || clip.contains("咖啡") || clip.contains("居酒屋") -> "DINING_CAFE_AMBIENCE"
+            hasWord("market") || hasWord("bazaar") || hasWord("mall") || hasWord("arcade") || clip.contains("商店街") || clip.contains("市集") || clip.contains("夜市") -> "LOCAL_MARKET_ARCADE"
+            hasWord("museum") || hasWord("gallery") || hasWord("library") -> "GALLERY_INDOOR_CULTURE"
+            hasWord("hotel") || hasWord("resort") || hasWord("room") || hasWord("interior") || clip.contains("住宿") -> "RESORT_STAY_INTERIOR"
+            sig.lightingMood == LightingMood.NIGHT && (hasWord("neon") || hasWord("city") || hasWord("street") || isFireworksOrStage) -> "NEON_NIGHT_DISTRICT"
+            hasWord("skyscraper") || hasWord("tower") || hasWord("bridge") || hasWord("skyline") || clip.contains("展望台") || clip.contains("通天閣") -> "MODERN_SKYLINE_TOWER"
+            clip.contains("老街") || clip.contains("町家") || hasWord("alley") -> "OLD_TOWN_COBBLESTONE"
+            else -> "URBAN_GENERAL_STREET"
         }
 
         // === ROOT 4: Global Light & Micro-Climate (12 Global Branches) ===
@@ -191,12 +196,15 @@ object RootTaxonomyEngine {
         }
 
         // === Negative Critic Score Penalty (Directly links Critic Note -> Score & Gate!) ===
+        // v20.0 Full coverage of all 12 AESTHETIC_CRITIC_NEG concepts from clip_concepts.tsv
         val criticPen = when {
+            sig.clipCriticNote.contains("誤拍地板") || sig.clipCriticNote.contains("手指包包遮住") || sig.clipCriticNote.contains("嚴重手震") -> 0.22f
             sig.clipCriticNote.contains("低頭滑手機") || sig.clipCriticNote.contains("呆滯無神") -> 0.18f
+            sig.clipCriticNote.contains("嚴重歪斜") || sig.clipCriticNote.contains("切頭") -> 0.18f
             sig.clipCriticNote.contains("歪嘴") || sig.clipCriticNote.contains("閉眼") -> 0.16f
             sig.clipCriticNote.contains("慘白過曝") -> if (sig.blownHighlightPct >= 0.22f) 0.16f else 0.06f
-            sig.clipCriticNote.contains("雜亂") || sig.clipCriticNote.contains("人頭海") -> 0.12f
-            sig.clipCriticNote.contains("嚴重歪斜") || sig.clipCriticNote.contains("切頭") -> 0.18f
+            sig.clipCriticNote.contains("陰暗混濁噪點") || sig.clipCriticNote.contains("凌亂吃剩餐桌") || sig.clipCriticNote.contains("空白水泥牆柱") -> 0.14f
+            sig.clipCriticNote.contains("雜亂") || sig.clipCriticNote.contains("人頭海") || sig.clipCriticNote.contains("路人黑外套") -> 0.12f
             else -> 0f
         }
 

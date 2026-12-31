@@ -86,7 +86,9 @@ object OnDeviceAudioAI {
             // v12.0 6-second 16kHz buffer covering Start + Middle + Tail windows for YAMNet & Silero VAD!
             val pcm16k = FloatArray(16000 * 6)
             var pcm16kIdx = 0
-            val downsampleStep = (sampleRate / 16000).coerceAtLeast(1)
+            // v20.0 Exact fractional phase accumulator for 44.1kHz/48kHz -> 16kHz (fixes 22.05kHz pitch distortion!)
+            val dsPhaseStep = (sampleRate.toDouble() / 16000.0).coerceAtLeast(1.0)
+            var dsPhaseAcc = 0.0
             var chunkSumSq = 0.0
             var chunkMidSq = 0.0
             var chunkCnt = 0
@@ -97,6 +99,9 @@ object OnDeviceAudioAI {
                 if (wIdx > 0) {
                     extractor.seekTo(winStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                     try { codec.flush() } catch (_: Exception) {}
+                    // v20.0 Reset IIR filter & chunk accumulators across seek discontinuities
+                    lpState = 0f; lpMidState = 0f; prevSample = 0f
+                    chunkSumSq = 0.0; chunkMidSq = 0.0; chunkCnt = 0
                 }
                 var winSamples = 0
                 var sawInputEOS = false
@@ -145,8 +150,10 @@ object OnDeviceAudioAI {
 
                                 chunkSumSq += s * s
                                 chunkMidSq += mid * mid
-                                if (totalSamples % downsampleStep == 0 && pcm16kIdx < pcm16k.size) {
-                                    pcm16k[pcm16kIdx++] = s
+                                dsPhaseAcc += 1.0
+                                if (dsPhaseAcc >= dsPhaseStep) {
+                                    dsPhaseAcc -= dsPhaseStep
+                                    if (pcm16kIdx < pcm16k.size) pcm16k[pcm16kIdx++] = s
                                 }
                                 chunkCnt++
                                 if (chunkCnt >= chunkSize) {
@@ -222,7 +229,8 @@ object OnDeviceAudioAI {
         } catch (_: Exception) {
             AudioSceneResult()
         } finally {
-            try { codec?.stop(); codec?.release() } catch (_: Exception) {}
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
             try { extractor.release() } catch (_: Exception) {}
         }
     }

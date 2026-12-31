@@ -590,13 +590,31 @@ object DraftStore {
             root.put("timeline", tl)
 
             // v12.0 Atomic Temp-File Swap (B7 Fix): never corrupts draft JSON if OS kills app mid-write!
-            val targetFile = File(draftsDir(context), "$draftId.json")
-            val tmpFile = File(draftsDir(context), "$draftId.json.tmp")
+            val safeId = draftId.replace(Regex("[^a-zA-Z0-9_\-]"), "_")
+            val targetFile = File(draftsDir(context), "$safeId.json")
+            val tmpFile = File(draftsDir(context), "$safeId.${System.nanoTime()}.tmp")
             tmpFile.writeText(root.toString(), Charsets.UTF_8)
-            if (targetFile.exists()) targetFile.delete()
-            if (!tmpFile.renameTo(targetFile)) {
-                targetFile.writeText(root.toString(), Charsets.UTF_8)
-                tmpFile.delete()
+            // v20.0: True atomic replace via java.nio.file.Files.move (minSdk 26)
+            try {
+                java.nio.file.Files.move(
+                    tmpFile.toPath(),
+                    targetFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: Exception) {
+                try {
+                    java.nio.file.Files.move(
+                        tmpFile.toPath(),
+                        targetFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                    )
+                } catch (_: Exception) {
+                    if (!tmpFile.renameTo(targetFile)) {
+                        targetFile.writeText(root.toString(), Charsets.UTF_8)
+                        tmpFile.delete()
+                    }
+                }
             }
         } catch (_: Exception) {
         }
@@ -672,8 +690,8 @@ object DraftStore {
                         width = o.optInt("width", 1920),
                         height = o.optInt("height", 1080),
                         capturedAtMs = o.optLong("capturedAtMs", 0L),
-                        gpsLat = if (o.has("gpsLat")) o.optDouble("gpsLat") else null,
-                        gpsLng = if (o.has("gpsLng")) o.optDouble("gpsLng") else null,
+                        gpsLat = if (!o.isNull("gpsLat")) o.optDouble("gpsLat").takeIf { it.isFinite() } else null,
+                        gpsLng = if (!o.isNull("gpsLng")) o.optDouble("gpsLng").takeIf { it.isFinite() } else null,
                         dayIndex = o.optInt("dayIndex", 1),
                         qualityScore = o.optDouble("qualityScore", 0.7).toFloat(),
                         thumbnail = getThumb(uriStr, dur * 0.35f)
@@ -801,8 +819,8 @@ object DraftStore {
                         stableInSec = o.optDouble("stableInSec", inS.toDouble()).toFloat(),
                         stableOutSec = o.optDouble("stableOutSec", outS.toDouble()).toFloat(),
                         capturedAtMs = o.optLong("capturedAtMs", 0L),
-                        gpsLat = if (o.has("gpsLat")) o.optDouble("gpsLat") else null,
-                        gpsLng = if (o.has("gpsLng")) o.optDouble("gpsLng") else null,
+                        gpsLat = if (!o.isNull("gpsLat")) o.optDouble("gpsLat").takeIf { it.isFinite() } else null,
+                        gpsLng = if (!o.isNull("gpsLng")) o.optDouble("gpsLng").takeIf { it.isFinite() } else null,
                         dayIndex = o.optInt("dayIndex", 1),
                         colorTag = runCatching { ColorTag.valueOf(o.getString("colorTag")) }.getOrDefault(ColorTag.BLUE),
                         rollType = o.optString("rollType", "B"),

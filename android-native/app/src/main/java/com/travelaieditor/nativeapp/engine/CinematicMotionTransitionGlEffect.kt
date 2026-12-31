@@ -192,19 +192,27 @@ private class MotionTransitionShaderProgram(
     }
 
     override fun release() {
-        super.release()
+        // v20.0: never recycle caller-owned prevTailBitmap; release GL texture & program independently
+        var firstErr: Exception? = null
+        try {
+            super.release()
+        } catch (e: Exception) {
+            firstErr = e
+        }
         try {
             if (prevTexId != 0) {
                 GLES20.glDeleteTextures(1, intArrayOf(prevTexId), 0)
                 prevTexId = 0
             }
-            if (prevTailBitmap != null && !prevTailBitmap.isRecycled) {
-                prevTailBitmap.recycle()
-            }
+        } catch (e: Exception) {
+            if (firstErr == null) firstErr = e
+        }
+        try {
             glProgram.delete()
         } catch (e: Exception) {
-            throw VideoFrameProcessingException(e)
+            if (firstErr == null) firstErr = e
         }
+        if (firstErr != null) throw VideoFrameProcessingException(firstErr)
     }
 
     companion object {
@@ -286,7 +294,7 @@ private class MotionTransitionShaderProgram(
 
               if (mode == 0) {
                 col = curC;
-              } else if (mode >= 20 && mode <= 31 && uHasPrev == 1) {
+              } else if (mode >= 20 && mode <= 31 && uHasPrev == 1 && mode == uInMode) {
                 // ===== TRUE DUAL-CLIP OVERLAP BLENDING =====
                 vec4 prevC = samplePrev(cuv);
                 if (mode == 20) {
@@ -350,12 +358,12 @@ private class MotionTransitionShaderProgram(
                 } else if (mode == 30) {
                   // Dual Cinema Curtain Split
                   float d = abs(cuv.x - 0.5);
-                  float m = smoothstep(activeT * 0.55 + 0.03, activeT * 0.55 - 0.03, d);
+                  float m = 1.0 - smoothstep(activeT * 0.55 - 0.03, activeT * 0.55 + 0.03, d);
                   col = mix(prevC, curC, m);
                 } else if (mode == 31) {
                   // Dual Radial Aperture Mix
                   float d = length(cuv - 0.5);
-                  float m = smoothstep(activeT * 0.82 + 0.04, activeT * 0.82 - 0.04, d);
+                  float m = 1.0 - smoothstep(activeT * 0.82 - 0.04, activeT * 0.82 + 0.04, d);
                   col = mix(prevC, curC, m);
                 }
               } else if (mode == 1 || mode == 20) {
@@ -393,19 +401,19 @@ private class MotionTransitionShaderProgram(
                 col = sampleCurBlur(clamp(suv, 0.0, 1.0), 0.015 * invT);
                 col.rgb *= (0.3 + 0.7 * activeT);
               } else if (mode == 10) {
-                col.rgb *= smoothstep(activeT + 0.04, activeT - 0.04, cuv.x);
+                col.rgb *= (1.0 - smoothstep(activeT - 0.04, activeT + 0.04, cuv.x));
               } else if (mode == 11) {
                 col.rgb *= smoothstep(invT - 0.04, invT + 0.04, cuv.x);
               } else if (mode == 12) {
-                col.rgb *= smoothstep(activeT + 0.04, activeT - 0.04, cuv.y);
+                col.rgb *= (1.0 - smoothstep(activeT - 0.04, activeT + 0.04, cuv.y));
               } else if (mode == 13) {
                 col.rgb *= smoothstep(invT - 0.04, invT + 0.04, cuv.y);
               } else if (mode == 14) {
-                col.rgb *= smoothstep(activeT + 0.06, activeT - 0.06, (cuv.x + cuv.y) * 0.5);
+                col.rgb *= (1.0 - smoothstep(activeT - 0.06, activeT + 0.06, (cuv.x + cuv.y) * 0.5));
               } else if (mode == 15) {
-                col.rgb *= smoothstep(activeT * 0.78 + 0.04, activeT * 0.78 - 0.04, length(cuv - 0.5));
+                col.rgb *= (1.0 - smoothstep(activeT * 0.78 - 0.04, activeT * 0.78 + 0.04, length(cuv - 0.5)));
               } else if (mode == 16) {
-                col.rgb *= smoothstep(activeT * 0.55 + 0.03, activeT * 0.55 - 0.03, abs(cuv.x - 0.5));
+                col.rgb *= (1.0 - smoothstep(activeT * 0.55 - 0.03, activeT * 0.55 + 0.03, abs(cuv.x - 0.5)));
               } else if (mode == 17) {
                 col = sampleCurBlur(cuv, 0.025 * invT);
                 col.rgb *= (0.4 + 0.6 * activeT);

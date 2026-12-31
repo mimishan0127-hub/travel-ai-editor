@@ -140,8 +140,11 @@ object FastSequentialFrameDecoder {
                         if (matched.isNotEmpty()) {
                             val img = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
                             if (img != null) {
-                                cachedBmp = yuv420ImageToScaledBitmap(img, maxSide, rotation)
-                                img.close()
+                                try {
+                                    cachedBmp = yuv420ImageToScaledBitmap(img, maxSide, rotation)
+                                } finally {
+                                    runCatching { img.close() }
+                                }
                             }
                         }
                         // Release hardware buffer IMMEDIATELY before invoking onFrame!
@@ -161,10 +164,13 @@ object FastSequentialFrameDecoder {
                     }
                 }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             // Transparent fallback below handles any undelivered frames!
         } finally {
-            runCatching { codec?.stop(); codec?.release() }
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
             runCatching { extractor?.release() }
         }
 
@@ -291,11 +297,14 @@ object FastSequentialFrameDecoder {
                         if (matched.isNotEmpty()) {
                             val img = runCatching { codec.getOutputImage(outIdx) }.getOrNull()
                             if (img != null) {
-                                cachedBmp = yuv420ImageToScaledBitmap(img, maxSide, rotation)
-                                if (cachedBmp != null && wantsHd1280(matched.first().first, matched.first().second, cachedBmp)) {
-                                    cachedHd = yuv420ImageToScaledBitmap(img, hdMaxSide, rotation)
+                                try {
+                                    cachedBmp = yuv420ImageToScaledBitmap(img, maxSide, rotation)
+                                    if (cachedBmp != null && wantsHd1280(matched.first().first, matched.first().second, cachedBmp)) {
+                                        cachedHd = yuv420ImageToScaledBitmap(img, hdMaxSide, rotation)
+                                    }
+                                } finally {
+                                    runCatching { img.close() }
                                 }
-                                img.close()
                             }
                         }
                         codec.releaseOutputBuffer(outIdx, false)
@@ -315,9 +324,12 @@ object FastSequentialFrameDecoder {
                     }
                 }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
         } finally {
-            runCatching { codec?.stop(); codec?.release() }
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
             runCatching { extractor?.release() }
         }
 

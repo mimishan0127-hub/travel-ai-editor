@@ -652,9 +652,9 @@ object ChapterStoryPlanner {
         val stratifiedGrades = computeStratifiedGrades(usable)
         fun seededScore(c: SelectClip): Float {
             var base = editorialScore(c, theme, nimaP75)
-            // v21.0 Wire MediaAnalyzer visualClutter into editorial ranking (clean low-clutter frames win!)
-            if (c.visualClutter > 0.55f) base -= (c.visualClutter - 0.55f) * 0.22f
-            if (threeSecShieldEnabled && c.highlightScore >= 0.72f && c.visualClutter < 0.40f) base += 0.05f
+            // v21.0 Wire MediaAnalyzer visualClutter (Boolean) into editorial ranking (clean low-clutter frames win!)
+            if (c.visualClutter) base -= 0.08f
+            if (threeSecShieldEnabled && c.highlightScore >= 0.72f && !c.visualClutter) base += 0.05f
             val grade = stratifiedGrades[c.id] ?: gradeClip(c, projTh)
             val isP = isPersonShot(c)
             val isPrimaryIntent = (peopleBias <= 0.42f && !isP) || (peopleBias >= 0.58f && isP)

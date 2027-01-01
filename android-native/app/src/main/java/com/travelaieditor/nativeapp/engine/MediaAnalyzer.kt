@@ -1272,7 +1272,10 @@ object MediaAnalyzer {
                         faceCroppedRatioPostTrim = postTrimFaceCroppedRatio,
                         halfFaceCutRatioPostTrim = halfFaceRatio,
                         hasGenuineVocal = videoHasSpeech && vision.faceAreaRatio >= 0.04f && abs(faceExpr.headYawDeg) <= 22f,
-                        audioSceneTag = audioScene.audioSceneTag
+                        audioSceneTag = audioScene.audioSceneTag,
+                        clipTopSubjectName = clipZeroShot.topSubjectName,
+                        clipTopConfidence = clipZeroShot.topConfidence,
+                        personSegAreaRatio = segRes.subjectAreaRatio
                     )
                 )
 
@@ -1668,6 +1671,38 @@ object MediaAnalyzer {
                     }
                 }
                 scoredSlices.addAll(distinct.sortedByDescending { it.highlightScore }.take(keepCap).sortedBy { it.inSec })
+            }
+
+            // v22.2 Layer 3: Same-Video Cross-Slice Temporal Consensus
+            // If >= 67% of non-people slices in the same video agree on a dominant landmark/water/scenery/souvenir subject,
+            // smooth any single-slice outlier glitch (e.g. accidental FOOD_SHOP/TRANSPORT_RIDE without CLIP food/transit support).
+            if (scoredSlices.size >= 3) {
+                val sceneSlices = scoredSlices.filter { !it.excluded && !it.isTruePersonShot() }
+                if (sceneSlices.size >= 3) {
+                    val dominant = sceneSlices.groupingBy { it.subjectType }.eachCount().maxByOrNull { it.value }
+                    val domSub = dominant?.key
+                    val domRatio = (dominant?.value ?: 0).toFloat() / sceneSlices.size.toFloat()
+                    if (domSub != null && domRatio >= 0.66f && domSub in setOf(
+                            com.travelaieditor.nativeapp.model.SubjectType.ARCHITECTURE_LANDMARK,
+                            com.travelaieditor.nativeapp.model.SubjectType.NATURE_WATER,
+                            com.travelaieditor.nativeapp.model.SubjectType.NATURE_SCENERY,
+                            com.travelaieditor.nativeapp.model.SubjectType.CRAFT_SOUVENIR,
+                            com.travelaieditor.nativeapp.model.SubjectType.SHOP_CAFE
+                        )
+                    ) {
+                        for (idx in scoredSlices.indices) {
+                            val sc = scoredSlices[idx]
+                            if (sc.excluded || sc.isTruePersonShot() || sc.subjectType == domSub) continue
+                            val isSuspiciousOutlier = (sc.subjectType == com.travelaieditor.nativeapp.model.SubjectType.FOOD_SHOP &&
+                                !(sc.clipTopSummary.contains("美食") || sc.clipTopSummary.contains("拉麵") || sc.clipTopSummary.contains("咖啡") || sc.clipTopSummary.contains("甜點"))) ||
+                                (sc.subjectType == com.travelaieditor.nativeapp.model.SubjectType.TRANSPORT_RIDE &&
+                                    !(sc.clipTopSummary.contains("電車") || sc.clipTopSummary.contains("新幹線") || sc.clipTopSummary.contains("纜車")))
+                            if (isSuspiciousOutlier) {
+                                scoredSlices[idx] = sc.copy(subjectType = domSub)
+                            }
+                        }
+                    }
+                }
             }
 
             val video = VideoItem(

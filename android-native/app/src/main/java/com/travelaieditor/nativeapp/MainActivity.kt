@@ -389,7 +389,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v22.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v22.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -1199,11 +1199,9 @@ private fun SelectsSubScreen(
                             ) {
                                 Text(gradeBadgeTxt, fontSize = 9.5.sp, color = gradeBadgeCol, fontWeight = FontWeight.Bold)
                             }
-                            // Top-Right AI Identity / Subject Badge
+                            // v22.2 Layer 4: Single Source of Truth AI Identity / Subject Badge (NEVER let OCR text override subjectType!)
                             val aiBadgeText = when {
                                 s.personRole == com.travelaieditor.nativeapp.model.PersonRole.PROTAGONIST -> "⭐主角"
-                                s.detectedSignText.isNotBlank() -> "🪧地標"
-                                s.audioSceneTag == "laughter" -> "🎙️歡笑"
                                 else -> "${s.subjectType.icon}${s.subjectType.label.take(2)}"
                             }
                             val aiBadgeCol = when {

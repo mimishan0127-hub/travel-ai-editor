@@ -68,7 +68,11 @@ object RootTaxonomyEngine {
         val faceCroppedRatioPostTrim: Float,
         val halfFaceCutRatioPostTrim: Float,
         val hasGenuineVocal: Boolean,
-        val audioSceneTag: String
+        val audioSceneTag: String,
+        // v22.2 4-Layer Evidence Fusion Signals (backward-compatible defaults)
+        val clipTopSubjectName: String = "",
+        val clipTopConfidence: Float = 0f,
+        val personSegAreaRatio: Float = 0f
     )
 
     fun classify5D(sig: Signals): Root5DResult {
@@ -144,18 +148,39 @@ object RootTaxonomyEngine {
             hasWord("person") || hasWord("people") || hasWord("selfie") || hasWord("portrait") || hasWord("smile")
         )
 
+        // v22.2 Layer 1: CLIP Visual-Semantic Authority (20-frame average embedding sovereignty)
+        val clipAuthoritativeSubject: SubjectType? = if (sig.clipTopConfidence >= 0.72f && sig.clipTopSubjectName.isNotBlank()) {
+            runCatching { SubjectType.valueOf(sig.clipTopSubjectName) }.getOrNull()
+        } else null
+        val clipAuthIsScenicOrLandmark = clipAuthoritativeSubject in setOf(
+            SubjectType.ARCHITECTURE_LANDMARK, SubjectType.NATURE_WATER, SubjectType.NATURE_SCENERY,
+            SubjectType.CRAFT_SOUVENIR, SubjectType.SHOP_CAFE, SubjectType.HOTEL_STAY
+        )
+
+        // v22.2 Layer 2: Multi-Sensor Human Fusion (Face + BodyPose + PersonSegmenter + CLIP Selfie)
+        // Solves bucket-hat / mask / side-profile protagonists whose face box is < 2% yet clearly occupy the foreground!
+        val clipHasSelfieOrProtagonist = clip.contains("自拍") || clip.contains("主角") || clip.contains("情侶") ||
+            clip.contains("雙人") || clip.contains("合照") || clip.contains("微笑") || clip.contains("回眸") ||
+            (clip.contains("旅人") && !clip.contains("路人"))
+        val hasOccludedHumanHero = !isFakeStatueOrScreenFace && !clipIsSouvenirOrDaruma && !clipIsIconicLandmarkOrWater && (
+            (clipHasSelfieOrProtagonist && (sig.hasBodyPose || hasMlHuman || sig.personSegAreaRatio >= 0.16f || realFgFaceRatio >= 0.005f)) ||
+                (sig.hasBodyPose && hasMlHuman && sig.personSegAreaRatio >= 0.22f && sig.shotScale != ShotScale.WIDE)
+        )
+
         val isKidsFamily = (hasWord("child") || hasWord("toddler") || hasWord("baby") || hasWord("kid") ||
             clip.contains("親子") || clip.contains("小孩") || clip.contains("寶寶")) && realFgFaceRatio >= 0.015f
-        val isHandsPovCraft = sig.hasHandAction && realFgFaceRatio < 0.022f && sig.objectAreaRatio >= 0.18f && !clipIsIconicLandmarkOrWater
+        val isHandsPovCraft = sig.hasHandAction && realFgFaceRatio < 0.022f && sig.objectAreaRatio >= 0.18f &&
+            !clipIsIconicLandmarkOrWater && !hasOccludedHumanHero && !clipHasSelfieOrProtagonist
 
         val root1 = when {
             isKidsFamily -> "FAMILY_KIDS_PLAY"
             realFgFaceCount >= 3 -> "PROTAGONIST_GROUP"
             realFgFaceCount == 2 && realFgFaceRatio >= 0.020f -> "PROTAGONIST_COUPLE"
             realFgFaceRatio >= 0.020f -> "PROTAGONIST_SOLO"
+            hasOccludedHumanHero -> if (realFgFaceCount >= 2 || clip.contains("雙人") || clip.contains("情侶")) "PROTAGONIST_COUPLE" else "PROTAGONIST_SOLO"
             sig.isSilhouetteHuman && !isFakeStatueOrScreenFace -> "SILHOUETTE_HUMAN"
             hasMarineLbl -> "ANIMAL_MARINE_AQUATIC"
-            hasAnimalLbl -> if (hasWord("cat") || hasWord("cats") || hasWord("kitten") || hasWord("dog") || hasWord("dogs") || hasWord("puppy") || hasWord("pet") || hasWord("pets") || clip.contains("貓咪") || clip.contains("柴犬") || clip.contains("狗狗") || clip.contains("寵物")) "PET_DAILY_COMPANION" else "ANIMAL_WILD_SAFARI"
+            hasAnimalLbl && !clipAuthIsScenicOrLandmark -> if (hasWord("cat") || hasWord("cats") || hasWord("kitten") || hasWord("dog") || hasWord("dogs") || hasWord("puppy") || hasWord("pet") || hasWord("pets") || clip.contains("貓咪") || clip.contains("柴犬") || clip.contains("狗狗") || clip.contains("寵物")) "PET_DAILY_COMPANION" else "ANIMAL_WILD_SAFARI"
             hasPerformerLbl -> "ARTISAN_PERFORMER"
             isHandsPovCraft -> "HANDS_POV_CRAFT"
             sig.hasBodyPose && sig.isBackViewPose && hasMlHuman && !clipIsSouvenirOrDaruma && (realFgFaceRatio >= 0.005f || clip.contains("背影")) -> "PROTAGONIST_BACK_TRACK"
@@ -166,18 +191,29 @@ object RootTaxonomyEngine {
         }
 
         // === ROOT 2: Global Activity / Food / Transit / Object (Expanded v20.0 Coverage) ===
-        val isFoodHot = hasWord("soup") || hasWord("noodle") || hasWord("noodles") || hasWord("ramen") || hasWord("curry") || hasWord("stew") || hasWord("rice") || clip.contains("拉麵") || clip.contains("烏龍麵") || clip.contains("河粉") || clip.contains("牛肉麵") || clip.contains("火鍋") || clip.contains("湯") || clip.contains("小籠包")
-        val isFoodGrill = hasWord("steak") || hasWord("barbecue") || hasWord("grill") || hasWord("meat") || clip.contains("燒肉") || clip.contains("串炸") || clip.contains("烤")
-        val isFoodSeafood = hasWord("sushi") || hasWord("seafood") || hasWord("sashimi") || hasWord("crab") || clip.contains("海鮮") || clip.contains("壽司")
-        val isFoodBakeryPasta = hasWord("bread") || hasWord("pasta") || hasWord("pizza") || hasWord("burger") || hasWord("brunch") || hasWord("sandwich") || hasWord("pastry") || clip.contains("麵包") || clip.contains("早午餐") || clip.contains("義大利麵")
-        val isFoodDessertDrink = hasWord("dessert") || hasWord("cake") || hasWord("ice cream") || hasWord("coffee") || hasWord("tea") || hasWord("drink") || hasWord("beverage") || clip.contains("咖啡") || clip.contains("甜點") || clip.contains("抹茶") || clip.contains("和菓子") || clip.contains("聖代") || clip.contains("霜淇淋") || clip.contains("珍珠奶茶")
-        // v21.1 Archway/Landmark Veto: prevent shopping-street entrances/landmarks (e.g. Tsutenkaku archway) from being mislabeled as Food close-ups!
+        // v22.2 CLIP Food Concept & Archway/Landmark Sovereignty (evaluated FIRST so iron archways with ML Kit "grill" NEVER become FOOD_GRILL!)
         val clipHasFoodConcept = clip.contains("美食") || clip.contains("小吃") || clip.contains("章魚燒") || clip.contains("拉麵") ||
-            clip.contains("燒肉") || clip.contains("壽司") || clip.contains("甜點") || clip.contains("咖啡") || clip.contains("料理") || clip.contains("餐")
-        val clipIsStreetArchwayOrLandmark = clip.contains("商店街入口") || clip.contains("商店街與拱廊") || clip.contains("通天閣") ||
-            clip.contains("鳥居") || clip.contains("神社") || clip.contains("天守閣") || clip.contains("老街")
+            clip.contains("燒肉") || clip.contains("串炸") || clip.contains("壽司") || clip.contains("甜點") || clip.contains("咖啡") ||
+            clip.contains("料理") || clip.contains("餐") || clip.contains("麵") || clip.contains("飯") || clip.contains("海鮮") ||
+            clip.contains("麵包") || clip.contains("抹茶") || clip.contains("蛋糕") || clip.contains("飲料") || clip.contains("酒")
+        val clipIsStreetArchwayOrLandmark = clipIsIconicLandmarkOrWater || clip.contains("商店街入口") || clip.contains("商店街與拱廊") ||
+            clip.contains("鐵牌樓") || clip.contains("新世界") || clip.contains("老街")
+        val allowMlFood = !((clipAuthIsScenicOrLandmark || clipIsStreetArchwayOrLandmark) && !clipHasFoodConcept)
+
+        val isFoodHot = clip.contains("拉麵") || clip.contains("烏龍麵") || clip.contains("河粉") || clip.contains("牛肉麵") || clip.contains("火鍋") || clip.contains("湯") || clip.contains("小籠包") ||
+            (allowMlFood && (hasWord("soup") || hasWord("noodle") || hasWord("noodles") || hasWord("ramen") || hasWord("curry") || hasWord("stew") || hasWord("rice")))
+        // v22.2 Fixed: NEVER trigger on bare ML Kit "grill" (matches iron archways, gates, car grilles!) without food corroboration!
+        val isFoodGrill = clip.contains("燒肉") || clip.contains("串炸") || clip.contains("烤") ||
+            (allowMlFood && (hasWord("steak") || hasWord("barbecue") || hasWord("bbq") || hasWord("kebab") || hasWord("meat") ||
+                (hasWord("grill") && (hasWord("food") || hasWord("dish") || hasWord("meal") || hasWord("cuisine")))))
+        val isFoodSeafood = clip.contains("海鮮") || clip.contains("壽司") ||
+            (allowMlFood && (hasWord("sushi") || hasWord("seafood") || hasWord("sashimi") || hasWord("crab")))
+        val isFoodBakeryPasta = clip.contains("麵包") || clip.contains("早午餐") || clip.contains("義大利麵") ||
+            (allowMlFood && (hasWord("bread") || hasWord("pasta") || hasWord("pizza") || hasWord("burger") || hasWord("brunch") || hasWord("sandwich") || hasWord("pastry")))
+        val isFoodDessertDrink = clip.contains("咖啡") || clip.contains("甜點") || clip.contains("抹茶") || clip.contains("和菓子") || clip.contains("聖代") || clip.contains("霜淇淋") || clip.contains("珍珠奶茶") ||
+            (allowMlFood && (hasWord("dessert") || hasWord("cake") || hasWord("ice cream") || hasWord("coffee") || hasWord("tea") || hasWord("drink") || hasWord("beverage")))
         val isFoodStreet = clip.contains("美食") || clip.contains("小吃") || clip.contains("章魚燒") ||
-            (!(clipIsStreetArchwayOrLandmark && !clipHasFoodConcept) && (hasWord("snack") || hasWord("food") || hasWord("dish") || hasWord("cuisine") || hasWord("meal")))
+            (allowMlFood && (hasWord("snack") || hasWord("food") || hasWord("dish") || hasWord("cuisine") || hasWord("meal")))
         val isToast = clip.contains("乾杯") || clip.contains("舉杯") || (hasWord("wine") && sig.hasHandAction)
         val isRail = hasWord("train") || hasWord("railway") || hasWord("subway") || hasWord("tram") || hasWord("locomotive") || clip.contains("電車") || clip.contains("鐵道")
         val isRoadVehicle = hasWord("car") || hasWord("vehicle") || hasWord("bus") || hasWord("windshield") || hasWord("bicycle") || hasWord("motorcycle")
@@ -222,7 +258,7 @@ object RootTaxonomyEngine {
             isThemeParkRide -> "THEME_PARK_RIDE"
             isWaterSportDive -> "WATER_SPORT_DIVE"
             isWinterSnowPlay -> "WINTER_SNOW_PLAY"
-            sig.hasHandAction && realFgFaceRatio < 0.03f && !clipIsIconicLandmarkOrWater -> "POV_HAND_OBJECT"
+            sig.hasHandAction && realFgFaceRatio < 0.03f && !clipIsIconicLandmarkOrWater && !hasOccludedHumanHero && !clipHasSelfieOrProtagonist -> "POV_HAND_OBJECT"
             isCouplePlayful -> "PLAYFUL_INTERACTION"
             isAirSeaCable && (!clipIsIconicLandmarkOrWater || clipIsExplicitTransit) -> "TRANSIT_AIR_SEA_CABLE"
             isRail -> "TRANSIT_RAIL_TRAM"

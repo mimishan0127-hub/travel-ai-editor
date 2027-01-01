@@ -226,3 +226,18 @@
 ### 3. Wave 2 (P1) — 100% Module Utilization (`ChapterStoryPlanner.kt`, `BeatCutPlannerV7.kt`)
 - Wired `SelectClip.centerPop`, `SelectClip.isSilentTimelapse`, `SelectClip.secondarySubjectType`, and `MusicItem.moodLabel × SelectClip.moodTone` synergy directly into `ChapterStoryPlanner.seededScore()`.
 - Wired `MusicItem.introEndSec` (`1.18x` breathing intro) and `MusicItem.outroStartSec` (`1.28x` lingering outro) into `BeatCutPlannerV7` DP pacing.
+## Wave I — v22.2.0 4-Layer Weighted Evidence-Fusion & Semantic Authority Architecture (versionCode 222, CACHE_SCHEMA_VERSION 222)
+
+### 1. Layer 1 — CLIP Visual-Semantic Authority (`RootTaxonomyEngine.kt`, `MediaAnalyzer.kt`)
+- Passed `clipTopSubjectName`, `clipTopConfidence`, and `personSegAreaRatio` into `RootTaxonomyEngine.Signals` (backward-compatible defaults).
+- Established **CLIP High-Confidence Sovereignty** (`clipTopConfidence >= 0.72f`): when 20-frame averaged MobileCLIP strongly identifies a landmark, river, scenery, shop, or souvenir, single-sensor noisy ML Kit words (`grill`, `food`, `car`, `cat`) can no longer override the primary category without CLIP corroboration.
+- Removed bare `hasWord("grill")` from `isFoodGrill` (fixed Osaka Shinsekai iron-lattice archway being misclassified as `FOOD_GRILL_STEAK_BBQ` / `燒烤牛排`).
+
+### 2. Layer 2 — Multi-Sensor Human Fusion (`RootTaxonomyEngine.kt`)
+- Added `hasOccludedHumanHero` fusing `FaceDetector` + `BodyPose` + `PersonSegmenter` + `CLIP Selfie` signals so protagonists wearing hats, masks, or side profiles (`faceAreaRatio < 2%`) are accurately classified as `PROTAGONIST_SOLO`/`PROTAGONIST_COUPLE` instead of falling through to `HANDS_POV_CRAFT` / `POV_HAND_OBJECT` (`🎁文創小物`).
+
+### 3. Layer 3 — Same-Video Cross-Slice Temporal Consensus (`MediaAnalyzer.kt`)
+- Added a post-selection temporal consensus pass per video: when `>= 66%` of non-people slices in the same video agree on a dominant landmark/water/scenery/souvenir subject, single-slice outlier glitches (`FOOD_SHOP`/`TRANSPORT_RIDE` lacking CLIP confirmation) are smoothed to the video's consensus subject.
+
+### 4. Layer 4 — Single Source of Truth UI Badge (`MainActivity.kt`)
+- Removed the legacy `s.detectedSignText.isNotBlank() -> "🪧地標"` override on card thumbnails so the top-right badge always matches `s.subjectType` (eliminating upper-right `🪧地標` vs bottom `🎁文創小物` / `🥰主角互動` contradictions).

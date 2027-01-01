@@ -102,7 +102,7 @@ object CloudAiDirector {
         }
 
         val root = JSONObject(body)
-        val rawText = root.optJSONArray("candidates")
+        val candidateText = root.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts")
@@ -111,6 +111,7 @@ object CloudAiDirector {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("Gemini API 未回傳有效文案內容，請稍後重試")
+        val rawText = candidateText
             .removePrefix("```json")
             .removePrefix("```")
             .removeSuffix("```")

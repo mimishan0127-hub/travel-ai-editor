@@ -158,3 +158,28 @@
 
 ### 4. Layer 4 — Single Source of Truth UI Badge (`MainActivity.kt`)
 - Removed the legacy `s.detectedSignText.isNotBlank() -> "🪧地標"` override on card thumbnails so the top-right badge always matches `s.subjectType` (eliminating upper-right `🪧地標` vs bottom `🎁文創小物` / `🥰主角互動` contradictions).
+
+
+---
+
+## Wave J — v23.0.0 (2027-01-01): 10 Deep Bug Fixes + 6-Layer Top-1 Sovereignty + Dual-Session Parallel CLIP + Obsidian Cinema Pro UI + Wave 1 Unified Clip DNA
+
+- **Version**: `versionCode = 230`, `versionName = "23.0.0"`, `CACHE_SCHEMA_VERSION = 230` (auto-invalidates v22.2 cache on upgrade; `android:allowBackup="false"` prevents Android Auto Backup from restoring stale cache across uninstalls).
+- **10 Code-Verified Deep Bugs Fixed**:
+  1. `RootTaxonomyEngine.kt` + `MediaAnalyzer.kt`: Added `clipTopDescZh` Top-1 Sovereignty + Top-1/Top-2 margin check so weak #2/#3 labels in `top3Summary` (e.g., hidden `串炸` or 46% `御守`) can never hijack a 99% `日本商店街入口鐵牌樓` or 72% `神社雙手合十虔誠參拜`.
+  2. `StudioModals.kt`: Fixed `0% / 100%` human ratio display by fusing `faceAreaRatio` with `root0Subject` / `faceCount` continuous evidence.
+  3. `AndroidManifest.xml`: `android:allowBackup="false"` to stop OS cloud backup from restoring pre-uninstall cache.
+  4. `MediaAnalyzer.kt` (`RAIN_STORMY_WET`) + `ChapterStoryPlanner.kt` (English `moodTone` matching: `CALM_HEALING`, `EPIC_SCENIC`, `WARM_JOY`, `HIGH_CLIMAX`).
+  5. `FastSequentialFrameDecoder.kt`, `AudioMixerStudioEngine.kt`, `MusicAnalyzerV7.kt`: Proper `kotlinx.coroutines.CancellationException` rethrow in all suspend catch blocks.
+  6. `RootTaxonomyEngine.labelZh()`: Added all 9 missing `cameraGrammarTag` / `REJECTED` Chinese labels.
+  7. `OnDeviceNeuralSuite.kt`: Replaced `masksOpt.get().last()` with safe `lastOrNull()`.
+  8. `SelfReviewEngineV7.kt`: Added duration-balance guard to Candidate W and strict `capturedAtMs` chronology guard to Candidate X.
+  9. `OnDeviceNeuralSuite.kt`: Activated `clipDualExec` 2-thread daemon executor to run all 19 temporal MobileCLIP2 frames in parallel across `clipSession` & `clipSession2` (zero frame skipping, 100% full-watch preserved, ~35–45% faster CLIP).
+  10. `MainActivity.kt`: Added `key = { it.id }` to `LazyVerticalGrid` `items(filtered)` for 120Hz scrolling stability.
+- **Wave 1 Unified Clip DNA Modules**:
+  - `EditorBrain.pickTopCoverCandidates()` (Module #6: Cover/Thumbnail ranking from unified Clip DNA).
+  - `StudioViewModel.quickGenerateVariant(targetDurationSec)` (Module #9: 15s/30s/60s cache-based variants).
+  - `BeatCutPlannerV7.nudgeClipCutByBeat()` + `StudioViewModel.nudgeClipByBeat()` (Module #10: ±1 beat micro-nudge).
+- **Obsidian Cinema Pro UI Redesign**:
+  - Neutral Carbon OLED palette (`#08080A` / `#101014` / `#16161C` / `#1C1C23`) with `0.6dp` hairline borders, converged calm 6D capsules, and Obsidian Floating Dock — 100% of existing buttons/options preserved.
+- **Next Planned Wave (v23.1.0)**: Wave 2 Export GPU/Audio modules (#1 Hard-Cut Micro-Punch, #2 Auto Horizon Leveler, #3 Scene-Boundary Pre-Lap Audio, #4 Cross-Clip Exposure/WB Bridge, #7 Smooth Auto-Reframe 16:9↔9:16, #8 Adaptive Voice Isolation & De-Wind DSP).

@@ -663,8 +663,8 @@ object ChapterStoryPlanner {
             if (songMood.isNotBlank() && c.moodTone.isNotBlank()) {
                 val mellowSong = songMood.contains("抒情") || songMood.contains("溫柔") || songMood.contains("治癒")
                 val upbeatSong = songMood.contains("動感") || songMood.contains("輕快") || songMood.contains("節拍")
-                val mellowClip = c.moodTone.contains("靜") || c.moodTone.contains("暖") || c.moodTone.contains("慢") || c.moodTone.contains("微光")
-                val upbeatClip = c.moodTone.contains("活") || c.moodTone.contains("熱") || c.moodTone.contains("歡") || c.moodTone.contains("亮")
+                val mellowClip = c.moodTone == "CALM_HEALING" || c.moodTone == "EPIC_SCENIC"
+                val upbeatClip = c.moodTone == "HIGH_CLIMAX" || c.moodTone == "WARM_JOY"
                 if ((mellowSong && mellowClip) || (upbeatSong && upbeatClip)) base += 0.06f
             }
             val grade = stratifiedGrades[c.id] ?: gradeClip(c, projTh)

@@ -83,7 +83,8 @@ object MusicAnalyzerV7 {
             retriever.setDataSource(context, uri)
             val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 120_000L
             (durMs / 1000f).coerceAtLeast(10f)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             120f
         } finally {
             runCatching { retriever.release() }
@@ -1241,7 +1242,8 @@ object MusicAnalyzerV7 {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -1337,7 +1339,8 @@ object MusicAnalyzerV7 {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             } ?: uri.lastPathSegment ?: "music.mp3"
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             uri.lastPathSegment ?: "music.mp3"
         }
     }

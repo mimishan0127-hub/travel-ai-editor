@@ -886,9 +886,24 @@ fun SelectPeekBottomSheet(
                 )
             }
 
-            // v18.8 Beautified Telemetry Dashboard + Collapsible 13-Engine Forensic X-Ray Card
+            // v23.0 Obsidian Cinema Pro Telemetry Dashboard + Effective Multi-Sensor Human Ratio (Bug #2 Fix)
             var showFullForensic by remember(select.id) { mutableStateOf(false) }
-            val fgPct = (select.faceAreaRatio * 100f).toInt().coerceIn(0, 100)
+            val effectiveHumanRatio = kotlin.math.max(
+                select.faceAreaRatio,
+                when (select.root1Entity) {
+                    "PROTAGONIST_SOLO" -> 0.24f
+                    "PROTAGONIST_COUPLE" -> 0.34f
+                    "PROTAGONIST_GROUP", "FAMILY_KIDS_PLAY" -> 0.30f
+                    "PASSERBY_STREET", "CROWD_FESTIVAL" -> 0.16f
+                    "HAND_ACTION_POV" -> 0.14f
+                    else -> when {
+                        select.foregroundFaceCount > 0 -> 0.12f
+                        select.hasBackViewPose -> 0.18f
+                        else -> 0f
+                    }
+                }
+            )
+            val fgPct = (effectiveHumanRatio * 100f).toInt().coerceIn(0, 100)
             val energyPct = (select.emotionalEnergy * 100f).toInt().coerceIn(0, 100)
             val nimaDisplay = if (select.nimaScore10 > 0f) "%.1f".format(select.nimaScore10) else "--"
             val framingOk = select.faceCroppedRatio < 0.45f && select.headCutRatio < 0.45f
@@ -897,8 +912,8 @@ fun SelectPeekBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0E1525))
-                    .border(1.dp, BorderCol, RoundedCornerShape(14.dp))
+                    .background(Color(0xFF111116))
+                    .border(0.6.dp, BorderCol, RoundedCornerShape(14.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -907,7 +922,7 @@ fun SelectPeekBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🔬 v22.2 六維全能鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("🔬 v23.0 六維全能鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                     StudioBadge(
                         text = if (framingOk) "✅ 構圖居中正常" else "⚠️ 邊緣切臉風險",
                         color = if (framingOk) TealAccent else AmberAccent
@@ -995,17 +1010,17 @@ fun SelectPeekBottomSheet(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(tint.copy(alpha = 0.14f))
-                                    .border(0.6.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .background(Color(0xFF1A1A22))
+                                    .border(0.6.dp, tint.copy(alpha = 0.34f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
                             ) {
-                                Text(lbl, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = tint)
+                                Text(lbl, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, color = TextPrimary.copy(alpha = 0.90f))
                             }
                         }
                     }
                 } else {
                     Text(
-                        "ℹ️ 舊版快取片段，重新分析即可啟用 v22.2 六維全能標籤",
+                        "ℹ️ 舊版快取片段，重新分析即可啟用 v23.0 六維全能標籤",
                         fontSize = 9.5.sp,
                         color = MutedText
                     )
@@ -1443,7 +1458,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v22.2 離線 AI 引擎狀態（6 階段 100% 全看・六維分類・13 引擎全協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v23.0 離線 AI 引擎狀態（6 階段 100% 全看・雙執行緒並行 CLIP・六維 Top-1 主權分類）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()

@@ -429,7 +429,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     autoSaveDraft()
-                    notify("✨ v22.2 六維全能 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
+                    notify("✨ v23.0 六維全能 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
                 } else {
                     // User switched to another project mid-analysis: commit strictly to original targetDraftId!
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -873,6 +873,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectOverlay(id: String) {
         _state.update { it.copy(selectedOverlayId = id) }
+    }
+
+    /**
+     * v23.0 Unified Clip DNA Module #9: 1-Click 15s / 30s / 60s Variant Generator from Cache.
+     */
+    fun quickGenerateVariant(targetDurationSec: Float) {
+        val clamped = targetDurationSec.coerceIn(15f, 180f)
+        _state.update { st ->
+            st.copy(timeline = st.timeline.copy(targetDurationSec = clamped))
+        }
+        runAiDirector(nextVariation = false)
+    }
+
+    /**
+     * v23.0 Unified Clip DNA Module #10: ±1 Beat Micro-Nudge on Selected Clip.
+     */
+    fun nudgeClipByBeat(clipIndex: Int, deltaBeats: Int) {
+        val st = _state.value
+        val nudged = BeatCutPlannerV7.nudgeClipCutByBeat(st.timeline, clipIndex, deltaBeats, st.music)
+        if (nudged != st.timeline) {
+            updateTimeline { nudged }
+            notify(if (deltaBeats > 0) "🥁 已向後微調 +${deltaBeats} 拍" else "🥁 已向前微調 ${deltaBeats} 拍")
+        }
     }
 
     fun runAiDirector(nextVariation: Boolean = false) {

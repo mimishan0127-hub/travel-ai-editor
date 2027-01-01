@@ -166,7 +166,8 @@ object FastSequentialFrameDecoder {
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             // Transparent fallback below handles any undelivered frames!
         } finally {
             runCatching { codec?.stop() }
@@ -196,7 +197,8 @@ object FastSequentialFrameDecoder {
                         onFrame(origIdx, wantT, bmp)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             } finally {
                 runCatching { mmr.release() }
             }
@@ -326,7 +328,8 @@ object FastSequentialFrameDecoder {
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -355,7 +358,8 @@ object FastSequentialFrameDecoder {
                         onFrame(origIdx, wantT, bmp, hd)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             } finally {
                 runCatching { mmr.release() }
             }

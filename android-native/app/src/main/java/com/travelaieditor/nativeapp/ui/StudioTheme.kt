@@ -24,26 +24,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val BgDeep = Color(0xFF070A10)
-val BgElev = Color(0xFF0F1420)
-val CardTop = Color(0xFF161D2C)
-val CardBottom = Color(0xFF101522)
-val CardBg = Color(0xFF121826)
-val ElevBg = Color(0xFF1B2334)
-val BorderCol = Color(0xFF253147)
-val BorderStrong = Color(0xFF3E5278)
-val TealAccent = Color(0xFF2DD4BF)
+// v23.0 Obsidian Cinema Pro Palette (Neutral OLED Carbon — Zero Blue Cast for True Color Grading)
+val BgDeep = Color(0xFF08080A)
+val BgElev = Color(0xFF101014)
+val CardTop = Color(0xFF16161C)
+val CardBottom = Color(0xFF111116)
+val CardBg = Color(0xFF121217)
+val ElevBg = Color(0xFF1C1C23)
+val BorderCol = Color(0xFF24242E)
+val BorderStrong = Color(0xFF3A3A4A)
+val TealAccent = Color(0xFF2EE6C8)
 val SkyAccent = Color(0xFF38BDF8)
-val BlueAccent = Color(0xFF4F8CFF)
-val AmberAccent = Color(0xFFF59E0B)
+val BlueAccent = Color(0xFF5B9BFF)
+val AmberAccent = Color(0xFFF6AD3C)
 val DangerRed = Color(0xFFEF4444)
-val TextPrimary = Color(0xFFF8FAFC)
-val MutedText = Color(0xFF94A3B8)
+val TextPrimary = Color(0xFFF6F6F9)
+val MutedText = Color(0xFF9194A1)
 
-val TealGradient = Brush.horizontalGradient(listOf(Color(0xFF2DD4BF), Color(0xFF0EA5E9), Color(0xFF3B82F6)))
-val BlueGradient = Brush.horizontalGradient(listOf(Color(0xFF6366F1), Color(0xFF4F8CFF), Color(0xFF38BDF8)))
+val TealGradient = Brush.horizontalGradient(listOf(Color(0xFF2EE6C8), Color(0xFF14B8A6), Color(0xFF0EA5E9)))
+val BlueGradient = Brush.horizontalGradient(listOf(Color(0xFF6366F1), Color(0xFF5B9BFF), Color(0xFF38BDF8)))
 val CardGradient = Brush.verticalGradient(listOf(CardTop, CardBottom))
-val CardBorderBrush = Brush.verticalGradient(listOf(Color(0x30FFFFFF), Color(0x0DFFFFFF)))
+val CardBorderBrush = Brush.verticalGradient(listOf(Color(0x26FFFFFF), Color(0x0AFFFFFF)))
 
 @Composable
 fun StudioCard(
@@ -55,7 +56,7 @@ fun StudioCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(CardGradient)
-            .border(1.dp, CardBorderBrush, RoundedCornerShape(18.dp))
+            .border(0.6.dp, CardBorderBrush, RoundedCornerShape(18.dp))
             .padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content

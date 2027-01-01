@@ -389,7 +389,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v22.2", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v23.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -428,13 +428,14 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
         },
         bottomBar = {
             NavigationBar(
-                containerColor = Color(0xFF0D121F),
+                modifier = Modifier.border(0.6.dp, BorderCol),
+                containerColor = Color(0xFF101015),
                 tonalElevation = 0.dp
             ) {
                 val navColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = TealAccent,
                     selectedTextColor = TealAccent,
-                    indicatorColor = Color(0xFF1A2B3D),
+                    indicatorColor = Color(0xFF1A2A2D),
                     unselectedIconColor = MutedText,
                     unselectedTextColor = MutedText
                 )
@@ -1166,15 +1167,15 @@ private fun SelectsSubScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(filtered) { s ->
+                items(filtered, key = { it.id }) { s ->
                     Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (s.excluded) Color(0xFF0E1119) else CardBottom)
-                            .border(if (s.mustInclude) 1.6.dp else 1.dp, if (s.mustInclude) AmberAccent else BorderCol, RoundedCornerShape(14.dp))
+                            .background(if (s.excluded) Color(0xFF0B0B0E) else CardBottom)
+                            .border(if (s.mustInclude) 1.4.dp else 0.6.dp, if (s.mustInclude) AmberAccent else BorderCol, RoundedCornerShape(14.dp))
                             .clickable { peekSelectId = s.id }
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth().height(104.dp).background(Color.Black)) {
+                        Box(modifier = Modifier.fillMaxWidth().height(108.dp).background(Color.Black)) {
                             if (s.thumbnail != null) {
                                 Image(bitmap = s.thumbnail.asImageBitmap(), contentDescription = s.displayName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             }

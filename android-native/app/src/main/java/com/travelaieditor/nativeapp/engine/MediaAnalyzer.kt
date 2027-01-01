@@ -1275,7 +1275,8 @@ object MediaAnalyzer {
                         audioSceneTag = audioScene.audioSceneTag,
                         clipTopSubjectName = clipZeroShot.topSubjectName,
                         clipTopConfidence = clipZeroShot.topConfidence,
-                        personSegAreaRatio = segRes.subjectAreaRatio
+                        personSegAreaRatio = segRes.subjectAreaRatio,
+                        clipTopDescZh = clipZeroShot.topDescZh
                     )
                 )
 
@@ -1312,7 +1313,7 @@ object MediaAnalyzer {
                     root5d.root4Climate == "NEON_URBAN_NIGHT" -> "NEON_STAGE"
                     root5d.root4Climate == "WARM_COZY_INDOOR" -> "LOW_LIGHT_WARM"
                     root5d.root4Climate == "MIST_FOG_STEAM" -> "MIST_STEAM"
-                    root5d.root4Climate in setOf("RAIN_DRIZZLE_WET", "OVERCAST_SUNBREAK", "OVERCAST_FLAT") -> "RAIN_OVERCAST"
+                    root5d.root4Climate in setOf("RAIN_STORMY_WET", "OVERCAST_SUNBREAK") -> "RAIN_OVERCAST"
                     else -> "CLEAR"
                 }
                 val v14BacklitEffective = segRes.isBacklitDarkSubject && v14EnvProfile != "SILHOUETTE_ART"

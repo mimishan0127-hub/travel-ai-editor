@@ -503,4 +503,22 @@ object EditorBrain {
         val reDp = BeatCutPlannerV7.planGlobalBeatCuts(updated, musicList, targetSec, learnedOffset)
         return if (reDp.alignedCuts > 0) reDp.timeline else updated
     }
+
+    /**
+     * v23.0 Unified Clip DNA Module #6: Best Cover / Thumbnail Candidate Selector.
+     * Ranks usable selects using NIMA aesthetics, emotional energy, sharp framing,
+     * and non-cropped human/landmark presence (zero extra decoding required).
+     */
+    fun pickTopCoverCandidates(selects: List<SelectClip>, maxCount: Int = 3): List<SelectClip> {
+        val pool = selects.filter { !it.excluded && it.durationSec >= 0.8f && it.faceCroppedRatio < 0.45f && it.headCutRatio < 0.45f }
+        if (pool.isEmpty()) return selects.filter { !it.excluded }.take(maxCount)
+        return pool.sortedByDescending { s ->
+            val nima = (s.nimaScore10.coerceIn(0f, 10f) / 10f) * 0.34f
+            val energy = s.emotionalEnergy.coerceIn(0f, 1f) * 0.24f
+            val sharp = s.subjectClarity.coerceIn(0f, 1f) * 0.16f
+            val humanBonus = if (s.faceAreaRatio in 0.03f..0.38f || s.root1Entity == "PROTAGONIST_SOLO" || s.root1Entity == "PROTAGONIST_COUPLE") 0.14f else 0.06f
+            val mustBonus = if (s.mustInclude) 0.12f else 0f
+            nima + energy + sharp + humanBonus + mustBonus
+        }.take(maxCount)
+    }
 }

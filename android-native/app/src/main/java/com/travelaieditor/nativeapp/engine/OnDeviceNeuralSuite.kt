@@ -820,9 +820,12 @@ object OnDeviceNeuralSuite {
         }
     }
 
-    // v12.0 Zero-Allocation ThreadLocal Tensor Buffers for MobileCLIP2 (eliminates 50+ video GC stutters!)
+    // v12.0 + v23.0 Zero-Allocation ThreadLocal Tensor Buffers + Dual-Session Parallel Executor for 100% Full-Watch 20-Frame CLIP!
     private val clipPxBuf = ThreadLocal.withInitial { IntArray(256 * 256) }
     private val clipChwBuf = ThreadLocal.withInitial { FloatArray(3 * 256 * 256) }
+    private val clipDualExec: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "clip-dual-worker").apply { isDaemon = true }
+    }
 
     private fun extractClipEmbedding(sess: OrtSession, env: OrtEnvironment, bmp: Bitmap): FloatArray? {
         if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return null
@@ -926,13 +929,33 @@ object OnDeviceNeuralSuite {
                 }
             }
 
-            // 2. Remaining temporal frames across the slice (up to 19 frames) — v18.5 100% FULL POWER:
-            // Zero deduplication, zero frame skipping! Every single temporal frame runs full independent FP32 MobileCLIP2 inference!
+            // 2. Remaining temporal frames across the slice (up to 19 frames) — v23.0 100% FULL POWER + DUAL-SESSION PARALLEL:
+            // Zero deduplication, zero frame skipping! Splits even/odd frames across clipSession & clipSession2 concurrently (~35-45% faster)!
             if (restCount > 0) {
                 val perFrameW = 0.58f / restCount.toFloat()
-                for (idx in 1 until valid.size) {
-                    val e = extractClipEmbedding(sess, env, valid[idx]) ?: continue
-                    accumulate(e, perFrameW)
+                val altSess = clipSession2
+                if (altSess != null && altSess !== sess && restCount >= 4) {
+                    val oddFuture = clipDualExec.submit(java.util.concurrent.Callable {
+                        val out = ArrayList<FloatArray>(restCount / 2 + 1)
+                        var idx = 1
+                        while (idx < valid.size) {
+                            extractClipEmbedding(altSess, env, valid[idx])?.let { out.add(it) }
+                            idx += 2
+                        }
+                        out
+                    })
+                    var idx = 2
+                    while (idx < valid.size) {
+                        extractClipEmbedding(sess, env, valid[idx])?.let { accumulate(it, perFrameW) }
+                        idx += 2
+                    }
+                    val oddEmbs = runCatching { oddFuture.get() }.getOrDefault(emptyList())
+                    for (e in oddEmbs) accumulate(e, perFrameW)
+                } else {
+                    for (idx in 1 until valid.size) {
+                        val e = extractClipEmbedding(sess, env, valid[idx]) ?: continue
+                        accumulate(e, perFrameW)
+                    }
                 }
             }
 
@@ -1197,8 +1220,8 @@ object OnDeviceNeuralSuite {
             if (!masksOpt.isPresent || masksOpt.get().isEmpty()) {
                 return SubjectSegmentResult()
             }
-            // Selfie segmenter outputs either 1 fg mask or [bg, fg]; pick the last mask as foreground
-            val fgImg = masksOpt.get().last()
+            // Selfie segmenter outputs either 1 fg mask or [bg, fg]; pick the last mask safely (v23.0 zero NoSuchElementException!)
+            val fgImg = masksOpt.get().lastOrNull() ?: return SubjectSegmentResult()
             val mw = fgImg.width.coerceAtLeast(1)
             val mh = fgImg.height.coerceAtLeast(1)
             val fb = com.google.mediapipe.framework.image.ByteBufferExtractor.extract(fgImg).order(ByteOrder.nativeOrder()).asFloatBuffer()

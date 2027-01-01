@@ -190,6 +190,7 @@ object AudioMixerStudioEngine {
                 error = if (outUri == null) "寫入音樂庫失敗" else ""
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             ExportMp3Result(false, error = e.message ?: "MP3 匯出失敗")
         }
     }
@@ -475,6 +476,7 @@ object AudioMixerStudioEngine {
                 context.contentResolver.update(uri, values, null, null)
                 uri
             } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
                 runCatching { context.contentResolver.delete(uri, null, null) }
                 throw e
             }

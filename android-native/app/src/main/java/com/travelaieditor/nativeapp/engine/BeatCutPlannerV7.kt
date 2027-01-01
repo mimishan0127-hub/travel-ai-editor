@@ -655,5 +655,31 @@ object BeatCutPlannerV7 {
         return list.sortedBy { it.timeSec }
     }
 
+    /**
+     * v23.0 Unified Clip DNA Module #10: ±1 Beat Micro-Nudge.
+     * Shifts a clip's out-point cleanly to the next/previous beat boundary without breaking
+     * source duration bounds or minimum 0.45s readable hold.
+     */
+    fun nudgeClipCutByBeat(
+        doc: TimelineDoc,
+        clipIndex: Int,
+        deltaBeats: Int,
+        musicList: List<MusicItem>
+    ): TimelineDoc {
+        if (clipIndex !in doc.clips.indices || deltaBeats == 0) return doc
+        val music = musicList.firstOrNull { it.id == doc.musicId } ?: return doc
+        val bpm = music.bpm.coerceIn(65f, 185f)
+        val beatSec = 60f / bpm
+        val clip = doc.clips[clipIndex]
+        val speed = clip.speed.coerceAtLeast(0.25f)
+        val deltaSourceSec = deltaBeats * beatSec * speed
+        val minOut = (clip.inSec + 0.45f * speed).coerceAtMost(clip.sourceDurationSec)
+        val newOut = round2((clip.outSec + deltaSourceSec).coerceIn(minOut, clip.sourceDurationSec))
+        if (kotlin.math.abs(newOut - clip.outSec) < 0.02f) return doc
+        val updatedClips = doc.clips.toMutableList()
+        updatedClips[clipIndex] = clip.copy(outSec = newOut)
+        return doc.copy(clips = updatedClips)
+    }
+
     private fun round2(v: Float): Float = (v * 100f).roundToInt() / 100f
 }

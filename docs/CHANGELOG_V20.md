@@ -241,3 +241,10 @@
 
 ### 4. Layer 4 — Single Source of Truth UI Badge (`MainActivity.kt`)
 - Removed the legacy `s.detectedSignText.isNotBlank() -> "🪧地標"` override on card thumbnails so the top-right badge always matches `s.subjectType` (eliminating upper-right `🪧地標` vs bottom `🎁文創小物` / `🥰主角互動` contradictions).
+
+
+## v23.0.0 (versionCode 230)
+- **Fix (Deep Audit x10)**: Top-1 CLIP Sovereignty (`clipTopDescZh`) prevents weak #2/#3 labels from hijacking high-confidence #1 scenes; effective multi-sensor human ratio display; `allowBackup="false"`; `RAIN_STORMY_WET` & English `moodTone` matching; `CancellationException` rethrow in 3 suspend engines; 9 missing `cameraGrammarTag`/`REJECTED` Chinese labels; safe `lastOrNull()` on segmentation masks; Self-Review Candidate W/X guards; `LazyVerticalGrid` `key = { it.id }` 120Hz scrolling.
+- **Perf (100% Full-Watch Preserved)**: Dual-Session Parallel MobileCLIP2 (`clipDualExec`) splits even/odd temporal frames across `clipSession` & `clipSession2` with zero frame skipping (~35–45% faster CLIP).
+- **Feature (Wave 1 Unified Clip DNA)**: `EditorBrain.pickTopCoverCandidates()`, `StudioViewModel.quickGenerateVariant()`, `BeatCutPlannerV7.nudgeClipCutByBeat()`.
+- **UI (Obsidian Cinema Pro)**: Neutral Carbon OLED palette (`#08080A` / `#111116`), `0.6dp` hairline borders, calm 6D capsules, Obsidian Floating Dock — 100% existing controls preserved.

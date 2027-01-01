@@ -1518,7 +1518,20 @@ object SelfReviewEngineV7 {
         val key = "outro_hold_${last.clipId}_${(targetOut * 10).toInt()}"
         if (key in taboo) return null
         val mut = clips.toMutableList()
+        val addedPlay = (targetOut - last.outSec) / last.speed.coerceAtLeast(0.5f)
         mut[mut.lastIndex] = last.copy(outSec = targetOut)
+        // v23.0 Duration-Balance Guard: trim an earlier over-long non-locked clip slightly so total duration stays tight on 60s!
+        if (addedPlay > 0.25f) {
+            val donorIdx = (1 until mut.lastIndex).maxByOrNull { idx ->
+                val c = mut[idx]
+                if (isHardLocked(c)) -1f else c.playDurationSec - (c.coreEndSec - c.inSec) / c.speed.coerceAtLeast(0.5f)
+            } ?: -1
+            if (donorIdx >= 0) {
+                val donor = mut[donorIdx]
+                val trimRaw = min(addedPlay * donor.speed, (donor.outSec - max(donor.coreEndSec, donor.inSec + 1.25f)).coerceAtLeast(0f))
+                if (trimRaw >= 0.20f) mut[donorIdx] = donor.copy(outSec = donor.outSec - trimRaw)
+            }
+        }
         return Triple(key, "尾段延展至${String.format(java.util.Locale.US, "%.1f", (targetOut - last.inSec) / last.speed.coerceAtLeast(0.5f))}s餘韻", doc.copy(clips = mut))
     }
 
@@ -1536,9 +1549,14 @@ object SelfReviewEngineV7 {
             !isHardLocked(c) && (c.root6NarrativeRole == "TRANSIT_CONNECTOR" || c.root5Intent == "INTENT_TRANSIT_BRIDGE")
         } ?: return null
         val old = clips[targetIdx]
+        val strictChrono = doc.hookStyle == com.travelaieditor.nativeapp.model.HookStyle.CHRONOLOGICAL && doc.highlightOrderBias < 0.70f
+        val neighborCapMs = if (targetIdx == 0) clips.getOrNull(1)?.capturedAtMs ?: Long.MAX_VALUE else clips.getOrNull(clips.lastIndex - 1)?.capturedAtMs ?: 0L
         val rep = allSelects.filter { cand ->
+            val chronoOk = !strictChrono || cand.capturedAtMs <= 0L || neighborCapMs <= 0L ||
+                (if (targetIdx == 0) cand.capturedAtMs <= neighborCapMs else cand.capturedAtMs >= neighborCapMs)
             !cand.excluded && cand.videoId !in usedVideoIds &&
                 cand.sceneGroupId == old.sceneGroupId &&
+                chronoOk &&
                 cand.root6NarrativeRole != "TRANSIT_CONNECTOR" &&
                 cand.root5Intent != "INTENT_TRANSIT_BRIDGE" &&
                 !cand.isAwkwardExpr && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand)

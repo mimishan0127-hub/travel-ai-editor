@@ -69,16 +69,30 @@ object RootTaxonomyEngine {
         val halfFaceCutRatioPostTrim: Float,
         val hasGenuineVocal: Boolean,
         val audioSceneTag: String,
-        // v22.2 4-Layer Evidence Fusion Signals (backward-compatible defaults)
+        // v22.2 + v23.0 6-Layer Probabilistic Evidence Fusion Signals (backward-compatible defaults)
         val clipTopSubjectName: String = "",
         val clipTopConfidence: Float = 0f,
-        val personSegAreaRatio: Float = 0f
+        val personSegAreaRatio: Float = 0f,
+        val clipTopDescZh: String = ""
     )
 
     fun classify5D(sig: Signals): Root5DResult {
         val lbls = sig.rawLabels.map { it.lowercase(Locale.US) }.toSet()
         val lblStr = lbls.joinToString(" ")
-        val clip = sig.clipTopSummary
+        // v23.0 Layer 1 Top-1 Sovereignty: NEVER scan concatenated Top-2/Top-3 summary equally!
+        // Only trust Top-1 dominant CLIP concept (and Top-2 ONLY if within 12% of Top-1) so a weak #3 ("串炸") or #2 ("46% 御守")
+        // NEVER overrides a decisive Top-1 ("99% 日本商店街入口鐵牌樓" or "72% 神社雙手合十虔誠參拜")!
+        val clipParts = sig.clipTopSummary.split(" · ").filter { it.isNotBlank() }
+        val clipTop1Raw = sig.clipTopDescZh.ifBlank { clipParts.firstOrNull().orEmpty() }
+        val top1Pct = Regex("\((\d+)%\)").find(clipParts.getOrNull(0).orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: (sig.clipTopConfidence * 100f).toInt()
+        val top2Part = clipParts.getOrNull(1).orEmpty()
+        val top2Pct = Regex("\((\d+)%\)").find(top2Part)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val clip = if (top2Part.isNotBlank() && top2Pct >= 60 && (top1Pct - top2Pct) <= 12) {
+            "$clipTop1Raw · $top2Part"
+        } else {
+            clipTop1Raw
+        }
         val ocr = sig.ocrText.lowercase(Locale.US)
 
         // v22.1 Word-boundary matcher at TOP of classify5D so short tokens ("cat" in "vacation",
@@ -161,10 +175,19 @@ object RootTaxonomyEngine {
         // Solves bucket-hat / mask / side-profile protagonists whose face box is < 2% yet clearly occupy the foreground!
         val clipHasSelfieOrProtagonist = clip.contains("自拍") || clip.contains("主角") || clip.contains("情侶") ||
             clip.contains("雙人") || clip.contains("合照") || clip.contains("微笑") || clip.contains("回眸") ||
+            clip.contains("參拜") || clip.contains("抽籤") || clip.contains("體驗") ||
             (clip.contains("旅人") && !clip.contains("路人"))
+        val humanPresenceScore = (
+            (if (realFgFaceRatio >= 0.020f) 0.55f else realFgFaceRatio * 20f) +
+                (if (sig.hasBodyPose) 0.28f else 0f) +
+                (if (sig.personSegAreaRatio >= 0.18f) 0.25f else sig.personSegAreaRatio) +
+                (if (hasMlHuman) 0.18f else 0f) +
+                (if (clipHasSelfieOrProtagonist) 0.30f else 0f)
+            ).coerceIn(0f, 1f)
         val hasOccludedHumanHero = !isFakeStatueOrScreenFace && !clipIsSouvenirOrDaruma && !clipIsIconicLandmarkOrWater && (
-            (clipHasSelfieOrProtagonist && (sig.hasBodyPose || hasMlHuman || sig.personSegAreaRatio >= 0.16f || realFgFaceRatio >= 0.005f)) ||
-                (sig.hasBodyPose && hasMlHuman && sig.personSegAreaRatio >= 0.22f && sig.shotScale != ShotScale.WIDE)
+            humanPresenceScore >= 0.55f ||
+                (clipHasSelfieOrProtagonist && (sig.hasBodyPose || hasMlHuman || sig.personSegAreaRatio >= 0.14f || realFgFaceRatio >= 0.005f)) ||
+                (sig.hasBodyPose && hasMlHuman && sig.personSegAreaRatio >= 0.20f && sig.shotScale != ShotScale.WIDE)
         )
 
         val isKidsFamily = (hasWord("child") || hasWord("toddler") || hasWord("baby") || hasWord("kid") ||
@@ -538,6 +561,16 @@ object RootTaxonomyEngine {
         "TRANSIT_CONNECTOR" -> "過場銜接"
         "CHAPTER_BRIDGE_INSERT" -> "章節路標"
         "CLOSER_ECHO" -> "結尾餘韻"
+        "REJECTED" -> "紅線淘汰"
+        // v23.0 Camera Grammar Chinese Labels (all 8 tags covered — zero raw English fallback!)
+        "PUSH_REVEAL" -> "推進揭幕"
+        "PAN_ORBIT" -> "橫移環繞"
+        "POV_INSERT" -> "主觀特寫"
+        "STATIC_BREATHE" -> "靜態留白"
+        "ESTABLISHING_WIDE" -> "大景定場"
+        "CLOSE_UP_DETAIL" -> "細節特寫"
+        "FOLLOW_WALK" -> "跟拍漫步"
+        "MEDIUM_ACTION" -> "中景動態"
         // Root 4
         "CLEAR_TROPICAL_BRIGHT" -> "豔陽晴日"
         "CRISP_ALPINE_DAYLIGHT" -> "清透日光"

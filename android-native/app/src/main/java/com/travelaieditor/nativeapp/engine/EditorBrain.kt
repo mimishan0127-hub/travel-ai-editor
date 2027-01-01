@@ -84,7 +84,7 @@ object EditorBrain {
         }
         val finalOut = max(inPt + effectiveMin, outPt).coerceAtMost(sourceDur)
         val rIn = ((inPt * 10f).roundToInt() / 10f).coerceIn(0f, max(0f, sourceDur - 0.1f))
-        val rOut = ((finalOut * 10f).roundToInt() / 10f).coerceIn(rIn + 0.1f, sourceDur)
+        val rOut = ((finalOut * 10f).roundToInt() / 10f).coerceIn(min(rIn + 0.1f, sourceDur), sourceDur)
         return rIn to rOut
     }
 

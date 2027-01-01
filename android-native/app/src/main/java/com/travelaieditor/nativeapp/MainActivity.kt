@@ -2371,8 +2371,12 @@ private fun ColorAndTextStudioScreen(
                                                 (latestOv.fontSizePct * zoom).coerceIn(50f, 220f)
                                             } else latestOv.fontSizePct
 
-                                            rawX = (rawX + (pan.x / stageSize.width) * 100f).coerceIn(halfWPct + 2f, 98f - halfWPct)
-                                            rawY = (rawY + (pan.y / stageSize.height) * 100f).coerceIn(halfHPct + 2f, 98f - halfHPct)
+                                            val minX = (halfWPct + 2f).coerceAtMost(48f)
+                                            val maxX = (98f - halfWPct).coerceAtLeast(minX)
+                                            val minY = (halfHPct + 2f).coerceAtMost(48f)
+                                            val maxY = (98f - halfHPct).coerceAtLeast(minY)
+                                            rawX = (rawX + (pan.x / stageSize.width) * 100f).coerceIn(minX, maxX)
+                                            rawY = (rawY + (pan.y / stageSize.height) * 100f).coerceIn(minY, maxY)
 
                                             val snapTh = 2.4f
                                             var finalX = rawX

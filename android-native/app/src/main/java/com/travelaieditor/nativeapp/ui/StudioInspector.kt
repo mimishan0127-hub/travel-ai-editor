@@ -969,7 +969,7 @@ private fun MusicFineTunePanel(
     val totalDur = max(1f, music.durationSec)
     val startPct = (plan.startOffsetSec / totalDur).coerceIn(0f, 0.96f)
     val clipSpanSec = max(5f, if (doc.totalPlaySec > 0f) doc.totalPlaySec else doc.targetDurationSec.toFloat())
-    val spanPct = (clipSpanSec / totalDur).coerceIn(0.05f, 1f - startPct)
+    val spanPct = (clipSpanSec / totalDur).coerceIn(0.04f, (1f - startPct).coerceAtLeast(0.04f))
     val dropPct = (music.dropSec / totalDur).coerceIn(0.02f, 0.98f)
 
     fun toggleAnchorAt(sec: Float) {
@@ -1203,10 +1203,11 @@ private fun MusicFineTunePanel(
                 label = "📍 在此打錨點",
                 selected = isAuditioning,
                 onClick = {
+                    val maxAnchorSec = (totalDur - 0.5f).coerceAtLeast(0.5f)
                     val curSec = if (isAuditioning) {
-                        (auditionPlayer.currentPosition / 1000f).coerceIn(0.5f, totalDur - 0.5f)
+                        (auditionPlayer.currentPosition / 1000f).coerceIn(0.5f, maxAnchorSec)
                     } else {
-                        (plan.startOffsetSec + 4f).coerceIn(0.5f, totalDur - 0.5f)
+                        (plan.startOffsetSec + 4f).coerceIn(0.5f, maxAnchorSec)
                     }
                     toggleAnchorAt(curSec)
                     vm.notify("📍 已在 ${formatSec(curSec)} 標記必切錨點！")

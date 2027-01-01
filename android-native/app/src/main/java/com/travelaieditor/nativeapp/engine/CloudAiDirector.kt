@@ -44,7 +44,7 @@ object CloudAiDirector {
             請嚴格只回傳一個 JSON 物件（不要 markdown 區塊），欄位如下：
             {
               "opening_title": "8字以內的電影感中文主標題",
-              "subtitle_line": "簡短優雅英文副標，例如 KYOTO AUTUMN · 2026",
+              "subtitle_line": "簡短優雅英文副標，例如 KYOTO AUTUMN · ${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)}",
               "location_tag": "📍 10字以內的氛圍小標",
               "ig_caption": "60字以內可直接發 IG Reels 的療癒文案加上 5 個相關 hashtag"
             }
@@ -55,6 +55,7 @@ object CloudAiDirector {
         val sampleClips = doc.clips.filter { it.thumbnail != null }.take(3)
         sampleClips.forEach { clip ->
             val bmp = clip.thumbnail ?: return@forEach
+            if (bmp.isRecycled) return@forEach
             val baos = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, 70, baos)
             val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
@@ -73,36 +74,43 @@ object CloudAiDirector {
             JSONArray().put(JSONObject().put("parts", parts))
         )
 
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$cleanKey"
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
             readTimeout = 25000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("x-goog-api-key", cleanKey)
         }
 
-        conn.outputStream.use { os ->
-            os.write(payload.toString().toByteArray(Charsets.UTF_8))
+        val code: Int
+        val body: String
+        try {
+            conn.outputStream.use { os ->
+                os.write(payload.toString().toByteArray(Charsets.UTF_8))
+            }
+            code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        } finally {
+            conn.disconnect()
         }
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        conn.disconnect()
 
         if (code !in 200..299) {
             throw IllegalStateException("Gemini API 回應 HTTP $code，請確認 API Key 與網路連線")
         }
 
         val root = JSONObject(body)
-        val rawText = root.getJSONArray("candidates")
-            .getJSONObject(0)
-            .getJSONObject("content")
-            .getJSONArray("parts")
-            .getJSONObject(0)
-            .getString("text")
-            .trim()
+        val rawText = root.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?.optJSONObject(0)
+            ?.optString("text", "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalStateException("Gemini API 未回傳有效文案內容，請稍後重試")
             .removePrefix("```json")
             .removePrefix("```")
             .removeSuffix("```")
@@ -115,7 +123,7 @@ object CloudAiDirector {
 
         CloudCopyResult(
             openingTitle = parsed.optString("opening_title", doc.projectName).ifBlank { doc.projectName },
-            subtitleLine = parsed.optString("subtitle_line", "TRAVEL DIARY · 2026"),
+            subtitleLine = parsed.optString("subtitle_line", "TRAVEL DIARY · ${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)}"),
             locationTag = parsed.optString("location_tag", "📍 收藏此刻的光影"),
             igCaption = parsed.optString("ig_caption", "")
         )

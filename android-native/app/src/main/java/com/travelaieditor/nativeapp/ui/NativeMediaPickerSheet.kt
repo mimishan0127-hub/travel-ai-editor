@@ -197,6 +197,12 @@ fun NativeVideoGalleryDialog(
     var activeBucket by remember { mutableStateOf("全部") }
     val selectedUris = remember { mutableStateListOf<Uri>() }
     val thumbCache = remember { mutableStateMapOf<Long, Bitmap?>() }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            thumbCache.values.forEach { b -> if (b != null && !b.isRecycled) runCatching { b.recycle() } }
+            thumbCache.clear()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { thumbCache.clear() }
@@ -389,7 +395,7 @@ fun NativeMusicLibraryDialog(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+            runCatching { mediaPlayer?.stop() }; runCatching { mediaPlayer?.release() }
             mediaPlayer = null
         }
     }
@@ -413,12 +419,12 @@ fun NativeMusicLibraryDialog(
 
     fun toggleAudition(entry: DeviceAudioEntry) {
         if (playingId == entry.id) {
-            runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+            runCatching { mediaPlayer?.stop() }; runCatching { mediaPlayer?.release() }
             mediaPlayer = null
             playingId = -1L
             return
         }
-        runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+        runCatching { mediaPlayer?.stop() }; runCatching { mediaPlayer?.release() }
         mediaPlayer = runCatching {
             MediaPlayer().apply {
                 setDataSource(ctx, entry.uri)
@@ -523,7 +529,7 @@ fun NativeMusicLibraryDialog(
                                     label = "選用",
                                     selected = true,
                                     onClick = {
-                                        runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+                                        runCatching { mediaPlayer?.stop() }; runCatching { mediaPlayer?.release() }
                                         mediaPlayer = null
                                         onConfirm(tr.uri)
                                         onDismiss()
@@ -539,7 +545,7 @@ fun NativeMusicLibraryDialog(
                         text = if (selectedUris.isEmpty()) "請點選最多 $maxSelect 首配樂" else "✓ 確認匯入 ${selectedUris.size} 首並 AI 排序",
                         onClick = {
                             if (selectedUris.isNotEmpty()) {
-                                runCatching { mediaPlayer?.stop(); mediaPlayer?.release() }
+                                runCatching { mediaPlayer?.stop() }; runCatching { mediaPlayer?.release() }
                                 mediaPlayer = null
                                 onConfirmMulti?.invoke(selectedUris.toList())
                                 onDismiss()

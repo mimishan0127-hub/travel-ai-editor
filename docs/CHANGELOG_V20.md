@@ -125,3 +125,17 @@
 
 32. **`docs/ANTIGRAVITY_HANDOFF_V20.md`** — Full architecture spec, non-negotiable invariants, OPPO Find X8 rules, and subsystem map for Google Antigravity.
 33. **`docs/CHANGELOG_V20.md`** — Complete file-by-file v20.0 upgrade log.
+
+---
+
+## Wave D (v21.0) — 5-Round Full-Codebase Carpet-Scan Deep Hardening (14 Files)
+
+- **`engine/OnDeviceVisionAI.kt`**: Added missing `kotlinx.coroutines.sync.withLock` import for per-detector ML Kit mutexes.
+- **`engine/EnvelopeAudioProcessor.kt`**: Enforced complete multi-channel PCM frame alignment, clamped `gain` (`0f..4f`), guarded inverted/NaN sidechain ducking windows, and added `NaN`/`Infinity` protection before the soft-knee limiter.
+- **`engine/CloudAiDirector.kt`**: Added `!bmp.isRecycled` guard, moved Gemini API key from query string to `x-goog-api-key` header, guaranteed `conn.disconnect()` in `finally`, replaced unsafe JSON calls with `opt*` + clear error message, and replaced hardcoded `2026` with dynamic current year.
+- **`engine/DirectorFeasibilityEngine.kt`**: Cached `computeInventory()` once per `evaluateAllDurations()` / `recommendThreeGoldenPlans()` call (10× faster UI recomposition), enabled `0%`/`100%` people bias in 1-tap fix for pure-scenery or pure-people trips, and enforced strictly distinct `short < med < long` golden plan cards.
+- **`engine/DraftStore.kt`**: Persisted and restored `TimelineDoc.tripRegionOverride` and `MusicItem.musicGenreHint` across app restarts.
+- **`engine/VideoExporter.kt`**: Tracked and recycled all per-clip `prevTailBmp` (up to 33 MB each at 4K) and `subBmp` Bitmaps plus temporary `card_*.png` cache files inside `releaseOwnedExportAssets()` on export completion or error.
+- **`engine/AudioMixerStudioEngine.kt`**: Cleaned up orphaned `IS_PENDING = 1` MediaStore entries if MP3 write fails.
+- **`ui/NativeMediaPickerSheet.kt`**: Recycled `thumbCache` Bitmaps on `DisposableEffect` dispose to eliminate gallery-scroll OOM and split `mediaPlayer?.stop()` / `mediaPlayer?.release()` into independent `runCatching` blocks.
+- **`MainActivity.kt`, `engine/BeatCutPlannerV7.kt`, `engine/EditorBrain.kt`, `ui/StudioInspector.kt`, `ui/AudioStudioBottomSheet.kt`, `ui/StudioModals.kt`**: Eliminated 9 runtime `IllegalArgumentException` empty-range `coerceIn` crash sites (including text overlay zoom-drag, `startPct > 0.95f` music bar, short `<5s` audio clips, and short video trims) and upgraded manual beat-snap trim rounding in `StudioModals.kt` from 100ms truncation to 1ms exact precision (`roundToInt() / 1000f`).

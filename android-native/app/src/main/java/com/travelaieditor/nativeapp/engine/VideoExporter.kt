@@ -169,6 +169,17 @@ object VideoExporter {
         val totalFilmSec = effClipDursSec.sum().coerceAtLeast(1f)
         // SINGLE shared reusable work canvas across ALL clips (prevents 800MB+ OOM on 4K 25-clip exports!)
         var sharedAnimWorkBmp: android.graphics.Bitmap? = null
+        val ownedBitmaps = mutableListOf<android.graphics.Bitmap>()
+        val tempCardFiles = mutableListOf<File>()
+        fun releaseOwnedExportAssets() {
+            overlayBmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
+            sharedAnimWorkBmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
+            sharedAnimWorkBmp = null
+            ownedBitmaps.forEach { b -> if (!b.isRecycled) runCatching { b.recycle() } }
+            ownedBitmaps.clear()
+            tempCardFiles.forEach { f -> runCatching { f.delete() } }
+            tempCardFiles.clear()
+        }
         fun obtainSharedAnimBmp(): android.graphics.Bitmap {
             val cur = sharedAnimWorkBmp
             if (cur != null && !cur.isRecycled) return cur
@@ -185,6 +196,7 @@ object VideoExporter {
 
             val mediaItem = if (isStaticCard) {
                 val cardFile = renderSolidOrGradientCardPng(context, clip, doc, outW, outH, cleanNoText)
+                tempCardFiles.add(cardFile)
                 MediaItem.Builder().setUri(Uri.fromFile(cardFile)).build()
             } else if (isCustomImage) {
                 MediaItem.Builder().setUri(clip.uri).build()
@@ -288,7 +300,7 @@ object VideoExporter {
                         transitionInId = transIn,
                         transitionOutId = transOut,
                         kenBurnsEnabled = doc.kenBurnsEnabled,
-                        prevTailBitmap = prevTailBmp,
+                        prevTailBitmap = prevTailBmp?.also { ownedBitmaps.add(it) },
                         baseZoom = safeBaseZoom,
                         panX = safePanX,
                         panEndX = safePanEndX,
@@ -371,6 +383,7 @@ object VideoExporter {
                 )
                 val subBmp = TextOverlayRenderer.renderOverlaysBitmap(context, listOf(subLayer), outW, outH)
                 if (subBmp != null) {
+                    ownedBitmaps.add(subBmp)
                     perClipVideoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(BitmapOverlay.createStaticBitmapOverlay(subBmp))))
                 }
             }
@@ -540,9 +553,7 @@ object VideoExporter {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     finished = true
                     activeTransformer = null
-                    overlayBmp?.let { if (!it.isRecycled) it.recycle() }
-                    sharedAnimWorkBmp?.let { if (!it.isRecycled) it.recycle() }
-                    sharedAnimWorkBmp = null
+                    releaseOwnedExportAssets()
                     if (cancelRequested) {
                         ExportForegroundService.stop(context)
                         tempFile.delete()
@@ -581,9 +592,7 @@ object VideoExporter {
                 ) {
                     finished = true
                     activeTransformer = null
-                    overlayBmp?.let { if (!it.isRecycled) it.recycle() }
-                    sharedAnimWorkBmp?.let { if (!it.isRecycled) it.recycle() }
-                    sharedAnimWorkBmp = null
+                    releaseOwnedExportAssets()
                     ExportForegroundService.stop(context)
                     tempFile.delete()
                     if (cancelRequested) {

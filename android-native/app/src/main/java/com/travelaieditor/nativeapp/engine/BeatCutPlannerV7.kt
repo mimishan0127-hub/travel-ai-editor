@@ -526,7 +526,7 @@ object BeatCutPlannerV7 {
             val hasValidSafeWindow = c.stableOutSec > c.stableInSec + 0.5f && c.stableOutSec <= c.sourceDurationSec + 0.05f
             val fitsSafeWindow = hasValidSafeWindow && (c.stableOutSec - c.stableInSec) >= desiredRawSpan
             val safeLo = if (fitsSafeWindow) c.stableInSec.coerceIn(0f, c.sourceDurationSec) else 0f
-            val safeHi = if (fitsSafeWindow) c.stableOutSec.coerceIn(safeLo + 0.5f, c.sourceDurationSec) else c.sourceDurationSec
+            val safeHi = if (fitsSafeWindow) c.stableOutSec.coerceIn(min(safeLo + 0.5f, c.sourceDurationSec), c.sourceDurationSec) else c.sourceDurationSec
 
             // Protect both Golden Core [coreStartSec..coreEndSec] and Action Hold Completion [actionHoldEndSec]
             val protectedEnd = max(c.coreEndSec, c.actionHoldEndSec).coerceIn(safeLo, safeHi)

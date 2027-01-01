@@ -172,7 +172,7 @@ fun AudioStudioBottomSheet(
                             if (tracks.isNotEmpty()) {
                                 tracks = tracks.map { t ->
                                     val dur = t.musicItem.durationSec.coerceAtLeast(1f)
-                                    val span = perTrackSec.coerceIn(5f, dur)
+                                    val span = perTrackSec.coerceIn(minOf(5f, dur), dur)
                                     val newEnd = (t.startSec + span).coerceAtMost(dur)
                                     val newStart = (newEnd - span).coerceAtLeast(0f)
                                     t.copy(startSec = newStart, endSec = newEnd)

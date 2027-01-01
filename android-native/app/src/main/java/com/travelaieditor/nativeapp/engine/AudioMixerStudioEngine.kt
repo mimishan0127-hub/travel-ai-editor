@@ -463,11 +463,17 @@ object AudioMixerStudioEngine {
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            context.contentResolver.openOutputStream(uri)?.use { it.write(mp3Bytes) }
-            values.clear()
-            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-            context.contentResolver.update(uri, values, null, null)
-            uri
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(mp3Bytes) }
+                    ?: throw java.io.IOException("Failed to open audio output stream")
+                values.clear()
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                context.contentResolver.update(uri, values, null, null)
+                uri
+            } catch (e: Exception) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw e
+            }
         } else {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "TravelAIStudio").apply { mkdirs() }
             val file = File(dir, fileName)

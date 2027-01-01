@@ -468,10 +468,11 @@ fun ClipTrimBottomSheet(
                             val snapTarget = nearbyCues.minByOrNull { kotlin.math.abs(it.first - candEndT) }
                             if (snapTarget != null && kotlin.math.abs(snapTarget.first - candEndT) <= 0.22f) {
                                 val snappedDur = (snapTarget.first - clipStartInTimelineSec) * clip.speed.coerceAtLeast(0.5f)
-                                nextOut = (clip.inSec + snappedDur).coerceIn(clip.inSec + 0.5f, maxDur)
+                                nextOut = (clip.inSec + snappedDur).coerceIn(min(clip.inSec + 0.5f, maxDur), maxDur)
                             }
                         }
-                        onUpdateClip(clip.copy(outSec = (nextOut * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
+                        val roundedOut = if (autoBeatSnap) (nextOut * 1000f).roundToInt() / 1000f else (nextOut * 10f).toInt() / 10f
+                        onUpdateClip(clip.copy(outSec = roundedOut, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                     },
                     valueRange = outMin..outMax,
                     colors = SliderDefaults.colors(thumbColor = BlueAccent, activeTrackColor = BlueAccent)
@@ -521,8 +522,8 @@ fun ClipTrimBottomSheet(
                                     selected = active,
                                     onClick = {
                                         val wantRaw = (cueT - clipStartInTimelineSec) * clip.speed.coerceAtLeast(0.5f)
-                                        val snappedOut = (clip.inSec + wantRaw).coerceIn(clip.inSec + 0.5f, maxDur)
-                                        onUpdateClip(clip.copy(outSec = (snappedOut * 10f).toInt() / 10f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
+                                        val snappedOut = (clip.inSec + wantRaw).coerceIn(min(clip.inSec + 0.5f, maxDur), maxDur)
+                                        onUpdateClip(clip.copy(outSec = (snappedOut * 1000f).roundToInt() / 1000f, locked = true, lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER))
                                     },
                                     accentColor = if (cueLabel.contains("頓點") || cueLabel.contains("轉折")) AmberAccent else TealAccent
                                 )

@@ -107,9 +107,10 @@ object DirectorFeasibilityEngine {
         peopleFocusBias: Float,
         highlightOrderBias: Float,
         pacingDensity: PacingDensity = PacingDensity.BALANCED,
-        musicItem: MusicItem? = null
+        musicItem: MusicItem? = null,
+        precomputedInv: SupplyInventory? = null
     ): DurationFeasibility {
-        val inv = computeInventory(selects, musicItem)
+        val inv = precomputedInv ?: computeInventory(selects, musicItem)
         val t = targetSec.toFloat().coerceAtLeast(10f)
         val pplFrac = peopleFocusBias.coerceIn(0f, 1f)
         val scFrac = 1f - pplFrac
@@ -163,7 +164,13 @@ object DirectorFeasibilityEngine {
 
         // Compute smart 1-tap recommendation when ORANGE or RED
         val balancedPeopleBias = if (inv.totalHeroSec > 1f) {
-            ((inv.cleanPeopleHeroSec / inv.totalHeroSec) * 10f).roundToInt().coerceIn(2, 8) / 10f
+            val rawStep = ((inv.cleanPeopleHeroSec / inv.totalHeroSec) * 10f).roundToInt()
+            val clamped = when {
+                inv.cleanPeopleHeroSec <= 0.5f -> 0
+                inv.cleanSceneryHeroSec <= 0.5f -> 10
+                else -> rawStep.coerceIn(1, 9)
+            }
+            clamped / 10f
         } else 0.5f
         val bestOrder = if (targetSec >= 120 && highlightOrderBias < 0.5f) 0.5f else highlightOrderBias
         val safeMaxDur = listOf(15, 30, 60, 90, 120, 180, 240, 300)
@@ -211,29 +218,40 @@ object DirectorFeasibilityEngine {
         highlightOrderBias: Float,
         pacingDensity: PacingDensity = PacingDensity.BALANCED,
         musicItem: MusicItem? = null
-    ): Map<Int, DurationFeasibility> = durations.associateWith { d ->
-        evaluateDuration(selects, d, peopleFocusBias, highlightOrderBias, pacingDensity, musicItem)
+    ): Map<Int, DurationFeasibility> {
+        val sharedInv = computeInventory(selects, musicItem)
+        return durations.associateWith { d ->
+            evaluateDuration(selects, d, peopleFocusBias, highlightOrderBias, pacingDensity, musicItem, precomputedInv = sharedInv)
+        }
     }
 
     fun recommendThreeGoldenPlans(selects: List<SelectClip>, musicItem: MusicItem?): List<GoldenPlanCard> {
         val inv = computeInventory(selects, musicItem)
         val natPpl = if (inv.totalHeroSec > 1f) {
-            ((inv.cleanPeopleHeroSec / inv.totalHeroSec) * 10f).roundToInt().coerceIn(2, 8) / 10f
+            val rawStep = ((inv.cleanPeopleHeroSec / inv.totalHeroSec) * 10f).roundToInt()
+            when {
+                inv.cleanPeopleHeroSec <= 0.5f -> 0f
+                inv.cleanSceneryHeroSec <= 0.5f -> 1f
+                else -> rawStep.coerceIn(1, 9) / 10f
+            }
         } else 0.5f
         val shortDur = if (inv.totalHeroSec >= 40f) 30 else 15
         val medDur = when {
             inv.totalHeroSec >= 115f -> 120
             inv.totalHeroSec >= 60f -> 60
-            else -> 30
+            shortDur < 30 -> 30
+            else -> 45
         }
         val longDur = when {
             inv.totalWithRemineSec >= 175f -> 180
-            inv.totalWithRemineSec >= 115f -> 120
-            else -> 60
+            inv.totalWithRemineSec >= 115f && medDur < 120 -> 120
+            medDur < 60 -> 60
+            medDur < 90 -> 90
+            else -> 180
         }
-        val shortEval = evaluateDuration(selects, shortDur, natPpl, 1.0f, PacingDensity.BALANCED, musicItem)
-        val medEval = evaluateDuration(selects, medDur, natPpl, 0.5f, PacingDensity.BALANCED, musicItem)
-        val longEval = evaluateDuration(selects, longDur, natPpl, 0.5f, PacingDensity.BALANCED, musicItem)
+        val shortEval = evaluateDuration(selects, shortDur, natPpl, 1.0f, PacingDensity.BALANCED, musicItem, precomputedInv = inv)
+        val medEval = evaluateDuration(selects, medDur, natPpl, 0.5f, PacingDensity.BALANCED, musicItem, precomputedInv = inv)
+        val longEval = evaluateDuration(selects, longDur, natPpl, 0.5f, PacingDensity.BALANCED, musicItem, precomputedInv = inv)
         return listOf(
             GoldenPlanCard("${shortEval.light.icon} ${formatDur(shortDur)} 精華爆款", "100% 一軍神畫面・${shortEval.light.labelZh}", shortEval.light, shortDur, natPpl, 1.0f),
             GoldenPlanCard("${medEval.light.icon} ${formatDur(medDur)} 完整故事", "智慧順敘・風景${((1f - natPpl) * 100).toInt()}%", medEval.light, medDur, natPpl, 0.5f),

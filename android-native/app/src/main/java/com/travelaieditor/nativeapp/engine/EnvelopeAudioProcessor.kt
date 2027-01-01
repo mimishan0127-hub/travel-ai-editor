@@ -64,12 +64,14 @@ class EnvelopeAudioProcessor(
         val hpAlpha = rc / (rc + dt)
         val out = replaceOutputBuffer(size)
 
+        val safeGain = if (gain.isFinite()) gain.coerceIn(0f, 4f) else 1f
+        val frameBytes = channels * 2
         var i = pos
-        while (i + 1 < limit) {
+        while (i + frameBytes <= limit) {
             val frameIdx = processedFrames
             val tSec = frameIdx / sampleRate
 
-            var env = gain
+            var env = safeGain
             if (effFadeIn > 0.01f && tSec < effFadeIn) {
                 val r = (tSec / effFadeIn).coerceIn(0f, 1f)
                 env *= r * (2f - r) // Smooth ease-out fade-in
@@ -88,6 +90,7 @@ class EnvelopeAudioProcessor(
                 for (w in duckWindows) {
                     val s = w.first
                     val e = w.second
+                    if (!s.isFinite() || !e.isFinite() || e <= s) continue
                     when {
                         tSec in s..e -> duckMul = min(duckMul, duckAttenuation)
                         tSec in (s - 0.30f)..s -> {
@@ -116,6 +119,7 @@ class EnvelopeAudioProcessor(
                     y
                 } else rawSample
                 var v = filtered * env
+                if (!v.isFinite()) v = 0f
                 // Soft-knee limiter above 29200 (~-1 dBTP) to prevent harsh digital clipping
                 val knee = 29200f
                 if (v > knee) v = knee + (v - knee) / (1f + (v - knee) / 3500f)

@@ -205,6 +205,7 @@ object DraftStore {
                     put("dropSec", m.dropSec.toDouble())
                     put("beats", JSONArray(m.beats.take(1500).map { it.toDouble() }))
                     put("energyCurve", JSONArray(m.energyCurve.take(1200).map { it.toDouble() }))
+                    put("musicGenreHint", m.musicGenreHint)
                     put("tempoDensityCurve", JSONArray(m.tempoDensityCurve.take(1200).map { it.toDouble() }))
                     put("tensionCurve", JSONArray(m.tensionCurve.take(1200).map { it.toDouble() }))
                     val tArr = JSONArray()
@@ -421,6 +422,7 @@ object DraftStore {
 
             val tl = JSONObject().apply {
                 put("projectName", timeline.projectName)
+                put("tripRegionOverride", timeline.tripRegionOverride)
                 put("theme", timeline.theme.name)
                 put("aspectRatio", timeline.aspectRatio.name)
                 put("targetDurationSec", timeline.targetDurationSec)
@@ -754,6 +756,7 @@ object DraftStore {
                         dropSec = o.optDouble("dropSec", 20.0).toFloat(),
                         beats = beats,
                         energyCurve = curve,
+                        musicGenreHint = o.optString("musicGenreHint", ""),
                         tempoDensityCurve = tdCurve,
                         tensionCurve = tsCurve,
                         transients = transients,
@@ -1095,6 +1098,7 @@ object DraftStore {
 
             val timeline = TimelineDoc(
                 projectName = tlObj.optString("projectName", "我的旅遊影片"),
+                tripRegionOverride = tlObj.optString("tripRegionOverride", ""),
                 theme = runCatching { ContentTheme.valueOf(tlObj.optString("theme", "TRAVEL_VLOG")) }.getOrDefault(ContentTheme.TRAVEL_VLOG),
                 aspectRatio = runCatching { AspectRatioMode.valueOf(tlObj.optString("aspectRatio", "PORTRAIT_9_16")) }.getOrDefault(AspectRatioMode.PORTRAIT_9_16),
                 targetDurationSec = tlObj.optInt("targetDurationSec", 45),

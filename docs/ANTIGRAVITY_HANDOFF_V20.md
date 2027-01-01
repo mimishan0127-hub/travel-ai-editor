@@ -183,3 +183,20 @@
 - **Obsidian Cinema Pro UI Redesign**:
   - Neutral Carbon OLED palette (`#08080A` / `#101014` / `#16161C` / `#1C1C23`) with `0.6dp` hairline borders, converged calm 6D capsules, and Obsidian Floating Dock — 100% of existing buttons/options preserved.
 - **Next Planned Wave (v23.1.0)**: Wave 2 Export GPU/Audio modules (#1 Hard-Cut Micro-Punch, #2 Auto Horizon Leveler, #3 Scene-Boundary Pre-Lap Audio, #4 Cross-Clip Exposure/WB Bridge, #7 Smooth Auto-Reframe 16:9↔9:16, #8 Adaptive Voice Isolation & De-Wind DSP).
+
+
+---
+
+## Wave K — v23.1.0 (2027-01-01): Director Soul Brain + Anti-False-Kill Grading + 8 Deep Bug Fixes + Minimalist Director Desk & Hidden Field Guide
+
+- **Version**: `versionCode = 231`, `versionName = "23.1.0"`, `CACHE_SCHEMA_VERSION = 231`.
+- **Director Soul Brain & Anti-False-Kill Grading**:
+  - `ChapterStoryPlanner.kt`: Removed Rule-of-Thirds `focusX` edge-crop penalty (`faceCroppedRatio >= 0.50f` only), removed `MASK_WALK` & walking-vlog false-kill from `hasNegativePersonBehavior()`, relaxed `harshSideYaw` (`32°→52°`) & `isOversizedBigHead` (`0.11→0.22`). Added `computeCognitiveReadSec()` (Visual Cognitive Load Budget) and `isUnbrokenMagicMoment()` (Unbroken Magic Moment Lock).
+  - `SelfReviewEngineV7.kt`: Fixed `DUP 0/10` root cause by adding Cinematic Coverage Exemption (`shotScale` or `subjectType` shift across different video files is no longer penalized as duplicate); added `buildHumanDirectorNote()` for human-readable 3-Soul Director Commentary.
+  - `BeatCutPlannerV7.kt`: Lowered long-edit stretch threshold from `110s` to `80s` to cleanly support 90s films.
+  - `RootTaxonomyEngine.kt`: Landmark > Arcade > Road sovereignty (`鐵牌樓/通天閣/新世界鐵塔` → `ARCHITECTURE_LANDMARK`) and Back-View Single Source of Truth (`hasBackViewPose` → `PROTAGONIST_BACK_TRACK`).
+  - `AnalysisCacheStore.kt`: Persisted `mustInclude`, `isMemoryLocked`, `dayIndex`, `sceneGroupId`.
+  - `MediaAnalyzer.kt`: Clean-frame thumbnail picker from `microSamples` avoids blurry/cropped frames.
+- **Minimalist Director Desk + Hidden Field Guide**:
+  - `StudioInspector.kt`: Symmetrical 4-column quick duration bar (`30s/60s/90s/2分`), equal-width `Auto-Remix` & `20ms 重算對拍`, symmetrical 2-column Pro Toggle Grid, zero truncated labels (`嚴格順敘 / 智慧順敘 / 極致高光`).
+  - `StudioModals.kt` + `StudioViewModel.kt` + `MainActivity.kt`: Added `DirectorFieldGuideSheet` (`📖 說明書` button with 3 one-tap Golden Recipes: 招牌日本旅拍 / 30s 高燃 Reels / 90s 療癒電影 + full glossary + SABCTX cheat sheet), wired `👑 封面` (`pickTopCoverCandidates`) and `🥁 ±1 拍` (`nudgeClipByBeat`), aligned top bar `↩/↪` to `32.dp`, upgraded sticky action bar to Obsidian Carbon Glass with `104.dp` bottom scroll clearance.

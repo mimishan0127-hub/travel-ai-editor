@@ -389,7 +389,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v23.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v23.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -404,10 +404,26 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (state.canUndo) {
-                        StudioPill(label = "↩", selected = false, onClick = { vm.undoTimeline() })
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ElevBg)
+                                .border(0.6.dp, BorderCol, RoundedCornerShape(10.dp))
+                                .clickable { vm.undoTimeline() },
+                            contentAlignment = Alignment.Center
+                        ) { Text("↩", fontSize = 14.sp, color = TextPrimary) }
                     }
                     if (state.canRedo) {
-                        StudioPill(label = "↪", selected = false, onClick = { vm.redoTimeline() })
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ElevBg)
+                                .border(0.6.dp, BorderCol, RoundedCornerShape(10.dp))
+                                .clickable { vm.redoTimeline() },
+                            contentAlignment = Alignment.Center
+                        ) { Text("↪", fontSize = 14.sp, color = TextPrimary) }
                     }
                     val topCtx = LocalContext.current
                     val lvl = remember(state.aestheticSummary) { AestheticMemory.getGrowthProfile(topCtx).level }
@@ -1315,11 +1331,20 @@ private fun DirectorTimelineScreen(
                     color = MutedText
                 )
             }
+            var guideOpen by remember { mutableStateOf(false) }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioPill(label = "📖 說明書", selected = false, onClick = { guideOpen = true }, accentColor = AmberAccent)
                 if (doc.clips.isNotEmpty()) {
-                    StudioPill(label = "▶ 預覽", selected = true, onClick = onOpenFullPreview, accentColor = TealAccent)
-                    StudioPill(label = "🎨 調色字卡 →", selected = false, onClick = onGoGrading)
+                    StudioPill(label = "🎨 調色 →", selected = false, onClick = onGoGrading)
                 }
+            }
+            if (guideOpen) {
+                com.travelaieditor.nativeapp.ui.DirectorFieldGuideSheet(
+                    onApplySignature = { vm.applySignatureTravelRecipe() },
+                    onApplyReels = { vm.applyReelsHighEnergyRecipe() },
+                    onApplyHealing = { vm.applyCinematicHealingRecipe() },
+                    onDismiss = { guideOpen = false }
+                )
             }
         }
 
@@ -1335,6 +1360,20 @@ private fun DirectorTimelineScreen(
             ) {
                 Text("🎞️ 時間軸", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    StudioPill(
+                        label = "👑 封面",
+                        selected = false,
+                        onClick = {
+                            val topCovers = com.travelaieditor.nativeapp.engine.EditorBrain.pickTopCoverCandidates(state.selects, 3)
+                            if (topCovers.isEmpty()) {
+                                vm.notify("請先匯入並分析素材")
+                            } else {
+                                val names = topCovers.mapIndexed { idx, s -> "#${idx + 1} ${s.subClusterTag.ifBlank { s.displayName.take(10) }} (NIMA ${"%.1f".format(s.nimaScore10)})" }.joinToString(" · ")
+                                vm.notify("👑 推薦封面 Top 3：$names")
+                            }
+                        },
+                        accentColor = AmberAccent
+                    )
                     StudioPill(label = "＋色片", selected = false, onClick = { customCardOpen = true }, accentColor = AmberAccent)
                     StudioPill(label = "＋補鏡", selected = true, onClick = { addClipOpen = true }, accentColor = BlueAccent)
                     if (doc.directorNote.isNotBlank()) {
@@ -1798,17 +1837,39 @@ private fun DirectorTimelineScreen(
                 }
             }
         }
+        if (state.selectedClipIdx in doc.clips.indices) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StudioPill(
+                    label = "🥁 選中鏡 -1 拍",
+                    selected = false,
+                    onClick = { vm.nudgeClipByBeat(state.selectedClipIdx, -1) },
+                    accentColor = BlueAccent,
+                    modifier = Modifier.weight(1f)
+                )
+                StudioPill(
+                    label = "🥁 選中鏡 +1 拍",
+                    selected = false,
+                    onClick = { vm.nudgeClipByBeat(state.selectedClipIdx, 1) },
+                    accentColor = TealAccent,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(104.dp))
         }
 
-        // Sticky Glass Bottom Action Bar (Always 1-tap access to AI Review, Variation & Full Preview!)
+        // v23.1 Sticky Obsidian Frosted Action Bar (No Overlap + Carbon Glass!)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xEE101622))
-                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+                .background(Color(0xEE0D0D12))
+                .border(0.6.dp, BorderStrong, RoundedCornerShape(16.dp))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically

@@ -282,7 +282,7 @@ object BeatCutPlannerV7 {
             } else cl.sourceDurationSec
             min(5.2f, avail / cl.speed.coerceAtLeast(0.5f)).toDouble()
         }.toFloat()
-        val needLongEditStretch = (n * 4.8f < targetSec) || (targetSec >= 110f && totalStdSafeSec < targetSec * 1.12f)
+        val needLongEditStretch = (n * 4.8f < targetSec) || (targetSec >= 80f && totalStdSafeSec < targetSec * 1.15f)
         val minDurs = FloatArray(n)
         val maxDurs = FloatArray(n)
         for (i in 0 until n) {

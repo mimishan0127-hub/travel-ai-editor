@@ -248,15 +248,17 @@ object ChapterStoryPlanner {
      * - Oversized Big-Head: faceAreaRatio >= 0.11 (capped at A with genuine smile, B without smile!)
      * - Negative Behavior: phone-gazing, masked walk, awkward/closed-eyes, harsh side-yaw >= 32 deg without smile
      */
+    // v23.1 Anti-False-Kill Context-Aware Framing: protects Rule-of-Thirds vlog framing (no focusX edge penalty!)
     fun isSevereFaceOrHeadCrop(c: SelectClip): Boolean {
         if (!c.isTruePersonShot()) return false
-        val edgeCropped = c.faceCroppedRatio >= 0.45f || (c.faceAreaRatio >= 0.03f && (c.focusX < 0.22f || c.focusX > 0.78f))
-        val headCut = c.headCutRatio >= 0.45f || (c.faceAreaRatio >= 0.03f && c.subjectTopY < 0.04f)
+        val edgeCropped = c.faceCroppedRatio >= 0.50f
+        val headCut = c.headCutRatio >= 0.50f || (c.faceAreaRatio >= 0.05f && c.subjectTopY < 0.025f)
         return edgeCropped || headCut
     }
 
+    // v23.1 Relaxed Big-Head threshold (0.22f) so natural DJI Pocket 3 handheld vlogging is never falsely capped!
     fun isOversizedBigHead(c: SelectClip): Boolean =
-        c.isTruePersonShot() && c.faceAreaRatio >= 0.11f
+        c.isTruePersonShot() && c.faceAreaRatio >= 0.22f
 
     fun hasGenuinePersonSmile(c: SelectClip): Boolean =
         c.faceExpressionLabel.contains("微笑") || c.faceExpressionLabel.contains("大笑") ||
@@ -264,15 +266,36 @@ object ChapterStoryPlanner {
             c.clipTopSummary.substringBefore("·").contains("微笑看鏡頭") ||
             c.clipTopSummary.substringBefore("·").contains("甜蜜合照")
 
+    // v23.1 Anti-False-Kill: Winter masks (MASK_WALK) & natural walking vlogs are NEVER defects!
     fun hasNegativePersonBehavior(c: SelectClip): Boolean {
         if (!c.isTruePersonShot()) return false
         val topConcept = c.clipTopSummary.substringBefore("·")
         val lookingAtPhone = topConcept.contains("低頭看手機")
-        val casualWalkSelfie = topConcept.contains("邊走邊拍") && !hasGenuinePersonSmile(c)
-        val harshSideYaw = abs(c.headYawDeg) >= 32f && !hasGenuinePersonSmile(c)
-        return c.personBehaviorTag == "MASK_WALK" || c.isAwkwardExpr ||
-            c.faceExpressionLabel.contains("閉眼") || lookingAtPhone || casualWalkSelfie || harshSideYaw
+        val harshSideYaw = abs(c.headYawDeg) >= 52f && !hasGenuinePersonSmile(c) && c.foregroundFaceCount <= 1
+        return c.isAwkwardExpr ||
+            c.faceExpressionLabel.contains("閉眼") || lookingAtPhone || harshSideYaw
     }
+
+    /**
+     * v23.1 Director Soul Brain — Visual Cognitive Load Budget (Eye-Scan Completion Time):
+     * Estimates how long the human eye needs to absorb dense signage, wide landmarks, or duo expressions.
+     */
+    fun computeCognitiveReadSec(c: SelectClip): Float {
+        var sec = 1.65f
+        if (c.detectedSignText.length >= 4) sec += 0.75f
+        if (c.shotScale == ShotScale.WIDE) sec += 0.65f
+        if (c.foregroundFaceCount >= 2 || c.root1Entity == "PROTAGONIST_COUPLE") sec += 0.45f
+        if (c.emotionalEnergy >= 0.75f && c.hasActionPose) sec += 0.55f
+        return sec.coerceIn(1.35f, 4.20f)
+    }
+
+    /**
+     * v23.1 Director Soul Brain — Unbroken Magic Moment Lock (Anti-Overediting Restraint):
+     * Protects continuous high-energy action hero takes (e.g. running across Kamogawa stepping stones) from premature chopping.
+     */
+    fun isUnbrokenMagicMoment(c: SelectClip): Boolean =
+        c.durationSec >= 3.2f && !isSevereFaceOrHeadCrop(c) && !hasNegativePersonBehavior(c) &&
+            c.emotionalEnergy >= 0.72f && (c.hasActionPose || c.trajectoryType == "REVEAL_ARC" || c.root2Activity == "PLAYFUL_INTERACTION")
 
     /**
      * v16.3 Single-Clip 6-Grade Classifier (S/A/B/C/T/X) with 4 Hard Person Framing Redlines

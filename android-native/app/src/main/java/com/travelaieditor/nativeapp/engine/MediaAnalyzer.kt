@@ -138,7 +138,8 @@ object MediaAnalyzer {
                 val cached = AnalysisCacheStore.loadVideoCache(context, fp, uri, name)
                 if (cached != null && cached.second.isNotEmpty()) {
                     val hydrated = cached.second.map { sl ->
-                        val tsUs = (sl.peakSec * 1_000_000L).toLong().coerceAtLeast(100_000L)
+                        val cleanSampleT = sl.microSamples.filter { !it.faceCropped && !it.headCut && !it.halfFaceCut && it.luma in 0.12f..0.92f }.maxByOrNull { it.appeal }?.tSec ?: sl.peakSec
+                        val tsUs = (cleanSampleT * 1_000_000L).toLong().coerceAtLeast(100_000L)
                         val th = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
                             mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST, 320, 320)
                                 ?: mmr.getScaledFrameAtTime(tsUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
@@ -1526,7 +1527,7 @@ object MediaAnalyzer {
                     if (cal.trimmedTailBadSec >= 0.25f) add("✂️自動削去結尾 ${"%.1f".format(cal.trimmedTailBadSec)}s 切頭/貼邊")
                 }.joinToString(" · ")
                 val v163Notebook = buildString {
-                    append("v22.0 六維全能審片 Stage1(0.5s·512px)+Stage3(0.25s×${s3Count}幀全MLKit)+Stage4(0.10s×${microSamples.size}幀共幀零重解·20幀CLIP·3幀6輔模型)｜")
+                    append("v23.1 導演靈魂大腦 Stage1(0.5s·512px)+Stage3(0.25s×${s3Count}幀全MLKit)+Stage4(0.10s×${microSamples.size}幀共幀零重解·20幀CLIP·3幀6輔模型)｜")
                     append("5D：${RootTaxonomyEngine.labelZh(root5d.root1Entity)} / ${RootTaxonomyEngine.labelZh(root5d.root2Activity)} / ${RootTaxonomyEngine.labelZh(root5d.root3Place)} / ${RootTaxonomyEngine.labelZh(root5d.root4Climate)} / ${RootTaxonomyEngine.labelZh(root5d.root5Intent)}｜")
                     append("人物佔比 ${fgPersonPct}% · 景物 ${sceneryPct}%｜")
                     append(if (trimNote.isNotBlank()) trimNote else if (severeFramingDefect) "⛔修邊後仍嚴重切頭/半臉紅線淘汰" else if (postTrimFaceCroppedRatio >= 0.25f || postTrimHeadCutRatio >= 0.25f) "⚠️中度切臉/切頭降權" else "✅全段構圖正常居中")

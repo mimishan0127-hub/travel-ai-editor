@@ -429,7 +429,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     autoSaveDraft()
-                    notify("✨ v23.0 六維全能 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
+                    notify("✨ v23.1 導演靈魂大腦 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
                 } else {
                     // User switched to another project mid-analysis: commit strictly to original targetDraftId!
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -878,6 +878,73 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * v23.0 Unified Clip DNA Module #9: 1-Click 15s / 30s / 60s Variant Generator from Cache.
      */
+    /**
+     * v23.1 One-Tap Golden Director Recipes (callable from Hidden Director Field Guide!).
+     */
+    fun applySignatureTravelRecipe() {
+        updateTimeline { cur ->
+            cur.copy(
+                targetDurationSec = 60,
+                highlightOrderBias = 0.0f,
+                hookStyle = HookStyle.CHRONOLOGICAL,
+                pacingDensity = PacingDensity.BALANCED,
+                beatCutMode = BeatCutMode.DYNAMIC_STUTTER,
+                transitionStrategy = TransitionStrategy.HARD_CUT_FOCUS,
+                peopleFocusBias = 0.30f,
+                cinemaBookendsEnabled = true,
+                autoColorMatchEnabled = true,
+                jCutEnabled = true,
+                threeSecShieldEnabled = true,
+                kenBurnsEnabled = false,
+                speedRampEnabled = false,
+                autoDynamicPacing = true
+            )
+        }
+        notify("🎌 已套用「招牌日本旅拍配方」（嚴格順敘・硬切・頓點大小聲・30%人物）")
+    }
+
+    fun applyReelsHighEnergyRecipe() {
+        updateTimeline { cur ->
+            cur.copy(
+                targetDurationSec = 30,
+                highlightOrderBias = 1.0f,
+                hookStyle = HookStyle.MONTAGE_TEASER,
+                pacingDensity = PacingDensity.MUSIC_DRIVEN,
+                beatCutMode = BeatCutMode.DRUM_HITS,
+                transitionStrategy = TransitionStrategy.ENERGY_PEAKS,
+                peopleFocusBias = 0.40f,
+                cinemaBookendsEnabled = true,
+                autoColorMatchEnabled = true,
+                jCutEnabled = true,
+                threeSecShieldEnabled = true,
+                speedRampEnabled = true,
+                autoDynamicPacing = true
+            )
+        }
+        notify("🔥 已套用「30s IG Reels 高燃快剪配方」（極致高光・2拍快切・副歌加速）")
+    }
+
+    fun applyCinematicHealingRecipe() {
+        updateTimeline { cur ->
+            cur.copy(
+                targetDurationSec = 90,
+                highlightOrderBias = 0.0f,
+                hookStyle = HookStyle.CHRONOLOGICAL,
+                pacingDensity = PacingDensity.RELAXED,
+                beatCutMode = BeatCutMode.SMOOTH,
+                transitionStrategy = TransitionStrategy.CINEMATIC_DISSOLVE,
+                peopleFocusBias = 0.30f,
+                cinemaBookendsEnabled = true,
+                autoColorMatchEnabled = true,
+                jCutEnabled = true,
+                kenBurnsEnabled = true,
+                speedRampEnabled = false,
+                autoDynamicPacing = false
+            )
+        }
+        notify("🌙 已套用「90s 日系療癒電影配方」（嚴格順敘・中慢呼吸・柔和順流）")
+    }
+
     fun quickGenerateVariant(targetDurationSec: Int) {
         val clamped = targetDurationSec.coerceIn(15, 180)
         _state.update { st ->

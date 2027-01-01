@@ -482,23 +482,42 @@ private fun AiDirectorSection(
                     }
                 }
 
-                // v7.0 Auto-Remix (Edit-to-Length) + v7 20ms High-Res Music Re-Analysis
+                // v23.1 Quick Duration Switcher (30s / 60s / 90s / 120s) — 4-Column Symmetrical Bar!
+                Text("⏱️ 快速目標片長（快取秒切）", fontSize = 11.5.sp, color = MutedText, fontWeight = FontWeight.SemiBold)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(30 to "30s", 60 to "60s", 90 to "90s", 120 to "2分").forEach { (sec, lbl) ->
+                        StudioPill(
+                            label = lbl,
+                            selected = doc.targetDurationSec == sec,
+                            onClick = { vm.updateTimeline { it.copy(targetDurationSec = sec) } },
+                            accentColor = TealAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // v23.1 Equal-Width Auto-Remix + 20ms Re-Analyze Bar (Zero Text Truncation!)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     StudioPill(
-                        label = if (doc.autoRemixMusicEnabled) "🎛️ Auto-Remix 已開（自動拼接前奏→副歌→尾奏）" else "🎛️ Auto-Remix 自動音樂剪接",
+                        label = if (doc.autoRemixMusicEnabled) "🎛️ Auto-Remix 已開" else "🎛️ Auto-Remix 剪接",
                         selected = doc.autoRemixMusicEnabled,
                         onClick = { vm.toggleAutoRemixMusic(!doc.autoRemixMusicEnabled) },
-                        accentColor = TealAccent
+                        accentColor = TealAccent,
+                        modifier = Modifier.weight(1f)
                     )
                     if (doc.musicPlan.musicItem != null) {
                         StudioPill(
-                            label = "🔄 v7 20ms 重算配樂",
+                            label = "🔄 20ms 重算對拍",
                             selected = false,
                             onClick = { vm.reanalyzeMusicV7() },
-                            accentColor = AmberAccent
+                            accentColor = AmberAccent,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -566,52 +585,66 @@ private fun AiDirectorSection(
                             }
                         }
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            StudioPill(
-                                label = if (doc.kenBurnsEnabled) "✓ 電影微推進" else "電影微推進",
-                                selected = doc.kenBurnsEnabled,
-                                onClick = { vm.updateTimeline { it.copy(kenBurnsEnabled = !it.kenBurnsEnabled) } },
-                                accentColor = TealAccent
-                            )
-                            StudioPill(
-                                label = if (doc.cinemaBookendsEnabled) "✓ 片頭尾淡出入" else "片頭尾淡出入",
-                                selected = doc.cinemaBookendsEnabled,
-                                onClick = { vm.updateTimeline { it.copy(cinemaBookendsEnabled = !it.cinemaBookendsEnabled) } },
-                                accentColor = TealAccent
-                            )
-                            StudioPill(
-                                label = if (doc.autoColorMatchEnabled) "✓ 跨鏡對色" else "跨鏡對色",
-                                selected = doc.autoColorMatchEnabled,
-                                onClick = { vm.updateTimeline { it.copy(autoColorMatchEnabled = !it.autoColorMatchEnabled) } },
-                                accentColor = TealAccent
-                            )
-                            StudioPill(
-                                label = if (doc.jCutEnabled) "✓ J-Cut 音畫交錯" else "J-Cut 音畫交錯",
-                                selected = doc.jCutEnabled,
-                                onClick = { vm.updateTimeline { it.copy(jCutEnabled = !it.jCutEnabled) } },
-                                accentColor = BlueAccent
-                            )
-                            StudioPill(
-                                label = if (doc.speedRampEnabled) "✓ 曲線變速 Ramp" else "曲線變速 Ramp",
-                                selected = doc.speedRampEnabled,
-                                onClick = { vm.updateTimeline { it.copy(speedRampEnabled = !it.speedRampEnabled) } },
-                                accentColor = AmberAccent
-                            )
-                            StudioPill(
-                                label = if (doc.threeSecShieldEnabled) "✓ ⚡前3秒吸睛護盾" else "⚡前3秒吸睛護盾",
-                                selected = doc.threeSecShieldEnabled,
-                                onClick = { vm.updateTimeline { it.copy(threeSecShieldEnabled = !it.threeSecShieldEnabled) } },
-                                accentColor = TealAccent
-                            )
-                            StudioPill(
-                                label = if (doc.autoDynamicPacing) "✓ 🎵副歌動態加速" else "🎵副歌動態加速",
-                                selected = doc.autoDynamicPacing,
-                                onClick = { vm.updateTimeline { it.copy(autoDynamicPacing = !it.autoDynamicPacing) } },
-                                accentColor = BlueAccent
-                            )
+                        // v23.1 Symmetrical 2-Column Pro Toggle Grid (100% options preserved, zero messy wrapping!)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StudioPill(
+                                    label = if (doc.cinemaBookendsEnabled) "✓ 片頭尾淡出入" else "片頭尾淡出入",
+                                    selected = doc.cinemaBookendsEnabled,
+                                    onClick = { vm.updateTimeline { it.copy(cinemaBookendsEnabled = !it.cinemaBookendsEnabled) } },
+                                    accentColor = TealAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StudioPill(
+                                    label = if (doc.autoColorMatchEnabled) "✓ 跨鏡對色" else "跨鏡對色",
+                                    selected = doc.autoColorMatchEnabled,
+                                    onClick = { vm.updateTimeline { it.copy(autoColorMatchEnabled = !it.autoColorMatchEnabled) } },
+                                    accentColor = TealAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StudioPill(
+                                    label = if (doc.jCutEnabled) "✓ J-Cut 音畫交錯" else "J-Cut 音畫交錯",
+                                    selected = doc.jCutEnabled,
+                                    onClick = { vm.updateTimeline { it.copy(jCutEnabled = !it.jCutEnabled) } },
+                                    accentColor = BlueAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StudioPill(
+                                    label = if (doc.threeSecShieldEnabled) "✓ 前3秒護盾" else "前3秒護盾",
+                                    selected = doc.threeSecShieldEnabled,
+                                    onClick = { vm.updateTimeline { it.copy(threeSecShieldEnabled = !it.threeSecShieldEnabled) } },
+                                    accentColor = TealAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StudioPill(
+                                    label = if (doc.autoDynamicPacing) "✓ 副歌動態加速" else "副歌動態加速",
+                                    selected = doc.autoDynamicPacing,
+                                    onClick = { vm.updateTimeline { it.copy(autoDynamicPacing = !it.autoDynamicPacing) } },
+                                    accentColor = BlueAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StudioPill(
+                                    label = if (doc.speedRampEnabled) "✓ 曲線變速" else "曲線變速",
+                                    selected = doc.speedRampEnabled,
+                                    onClick = { vm.updateTimeline { it.copy(speedRampEnabled = !it.speedRampEnabled) } },
+                                    accentColor = AmberAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StudioPill(
+                                    label = if (doc.kenBurnsEnabled) "✓ 電影微推進" else "電影微推進",
+                                    selected = doc.kenBurnsEnabled,
+                                    onClick = { vm.updateTimeline { it.copy(kenBurnsEnabled = !it.kenBurnsEnabled) } },
+                                    accentColor = TealAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
 
                         // v18.0 Simplified Precision Director Controls:
@@ -656,9 +689,9 @@ private fun AiDirectorSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
-                                Triple(0, 0.0f, "🕰️ 0 嚴格順敘"),
-                                Triple(50, 0.50f, "✨ 50 智慧順敘"),
-                                Triple(100, 1.0f, "🔥 100 極致高光")
+                                Triple(0, 0.0f, "嚴格順敘"),
+                                Triple(50, 0.50f, "智慧順敘"),
+                                Triple(100, 1.0f, "極致高光")
                             ).forEach { (tier, biasVal, lbl) ->
                                 StudioPill(
                                     label = lbl,

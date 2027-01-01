@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 230
+    const val CACHE_SCHEMA_VERSION = 231
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -295,6 +295,10 @@ object AnalysisCacheStore {
                         put("colorSig", JSONArray(s.colorSig.map { it.toDouble() }))
                         put("summary", s.summary)
                         put("excluded", s.excluded)
+                        put("mustInclude", s.mustInclude)
+                        put("isMemoryLocked", s.isMemoryLocked)
+                        put("dayIndex", s.dayIndex)
+                        put("sceneGroupId", s.sceneGroupId)
                         put("actionStartSec", s.actionStartSec.toDouble())
                         put("actionHoldEndSec", s.actionHoldEndSec.toDouble())
                         put("horizonTiltDeg", s.horizonTiltDeg.toDouble())
@@ -479,6 +483,10 @@ object AnalysisCacheStore {
                     colorSig = fList(o, "colorSig"),
                     summary = o.optString("summary", ""),
                     excluded = o.optBoolean("excluded", false),
+                    mustInclude = o.optBoolean("mustInclude", false),
+                    isMemoryLocked = o.optBoolean("isMemoryLocked", false),
+                    dayIndex = o.optInt("dayIndex", 1),
+                    sceneGroupId = o.optInt("sceneGroupId", 0),
                     actionStartSec = o.optDouble("actionStartSec", 0.0).toFloat(),
                     actionHoldEndSec = o.optDouble("actionHoldEndSec", 3.0).toFloat(),
                     horizonTiltDeg = o.optDouble("horizonTiltDeg", 0.0).toFloat(),

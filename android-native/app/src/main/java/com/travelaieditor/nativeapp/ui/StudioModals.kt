@@ -922,7 +922,7 @@ fun SelectPeekBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🔬 v23.0 六維全能鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("🔬 v23.1 六維全能鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                     StudioBadge(
                         text = if (framingOk) "✅ 構圖居中正常" else "⚠️ 邊緣切臉風險",
                         color = if (framingOk) TealAccent else AmberAccent
@@ -1020,7 +1020,7 @@ fun SelectPeekBottomSheet(
                     }
                 } else {
                     Text(
-                        "ℹ️ 舊版快取片段，重新分析即可啟用 v23.0 六維全能標籤",
+                        "ℹ️ 舊版快取片段，重新分析即可啟用 v23.1 六維全能標籤",
                         fontSize = 9.5.sp,
                         color = MutedText
                     )
@@ -1458,7 +1458,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v23.0 離線 AI 引擎狀態（6 階段 100% 全看・雙執行緒並行 CLIP・六維 Top-1 主權分類）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v23.1 離線 AI 引擎狀態（6 階段 100% 全看・雙執行緒並行 CLIP・導演靈魂大腦）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()
@@ -2390,6 +2390,103 @@ fun QuickOverlayEditBottomSheet(
                     )
                 }
             }
+        }
+    }
+}
+
+
+/**
+ * v23.1 Hidden Director Field Guide Sheet (剪輯台隱藏式實戰說明書 + 3 組一鍵黃金配方).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DirectorFieldGuideSheet(
+    onApplySignature: () -> Unit,
+    onApplyReels: () -> Unit,
+    onApplyHealing: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF101015),
+        contentColor = TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("📖 剪輯台實戰說明書（黃金搭配手冊）", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = TealAccent)
+            Text("忘記哪顆按鈕幹嘛用？直接看這裡或點下方一鍵套用你的招牌組合。", fontSize = 11.5.sp, color = MutedText)
+
+            // 1. One-Tap Golden Recipes
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardBg)
+                    .border(0.6.dp, BorderCol, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("🏆 3 組黃金搭配配方（點一下直接套用）", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = AmberAccent)
+                StudioGradientButton(
+                    text = "🎌 套用「招牌日本旅拍」（嚴格順敘・硬切・頓點大小聲）",
+                    onClick = { onApplySignature(); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                    isTeal = true
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StudioPill(
+                        label = "🔥 30s 高燃 Reels",
+                        selected = false,
+                        onClick = { onApplyReels(); onDismiss() },
+                        accentColor = AmberAccent,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioPill(
+                        label = "🌙 90s 療癒電影",
+                        selected = false,
+                        onClick = { onApplyHealing(); onDismiss() },
+                        accentColor = BlueAccent,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 2. Plain-Language Button Glossary
+            val glossary = listOf(
+                "⏱️ 快速目標片長" to "直接設定 30s / 60s / 90s / 2分；90s 會自動開啟長片三幕呼吸，不硬湊重複鏡。",
+                "🎵 音樂節奏密度" to "決定幾拍切一鏡：慢(8拍)適合療癒大景、中(4拍)最耐看、快(2拍)適合 Reels 連擊。",
+                "🥁 聽歌卡點模式" to "「柔和順流」長呼吸；「真實鼓點」貼合節奏；「頓點大小聲」專抓突然收靜與爆發點（最推）。",
+                "🎛️ Auto-Remix / 20ms" to "Auto-Remix 自動把長歌接成前奏→副歌→尾奏；20ms 重算可對齊最精準鼓點。",
+                "📖 敘事模式（0/50/100）" to "嚴格順敘＝100% 照旅遊時間走；智慧順敘＝同日微調；極致高光＝打破時間做 MV。",
+                "✂️ 轉場與視覺開關" to "純粹硬切最俐落；跨鏡對色拉齊日夜色溫；J-Cut 讓笑聲／環境音提早 0.3s 進場；前3秒護盾鎖死最炸開場。",
+                "🏅 SABCTX 六級意義" to "👑S極好＝鎖定開場與副歌；🔥A很好＝各站主力；✨B好＝平衡人物天平；👌C尚可＝備案；🚶T過場＝≤1.8s 橋接；⛔X＝自動剔除。",
+                "🎲 變奏（3 種靈魂）" to "每次點變奏輪流切換：經典敘事靈魂 → 節奏高燃靈魂 → 電影餘韻靈魂，直接吃快取免重算。"
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardBg)
+                    .border(0.6.dp, BorderCol, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("🎛️ 剪輯台功能白話速查", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                glossary.forEach { (title, desc) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(title, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                        Text(desc, fontSize = 11.sp, color = MutedText)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }

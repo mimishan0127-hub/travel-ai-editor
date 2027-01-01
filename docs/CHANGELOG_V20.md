@@ -248,3 +248,9 @@
 - **Perf (100% Full-Watch Preserved)**: Dual-Session Parallel MobileCLIP2 (`clipDualExec`) splits even/odd temporal frames across `clipSession` & `clipSession2` with zero frame skipping (~35–45% faster CLIP).
 - **Feature (Wave 1 Unified Clip DNA)**: `EditorBrain.pickTopCoverCandidates()`, `StudioViewModel.quickGenerateVariant()`, `BeatCutPlannerV7.nudgeClipCutByBeat()`.
 - **UI (Obsidian Cinema Pro)**: Neutral Carbon OLED palette (`#08080A` / `#111116`), `0.6dp` hairline borders, calm 6D capsules, Obsidian Floating Dock — 100% existing controls preserved.
+
+
+## v23.1.0 (versionCode 231)
+- **Director Soul Brain & Anti-False-Kill Grading**: Eliminated winter mask (`MASK_WALK`), Rule-of-Thirds `focusX`, and natural vlog false-kills; added Cinematic Coverage Exemption fixing `DUP 0/10` 78-point stall; added Cognitive Read Budget, Unbroken Magic Moment Lock, 90s long-edit pacing stretch, and Human-Readable 3-Soul Director Commentary.
+- **Deep Bug Fixes**: Landmark > Arcade > Road sovereignty (Shinsekai archway), Back-View Single Source of Truth, `AnalysisCacheStore` persistence of `mustInclude`/`isMemoryLocked`/`dayIndex`/`sceneGroupId`, clean-frame thumbnail selection from `microSamples`, removed stale `v22.0` strings.
+- **Minimalist Director Desk & Hidden Field Guide**: Added `📖 說明書` Obsidian sheet with 3 one-tap Golden Recipes (招牌日本旅拍 / 30s 高燃 Reels / 90s 療癒電影), 2-column symmetrical Pro Toggle Grid, 4-column quick duration bar (`30s/60s/90s/2分`), wired `👑 封面` and `🥁 ±1 拍` controls, fixed `↩/↪` alignment and bottom sticky bar overlap.

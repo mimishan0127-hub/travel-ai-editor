@@ -781,14 +781,35 @@ object SelfReviewEngineV7 {
     }
 
     /** v19.1 Unified Adjacent Duplicate Check (Video ID + Sibling Cluster + 5D Root Signature + Semantic Dist < 0.18f, Step-Progression Immune!) */
+    // v23.1 Director Soul Brain: Cinematic Coverage Exemption (景別遞進豁免)!
+    // Different video files at the same station with a Shot-Scale shift (Wide -> Medium/Close-up) OR Subject shift
+    // (Scenery <-> Protagonist/Detail) are classic 3-act coverage, NOT duplicate clips!
     fun isAdjacentDup(prev: TimelineClip, cur: TimelineClip): Boolean {
         if (prev.clipKind != ClipKind.VIDEO || cur.clipKind != ClipKind.VIDEO) return false
         if (prev.isStepProgression && cur.isStepProgression) return false
         if (prev.videoId == cur.videoId) return true
         if (prev.siblingGroupId > 0 && prev.siblingGroupId == cur.siblingGroupId) return true
-        if (prev.root1Entity.isNotBlank() && prev.root5DSignature() == cur.root5DSignature()) return true
-        if (prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() && l1Dist(prev.semanticSig, cur.semanticSig) < 0.18f) return true
+        val isCinematicCoverage = prev.shotScale != cur.shotScale || prev.subjectType != cur.subjectType || prev.isTruePersonShot() != cur.isTruePersonShot()
+        if (!isCinematicCoverage && prev.root1Entity.isNotBlank() && prev.root5DSignature() == cur.root5DSignature()) return true
+        if (!isCinematicCoverage && prev.semanticSig.isNotEmpty() && cur.semanticSig.isNotEmpty() && l1Dist(prev.semanticSig, cur.semanticSig) < 0.16f) return true
         return false
+    }
+
+    /**
+     * v23.1 Human-Readable Director's Commentary: explains WHY the Director Soul Brain cut this timeline.
+     */
+    fun buildHumanDirectorNote(doc: TimelineDoc, diag: DiagnosticReport): String {
+        val clips = doc.clips.filter { it.clipKind == ClipKind.VIDEO }
+        if (clips.isEmpty()) return ""
+        val openName = clips.first().subClusterTag.ifBlank { clips.first().subjectType.name }
+        val heroCount = clips.count { it.emotionalEnergy >= 0.72f || it.matchedCueTier.startsWith("S_CLIMAX") }
+        val avgSec = "%.1f".format(doc.totalPlaySec / clips.size.coerceAtLeast(1))
+        val soulMode = when (doc.variationSeed % 3) {
+            1 -> "🔥 節奏高燃靈魂"
+            2 -> "🌙 電影餘韻靈魂"
+            else -> "🎬 經典敘事靈魂"
+        }
+        return "$soulMode｜以「$openName」開場定場，全片 ${clips.size} 鏡均長 ${avgSec}s，高潮重拍鎖定 $heroCount 顆核心畫面，平均對拍誤差 ${diag.avgCutErrorMs}ms。"
     }
 
     private fun isHardLocked(c: TimelineClip): Boolean =

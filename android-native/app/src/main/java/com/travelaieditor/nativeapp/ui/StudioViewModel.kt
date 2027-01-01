@@ -67,6 +67,12 @@ data class StudioUiState(
     val aestheticSummary: String = "",
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    val queueSnapshot: com.travelaieditor.nativeapp.engine.QueueUiSnapshot = com.travelaieditor.nativeapp.engine.QueueUiSnapshot(),
+    val timelineSnapshots: List<com.travelaieditor.nativeapp.engine.TimelineSnapshot> = emptyList(),
+    val activeIntentVector: com.travelaieditor.nativeapp.engine.DirectorIntentVector = com.travelaieditor.nativeapp.engine.DirectorIntentVector.BALANCED_CHRONO,
+    val clipSearchQuery: String = "",
+    val missingUriCount: Int = 0,
+    val storageSummaryText: String = "",
     val toast: String = ""
 )
 
@@ -91,8 +97,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     )
     val state: StateFlow<StudioUiState> = _state.asStateFlow()
 
+    private var queueConsumerJob: kotlinx.coroutines.Job? = null
+
     init {
         val ctx = getApplication<Application>()
+        com.travelaieditor.nativeapp.engine.ThermalMemoryWatchdog.init(ctx)
+        viewModelScope.launch {
+            com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.snapshot.collect { snap ->
+                _state.update { it.copy(queueSnapshot = snap) }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             DraftStore.pruneThumbCache(ctx)
             val existing = DraftStore.listDrafts(ctx)
@@ -260,10 +274,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         ctx: Application,
         uris: List<Uri>,
         forceRecompute: Boolean,
-        replaceExisting: Boolean
+        replaceExisting: Boolean,
+        explicitTargetDraftId: String? = null,
+        explicitProjectName: String? = null
     ) {
-        // v19.1 Strict Project Isolation: lock targetDraftId so switching drafts mid-analysis NEVER mixes projects!
-        val targetDraftId = _state.value.currentDraftId
+        // v24.0 Strict Project Isolation + Visible Queue Lock
+        val targetDraftId = explicitTargetDraftId?.takeIf { it.isNotBlank() } ?: _state.value.currentDraftId
+        val targetProjectName = explicitProjectName?.takeIf { it.isNotBlank() } ?: _state.value.timeline.projectName
+        com.travelaieditor.nativeapp.engine.ModelLifecycleManager.acquire("review_$targetDraftId")
         val workerCount = try {
             val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
@@ -287,7 +305,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             val d = s1Done.incrementAndGet()
                             val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
                             _state.update { it.copy(analyzingMsg = "🔍 階段 1/6：原生4路全片掃描 ($d / $total) · ${elapsed}s") }
-                            com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, d, total * 2)
+                            com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.updateProgress(targetDraftId, d, total, "階段 1/6 全片掃描 ($d/$total)")
+                            com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyQueueProgress(
+                                ctx, targetProjectName, d, total,
+                                com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.snapshot.value.pendingCount,
+                                com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.snapshot.value.thermalBadge
+                            )
                             p
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
@@ -461,8 +484,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 notify("影片分析失敗，請確認檔案權限")
             }
         } finally {
-            com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
-            try { OnDeviceNeuralSuite.releaseAll() } catch (_: Exception) {}
+            com.travelaieditor.nativeapp.engine.ModelLifecycleManager.release("review_$targetDraftId")
+            com.travelaieditor.nativeapp.engine.AtomicCheckpointEngine.clearCheckpoint(ctx, targetDraftId)
+            if (com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.snapshot.value.pendingCount == 0) {
+                com.travelaieditor.nativeapp.engine.ExportForegroundService.stop(ctx)
+                try { OnDeviceNeuralSuite.releaseAll(force = false) } catch (_: Exception) {}
+            }
         }
     }
 
@@ -478,22 +505,60 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun importVideos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
-        val prevJob = analysisJob
-        prevJob?.cancel()
-        analysisJob = viewModelScope.launch {
-            try { prevJob?.join() } catch (_: Exception) {}
+        val targetDraftId = _state.value.currentDraftId
+        val targetProjectName = _state.value.timeline.projectName
+        // Core #1: 50ms Optimistic Registration — NEVER cancel/block on Draft #1!
+        uris.forEach { uri ->
             try {
-                uris.forEach { uri ->
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+        }
+        val task = com.travelaieditor.nativeapp.engine.QueuedProjectTask(
+            projectId = targetDraftId,
+            projectName = targetProjectName,
+            uris = uris
+        )
+        val snap = com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.enqueue(task)
+        com.travelaieditor.nativeapp.engine.AtomicCheckpointEngine.saveCheckpoint(
+            ctx,
+            com.travelaieditor.nativeapp.engine.AtomicCheckpointEngine.CheckpointState(
+                projectId = targetDraftId,
+                projectName = targetProjectName,
+                totalUris = uris.map { it.toString() },
+                completedUris = emptyList(),
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+        if (snap.runningProjectId.isNotBlank() && snap.runningProjectId != targetDraftId) {
+            notify("📥 已加入分析佇列：$targetProjectName（${uris.size} 支），目前背景正在精審「${snap.runningProjectName}」")
+        } else {
+            notify("🚀 已受理 ${uris.size} 支素材，啟動 v24.0 佇列 6 階段全片精審")
+        }
+        ensureQueueConsumerRunning()
+    }
+
+    private fun ensureQueueConsumerRunning() {
+        if (queueConsumerJob?.isActive == true) return
+        val ctx = getApplication<Application>()
+        queueConsumerJob = viewModelScope.launch {
+            while (true) {
+                val nextTask = com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.pollNext() ?: break
+                analysisJob = launch {
                     try {
-                        ctx.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        runSixStageVideoReview(
+                            ctx = ctx,
+                            uris = nextTask.uris,
+                            forceRecompute = nextTask.forceRecompute,
+                            replaceExisting = nextTask.replaceExisting,
+                            explicitTargetDraftId = nextTask.projectId,
+                            explicitProjectName = nextTask.projectName
                         )
-                    } catch (_: Exception) {}
+                    } finally {
+                        com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.markFinished(nextTask.projectId)
+                        _state.update { it.copy(analyzingMsg = "") }
+                    }
                 }
-                runSixStageVideoReview(ctx, uris, forceRecompute = false, replaceExisting = false)
-            } finally {
-                _state.update { it.copy(analyzingMsg = "") }
+                try { analysisJob?.join() } catch (_: Exception) {}
             }
         }
     }
@@ -1952,5 +2017,211 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         selectClip(clipIdx + 1)
         notify("✂️ 已於 ${"%.1f".format(splitPt)}s 分割為前後 2 顆獨立鏡頭（可按 ↩ 復原）")
+    }
+
+    // ==================== v24.0 20-CORE ARCHITECTURE ACTIONS ====================
+
+    fun prioritizeQueuedProject(projectId: String) {
+        if (com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.prioritize(projectId)) {
+            notify("⚡ 已將此專案移至佇列最前，現行專案跑完即刻優先處理")
+        }
+    }
+
+    fun stopQueuedProject(projectId: String) {
+        val isRunning = _state.value.queueSnapshot.runningProjectId == projectId
+        com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.cancelProject(projectId)
+        if (isRunning) {
+            analysisJob?.cancel()
+            com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.markFinished(projectId)
+        }
+        notify("⏹️ 已中止該專案分析佇列")
+    }
+
+    /** Core #4: Same-Space Batch Category Override (1 tap applies to all remaining clips in same station!) */
+    fun batchApplyStationCategory(sceneGroupId: Int, subject: SubjectType, customTag: String) {
+        var affected = 0
+        _state.update { st ->
+            val updated = st.selects.map { sel ->
+                if (sel.sceneGroupId == sceneGroupId) {
+                    affected++
+                    sel.copy(
+                        subjectType = subject,
+                        subClusterTag = customTag.ifBlank { "${subject.icon} ${subject.label}" },
+                        isMemoryLocked = true
+                    )
+                } else sel
+            }
+            st.copy(selects = updated)
+        }
+        autoSaveDraft()
+        notify("🏷️ 已同步套用「${subject.label}」至本區共 $affected 段素材（已記憶鎖定）")
+    }
+
+    /** Core #8: Non-Destructive A/B/C Timeline Snapshots */
+    fun saveNamedTimelineSnapshot(label: String) {
+        val st = _state.value
+        if (st.timeline.clips.isEmpty()) {
+            notify("請先生成時間軸再建立版本快照")
+            return
+        }
+        val snap = com.travelaieditor.nativeapp.engine.TimelineSnapshotStore.save(
+            projectId = st.currentDraftId,
+            label = label,
+            intent = st.activeIntentVector,
+            doc = st.timeline
+        )
+        val list = com.travelaieditor.nativeapp.engine.TimelineSnapshotStore.list(st.currentDraftId)
+        _state.update { it.copy(timelineSnapshots = list) }
+        notify("📸 已儲存快照「${snap.label}」（${snap.summaryBadge}）")
+    }
+
+    fun switchTimelineSnapshot(snapshotId: String) {
+        val st = _state.value
+        val snap = com.travelaieditor.nativeapp.engine.TimelineSnapshotStore.get(st.currentDraftId, snapshotId) ?: return
+        pushUndoSnapshot(st.timeline)
+        _state.update {
+            it.copy(
+                timeline = snap.timeline,
+                activeIntentVector = snap.intentVector,
+                selectedClipIdx = 0
+            )
+        }
+        notify("🔄 已無損切換至「${snap.label}」（${snap.summaryBadge}）")
+    }
+
+    fun setDirectorIntentVector(intent: com.travelaieditor.nativeapp.engine.DirectorIntentVector) {
+        val bias = when (intent) {
+            com.travelaieditor.nativeapp.engine.DirectorIntentVector.CINEMA_SCENIC -> 0.25f
+            com.travelaieditor.nativeapp.engine.DirectorIntentVector.EMOTIONAL_PEOPLE -> 0.72f
+            com.travelaieditor.nativeapp.engine.DirectorIntentVector.BALANCED_CHRONO -> 0.45f
+        }
+        _state.update { it.copy(activeIntentVector = intent) }
+        updateTimeline { it.copy(peopleFocusBias = bias) }
+        notify("${intent.icon} 已切換意圖模式：${intent.labelZh}（按一鍵導演立即重排）")
+    }
+
+    /** Core #8 + #12: Swap Timeline Clip with Same-Station Backup Alternative in 1 Tap */
+    fun swapTimelineClipAlternative(timelineIdx: Int, alt: SelectClip) {
+        val clips = _state.value.timeline.clips
+        val old = clips.getOrNull(timelineIdx) ?: return
+        val slotDur = (old.outSec - old.inSec).coerceAtLeast(0.8f)
+        val slice = com.travelaieditor.nativeapp.engine.TimecodeContract.clampSlice(
+            inSec = alt.inSec,
+            outSec = (alt.inSec + slotDur).coerceAtMost(alt.sourceDurationSec),
+            durationSec = alt.sourceDurationSec
+        )
+        val replacement = old.copy(
+            selectId = alt.id,
+            videoId = alt.videoId,
+            uri = alt.uri,
+            displayName = alt.displayName,
+            sourceDurationSec = alt.sourceDurationSec,
+            inSec = slice.inSec,
+            outSec = slice.outSec,
+            subjectType = alt.subjectType,
+            shotScale = alt.shotScale,
+            aestheticScore = alt.aestheticScore,
+            emotionalEnergy = alt.emotionalEnergy,
+            nimaScore10 = alt.nimaScore10,
+            clipTopSummary = alt.clipTopSummary,
+            sceneGroupId = alt.sceneGroupId,
+            dayIndex = alt.dayIndex,
+            thumbnail = alt.thumbnail,
+            locked = true,
+            lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER
+        )
+        updateTimeline { cur ->
+            val mut = cur.clips.toMutableList()
+            mut[timelineIdx] = replacement
+            cur.copy(clips = mut)
+        }
+        notify("🔁 已原地替換為同場備胎：${alt.displayName}（不打亂踩拍結構）")
+    }
+
+    fun setClipSearchQuery(query: String) {
+        _state.update { it.copy(clipSearchQuery = query) }
+    }
+
+    /** Core #16: 0.2s Rule-Only Re-Evaluation from Cached Raw Features (Zero Video Re-Decode!) */
+    fun recomputeRulesOnlyV24() {
+        val st = _state.value
+        if (st.selects.isEmpty()) {
+            notify("目前專案尚無已分析素材")
+            return
+        }
+        val t0 = System.currentTimeMillis()
+        val reevaluated = ChapterStoryPlanner.applyV24BatchConsensusAndTakeClusters(st.selects)
+        _state.update { it.copy(selects = reevaluated) }
+        autoSaveDraft()
+        val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        notify("⚡ v24.0 規則層重算完成（${ms}ms，免重解碼影片），已更新 ${reevaluated.size} 段分類與連拍聚類")
+    }
+
+    /** Core #9: Android 15 URI Health Audit */
+    fun auditProjectUriHealth() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val uris = _state.value.videos.map { it.uri.toString() }
+            val report = com.travelaieditor.nativeapp.engine.UriHealthGuard.auditProjectUris(ctx, uris)
+            _state.update { it.copy(missingUriCount = report.missingUris.size) }
+            if (report.missingUris.isEmpty()) {
+                notify("✅ URI 健康體檢全數通過（${report.healthyCount}/${report.totalChecked} 支可讀）")
+            } else {
+                notify("⚠️ 發現 ${report.missingUris.size} 支素材路徑失效（已被移位或刪除），已安全隔離防閃退")
+            }
+        }
+    }
+
+    /** Core #19: Storage Quota & Orphan GC */
+    fun runStorageCleanup(clearThumbs: Boolean) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val rep = com.travelaieditor.nativeapp.engine.StorageQuotaGC.runGc(ctx, clearThumbs)
+            val txt = "快取 ${"%.1f".format(rep.cacheMb)}MB · 縮圖 ${"%.1f".format(rep.thumbMb)}MB · 可用 ${rep.freeDeviceMb}MB"
+            _state.update { it.copy(storageSummaryText = txt) }
+            notify("🧹 儲存空間清理完成（清出 ${rep.cleanedFiles} 個暫存檔）· $txt")
+        }
+    }
+
+    /** Core #20: Export Standard FCPXML 1.9 + CMX 3600 EDL + Portable .taiproj */
+    fun exportFcpxmlAndEdl() {
+        val ctx = getApplication<Application>()
+        val tl = _state.value.timeline
+        if (tl.clips.isEmpty()) {
+            notify("請先生成時間軸再匯出 FCPXML / EDL")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val base = tl.projectName.replace(Regex("""[^A-Za-z0-9一-鿿_-]"""), "_").ifBlank { "project" }
+            val fcp = com.travelaieditor.nativeapp.engine.PortableProjectExporter.buildFcpxml19(tl)
+            val edl = com.travelaieditor.nativeapp.engine.PortableProjectExporter.buildCmx3600Edl(tl)
+            val f1 = com.travelaieditor.nativeapp.engine.PortableProjectExporter.writeExportFile(ctx, "${base}_v24.fcpxml", fcp)
+            com.travelaieditor.nativeapp.engine.PortableProjectExporter.writeExportFile(ctx, "${base}_v24.edl", edl)
+            notify("🎬 已匯出標準 FCPXML 1.9 與 EDL：${f1.name}（可直接進 DaVinci / Premiere）")
+        }
+    }
+
+    fun exportPortableProject() {
+        val ctx = getApplication<Application>()
+        val st = _state.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val base = st.timeline.projectName.replace(Regex("""[^A-Za-z0-9一-鿿_-]"""), "_").ifBlank { "project" }
+            val json = com.travelaieditor.nativeapp.engine.PortableProjectExporter.buildPortableProjectJson(st.currentDraftId, st.timeline, st.selects)
+            val f = com.travelaieditor.nativeapp.engine.PortableProjectExporter.writeExportFile(ctx, "${base}.taiproj", json)
+            notify("📦 已封裝輕量可攜專案：${f.name}（${f.length() / 1024} KB）")
+        }
+    }
+
+    /** Core #15: Export Privacy-Scrubbed Black-Box Diagnostic JSON */
+    fun exportDiagnosticTelemetry() {
+        val ctx = getApplication<Application>()
+        val st = _state.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val json = com.travelaieditor.nativeapp.engine.DecisionTelemetryEngine.exportDiagnosticJson(
+                st.timeline.projectName, st.selects.size, st.timeline.clips.size
+            )
+            val f = com.travelaieditor.nativeapp.engine.PortableProjectExporter.writeExportFile(ctx, "v24_diagnostic_${System.currentTimeMillis()}.json", json)
+            notify("🩺 已匯出脫敏黑盒子診斷報告：${f.name}")
+        }
     }
 }

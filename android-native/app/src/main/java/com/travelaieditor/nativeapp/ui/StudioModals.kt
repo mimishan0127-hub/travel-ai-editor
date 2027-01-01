@@ -888,21 +888,15 @@ fun SelectPeekBottomSheet(
 
             // v23.0 Obsidian Cinema Pro Telemetry Dashboard + Effective Multi-Sensor Human Ratio (Bug #2 Fix)
             var showFullForensic by remember(select.id) { mutableStateOf(false) }
-            val effectiveHumanRatio = kotlin.math.max(
-                select.faceAreaRatio,
-                when (select.root1Entity) {
-                    "PROTAGONIST_SOLO" -> 0.24f
-                    "PROTAGONIST_COUPLE" -> 0.34f
-                    "PROTAGONIST_GROUP", "FAMILY_KIDS_PLAY" -> 0.30f
-                    "PASSERBY_STREET", "CROWD_FESTIVAL" -> 0.16f
-                    "HAND_ACTION_POV" -> 0.14f
-                    else -> when {
-                        select.foregroundFaceCount > 0 -> 0.12f
-                        select.hasBackViewPose -> 0.18f
-                        else -> 0f
-                    }
-                }
+            // v24.0 Core #2: Unified Single Source of Truth (NEVER contradicts 純景純物!)
+            val effectiveHumanRatio = com.travelaieditor.nativeapp.engine.RootTaxonomyEngine.computeUnifiedHumanRatio(
+                root1Entity = select.root1Entity,
+                faceAreaRatio = select.faceAreaRatio,
+                foregroundFaceCount = select.foregroundFaceCount,
+                hasBackViewPose = select.hasBackViewPose
             )
+            val v24SafetyVerdict = remember(select.id) { com.travelaieditor.nativeapp.engine.SafetyCringeGate.evaluate(select) }
+            val v24DecisionTrace = remember(select.id) { com.travelaieditor.nativeapp.engine.DecisionTelemetryEngine.getClipDecision(select.id) }
             val fgPct = (effectiveHumanRatio * 100f).toInt().coerceIn(0, 100)
             val energyPct = (select.emotionalEnergy * 100f).toInt().coerceIn(0, 100)
             val nimaDisplay = if (select.nimaScore10 > 0f) "%.1f".format(select.nimaScore10) else "--"
@@ -922,7 +916,7 @@ fun SelectPeekBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🔬 v23.1 六維全能鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("🔬 v24.0 二十核心鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                     StudioBadge(
                         text = if (framingOk) "✅ 構圖居中正常" else "⚠️ 邊緣切臉風險",
                         color = if (framingOk) TealAccent else AmberAccent
@@ -1104,7 +1098,7 @@ fun SelectPeekBottomSheet(
             }
 
             // 1-Tap Manual AI Subject & Custom Sub-Category + Person-Role Override!
-            var customTagInput by remember(select.id) { mutableStateOf(select.subClusterTag) }
+            var customTagInput by remember(select.id) { mutableStateOf(if (select.isMemoryLocked) select.subClusterTag else "") }
             Text("🏷️ 手動校正主大類（1 秒永久記憶）", fontSize = 11.sp, color = TealAccent, fontWeight = FontWeight.SemiBold)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1408,6 +1402,12 @@ fun SettingsBoostBottomSheet(
     onExportBackupZip: () -> Unit = {},
     onRestoreBackupZip: () -> Unit = {},
     onRestoreMemorySnapshot: () -> Unit = {},
+    onRecomputeRulesV24: () -> Unit = {},
+    onAuditUriHealth: () -> Unit = {},
+    onRunStorageGc: () -> Unit = {},
+    onExportFcpxmlEdl: () -> Unit = {},
+    onExportPortableProject: () -> Unit = {},
+    onExportTelemetryJson: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1528,7 +1528,33 @@ fun SettingsBoostBottomSheet(
                     StudioPill(
                         label = "⚡ 純單機離線",
                         selected = !enabled,
-                        onClick = { enabled = false },
+                        onClick = { enabled = false }
+                Spacer(Modifier.height(10.dp))
+                Text("⚙️ v24.0 二十核心引擎工具箱", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onRecomputeRulesV24, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text("⚡ 0.2s 規則重算", fontSize = 10.5.sp, maxLines = 1)
+                    }
+                    OutlinedButton(onClick = onAuditUriHealth, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text("🔗 URI 健康體檢", fontSize = 10.5.sp, maxLines = 1)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onExportFcpxmlEdl, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text("🎬 匯出 FCPXML/EDL", fontSize = 10.5.sp, maxLines = 1)
+                    }
+                    OutlinedButton(onClick = onExportPortableProject, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text("📦 封裝 .taiproj", fontSize = 10.5.sp, maxLines = 1)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onRunStorageGc, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text("🧹 清理暫存快取", fontSize = 10.5.sp, maxLines = 1)
+                    }
+                    OutlinedButton(onClick = onExportTelemetryJson, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Text("🩺 黑盒診斷報告", fontSize = 10.5.sp, maxLines = 1)
+                    }
+                },
                         modifier = Modifier.weight(1f)
                     )
                     StudioPill(

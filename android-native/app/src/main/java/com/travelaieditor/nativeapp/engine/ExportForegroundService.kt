@@ -187,6 +187,26 @@ class ExportForegroundService : Service() {
             } catch (_: Exception) {}
         }
 
+        fun notifyQueueProgress(
+            context: Context,
+            projectName: String,
+            done: Int,
+            total: Int,
+            pendingCount: Int,
+            thermalBadge: String = ""
+        ) {
+            val pct = if (total > 0) ((done * 100) / total).coerceIn(0, 100) else 0
+            val queueSuffix = if (pendingCount > 0) " · 排隊 +$pendingCount 案" else ""
+            val title = "🧠 $projectName ($done / $total$queueSuffix)"
+            val body = if (thermalBadge.isNotBlank()) {
+                "$thermalBadge · 100% 全片精審中，可安心切至他案或鎖屏"
+            } else {
+                "v24.0 多專案佇列背景精審中，可安心切至他案或鎖屏"
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIF_ID, createNotification(context, title, body, pct))
+        }
+
         fun stop(context: Context) {
             try {
                 // v20.0: stopService works safely even when app is in background (Android 8+/15)

@@ -31,6 +31,81 @@ import kotlin.math.sqrt
  */
 object ChapterStoryPlanner {
 
+    /**
+     * v24.0 Core #3 + #11 + #15: Batch-Level Time-Block Station Consensus, Take Clustering & White-Box Trace.
+     * - Circadian 04:00 AM day alignment so midnight fireworks/aurora stay in the same evening.
+     * - 45-second Take clustering assigns shared siblingGroupId while keeping backups ready for Swap Alternative.
+     * - Station majority-vote propagates verified space context to low-confidence clips in the same time block.
+     */
+    fun applyV24BatchConsensusAndTakeClusters(selects: List<SelectClip>): List<SelectClip> {
+        if (selects.isEmpty()) return selects
+        val sorted = selects.sortedBy { it.capturedAtMs }
+
+        // 1. Circadian day mapping (04:00 AM boundary) when capture timestamps are valid
+        val validDayKeys = sorted
+            .filter { it.capturedAtMs > 1_400_000_000_000L }
+            .map { MediaNormalizer.circadianDayKey(it.capturedAtMs) }
+            .distinct()
+            .sorted()
+        val dayKeyToIndex = validDayKeys.withIndex().associate { it.value to (it.index + 1) }
+
+        // 2. Assign 45-second Take clusters (siblingGroupId) within same sceneGroupId & subject
+        val clusterById = HashMap<String, Int>(sorted.size)
+        var nextClusterId = 100
+        var prev: SelectClip? = null
+        var curCluster = nextClusterId
+        for (c in sorted) {
+            val sameTake = prev != null &&
+                c.sceneGroupId == prev.sceneGroupId &&
+                c.subjectType == prev.subjectType &&
+                c.capturedAtMs > 0L && prev.capturedAtMs > 0L &&
+                abs(c.capturedAtMs - prev.capturedAtMs) <= 45_000L
+            if (!sameTake) {
+                curCluster = ++nextClusterId
+            }
+            clusterById[c.id] = curCluster
+            prev = c
+        }
+
+        // 3. Station majority-vote for honest space context (excluding abstained generic labels)
+        val stationSpaceVote = sorted.groupBy { it.sceneGroupId }.mapValues { (_, group) ->
+            group.map { it.root3Place }
+                .filter { it.isNotBlank() && it != RootTaxonomyEngine.Root3Const.GENERAL_INDOOR_SPACE && it != RootTaxonomyEngine.Root3Const.URBAN_GENERAL_STREET }
+                .groupingBy { it }.eachCount()
+                .maxByOrNull { it.value }
+                ?.takeIf { it.value >= 2 }
+                ?.key
+        }
+
+        // 4. Record white-box trace for each clip & return enriched list
+        val byId = selects.associateBy { it.id }
+        return selects.map { c ->
+            val mappedDay = if (c.capturedAtMs > 1_400_000_000_000L) {
+                dayKeyToIndex[MediaNormalizer.circadianDayKey(c.capturedAtMs)] ?: c.dayIndex
+            } else c.dayIndex
+            val votedPlace = if (!c.isMemoryLocked &&
+                (c.root3Place == RootTaxonomyEngine.Root3Const.GENERAL_INDOOR_SPACE || c.root3Place.isBlank())
+            ) {
+                stationSpaceVote[c.sceneGroupId] ?: c.root3Place
+            } else c.root3Place
+            val clusterId = clusterById[c.id] ?: c.siblingGroupId
+            val safety = SafetyCringeGate.evaluate(c)
+            val trace = buildString {
+                append("Day $mappedDay 第 ${c.sceneGroupId + 1} 站 · ${c.subjectType.label}")
+                append(" · 美學 ${"%.1f".format(c.nimaScore10)}/10 · 情感 ${(c.emotionalEnergy * 100).toInt()}%")
+                if (safety.privacyAlert.isNotBlank()) append(" · ⚠️ ${safety.privacyAlert}")
+                else if (safety.cringeWarning.isNotBlank()) append(" · 🛡️ ${safety.cringeWarning}")
+            }
+            DecisionTelemetryEngine.recordClipDecision(c.id, trace)
+            c.copy(
+                dayIndex = mappedDay,
+                root3Place = votedPlace,
+                siblingGroupId = clusterId,
+                privacyCaution = c.privacyCaution || safety.privacyAlert.isNotBlank()
+            )
+        }
+    }
+
     data class ThemeRecipe(
         val defaultPeopleBias: Float,
         val defaultHookStyle: HookStyle,

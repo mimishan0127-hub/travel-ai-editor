@@ -200,3 +200,8 @@
 - **Minimalist Director Desk + Hidden Field Guide**:
   - `StudioInspector.kt`: Symmetrical 4-column quick duration bar (`30s/60s/90s/2分`), equal-width `Auto-Remix` & `20ms 重算對拍`, symmetrical 2-column Pro Toggle Grid, zero truncated labels (`嚴格順敘 / 智慧順敘 / 極致高光`).
   - `StudioModals.kt` + `StudioViewModel.kt` + `MainActivity.kt`: Added `DirectorFieldGuideSheet` (`📖 說明書` button with 3 one-tap Golden Recipes: 招牌日本旅拍 / 30s 高燃 Reels / 90s 療癒電影 + full glossary + SABCTX cheat sheet), wired `👑 封面` (`pickTopCoverCandidates`) and `🥁 ±1 拍` (`nudgeClipByBeat`), aligned top bar `↩/↪` to `32.dp`, upgraded sticky action bar to Obsidian Carbon Glass with `104.dp` bottom scroll clearance.
+
+### v24.0.0 Handoff Status (versionCode = 240)
+- All 20 Core Architectural Pillars are live in `V24CoreArchitectures.kt`, `ProjectAnalysisQueue.kt`, `RootTaxonomyEngine.kt`, `ChapterStoryPlanner.kt`, `AnalysisCacheStore.kt`, `OnDeviceNeuralSuite.kt`, `ExportForegroundService.kt`, `StudioViewModel.kt`, `StudioModals.kt`, and `MainActivity.kt`.
+- CI runs `CoreBrainRegressionTest` (`./gradlew testDebugUnitTest`) automatically before `assembleDebug`.
+- 6-Stage 100% Full-Watch analysis and 20-round Self-Review remain 100% intact.

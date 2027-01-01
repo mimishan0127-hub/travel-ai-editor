@@ -389,7 +389,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v23.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v24.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -486,7 +486,103 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
             }
         }
     ) { pad ->
-        Box(modifier = Modifier.fillMaxSize().padding(pad)) {
+        Column(modifier = Modifier.fillMaxSize().padding(pad)) {
+            // v24.0 Core #1: Persistent Global Multi-Project Queue Banner (visible across ALL drafts & tabs!)
+            val qSnap = state.queueSnapshot
+            if (qSnap.isActive) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF141822),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, TealAccent.copy(alpha = 0.55f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "🧠 佇列精審：${qSnap.runningProjectName.ifBlank { "準備中" }} (${qSnap.doneCount}/${qSnap.totalCount})" +
+                                    if (qSnap.pendingCount > 0) " · 排隊 +${qSnap.pendingCount} 案" else "",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TealAccent,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (qSnap.runningProjectId.isNotBlank()) {
+                                Text(
+                                    text = "⏹️ 停止",
+                                    fontSize = 10.5.sp,
+                                    color = Color(0xFFF87171),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF2B181A))
+                                        .clickable { vm.stopQueuedProject(qSnap.runningProjectId) }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        if (qSnap.totalCount > 0) {
+                            LinearProgressIndicator(
+                                progress = (qSnap.doneCount.toFloat() / qSnap.totalCount.toFloat()).coerceIn(0f, 1f),
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                color = TealAccent,
+                                trackColor = Color(0xFF232A38)
+                            )
+                        }
+                        if (qSnap.thermalBadge.isNotBlank()) {
+                            Text("🌡️ ${qSnap.thermalBadge}", fontSize = 10.sp, color = AmberAccent)
+                        }
+                        qSnap.pendingTasks.take(2).forEach { pending ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "⏳ 排隊中：${pending.projectName}（${pending.uris.size} 支）",
+                                    fontSize = 10.5.sp,
+                                    color = MutedText,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "⚡ 優先",
+                                        fontSize = 10.sp,
+                                        color = AmberAccent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFF262015))
+                                            .clickable { vm.prioritizeQueuedProject(pending.projectId) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                    Text(
+                                        text = "✕",
+                                        fontSize = 10.sp,
+                                        color = MutedText,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFF1F232C))
+                                            .clickable { vm.stopQueuedProject(pending.projectId) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (activeTab) {
                 0 -> MediaHubScreen(
                     state = state,
@@ -538,6 +634,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                     onOpenFullPreview = { fullPreviewOpen = true }
                 )
             }
+            }
         }
     }
 
@@ -556,6 +653,12 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
             onExportBackupZip = { exportZipLauncher.launch("TravelAIStudio_Backup.zip") },
             onRestoreBackupZip = { restoreZipLauncher.launch(arrayOf("application/zip", "*/*")) },
             onRestoreMemorySnapshot = { vm.restoreLastMemorySnapshot() },
+            onRecomputeRulesV24 = { vm.recomputeRulesOnlyV24() },
+            onAuditUriHealth = { vm.auditProjectUriHealth() },
+            onRunStorageGc = { vm.runStorageCleanup(clearThumbs = false) },
+            onExportFcpxmlEdl = { vm.exportFcpxmlAndEdl() },
+            onExportPortableProject = { vm.exportPortableProject() },
+            onExportTelemetryJson = { vm.exportDiagnosticTelemetry() },
             onDismiss = { settingsOpen = false }
         )
     }

@@ -16,6 +16,50 @@ import java.util.Locale
  */
 object RootTaxonomyEngine {
 
+    /** v24.0 Core #2: Type-safe Root3 Place constants (prevents string typos from falling through to AMBIENT_BROLL!) */
+    object Root3Const {
+        const val MODERN_SKYLINE_TOWER = "MODERN_SKYLINE_TOWER"
+        const val RELIGIOUS_SACRED_SITE = "RELIGIOUS_SACRED_SITE"
+        const val HISTORIC_CASTLE_RUINS = "HISTORIC_CASTLE_RUINS"
+        const val OLD_TOWN_COBBLESTONE = "OLD_TOWN_COBBLESTONE"
+        const val DINING_CAFE_AMBIENCE = "DINING_CAFE_AMBIENCE"
+        const val LOCAL_MARKET_ARCADE = "LOCAL_MARKET_ARCADE"
+        const val GALLERY_INDOOR_CULTURE = "GALLERY_INDOOR_CULTURE"
+        const val GENERAL_INDOOR_SPACE = "GENERAL_INDOOR_SPACE"
+        const val GENERAL_OUTDOOR_SPACE = "GENERAL_OUTDOOR_SPACE"
+        const val URBAN_GENERAL_STREET = "URBAN_GENERAL_STREET"
+    }
+
+    const val CLIP_ABSTENTION_THRESHOLD_PCT = 78
+    const val CLIP_LANDMARK_UPGRADE_PCT = 82
+    const val CLIP_MIN_MARGIN_PCT = 8
+
+    /** v24.0 Core #2: Single Source of Truth for Human vs Scenery Ratio (eliminates 12% vs 純景純物 contradiction!) */
+    fun computeUnifiedHumanRatio(
+        root1Entity: String,
+        faceAreaRatio: Float,
+        foregroundFaceCount: Int,
+        hasBackViewPose: Boolean
+    ): Float {
+        if (root1Entity == "NON_HUMAN_PURE") return 0f
+        return kotlin.math.max(
+            faceAreaRatio,
+            when (root1Entity) {
+                "PROTAGONIST_SOLO" -> 0.24f
+                "PROTAGONIST_COUPLE" -> 0.34f
+                "PROTAGONIST_GROUP", "FAMILY_KIDS_PLAY" -> 0.30f
+                "PROTAGONIST_BACK_TRACK", "SILHOUETTE_HUMAN" -> 0.18f
+                "PASSERBY_STREET", "CROWD_FESTIVAL", "COMPANION_CANDID", "STREET_HUMAN_HERO" -> 0.16f
+                "HAND_ACTION_POV", "HANDS_POV_CRAFT" -> 0.14f
+                else -> when {
+                    foregroundFaceCount > 0 -> 0.12f
+                    hasBackViewPose -> 0.18f
+                    else -> 0f
+                }
+            }
+        ).coerceIn(0f, 1f)
+    }
+
     data class Root5DResult(
         val root1Entity: String,    // Protected Entity / Who (12 branches)
         val root2Activity: String,  // Global Activity / Object (16 branches)
@@ -210,6 +254,7 @@ object RootTaxonomyEngine {
             hasMlHuman && !clipIsSouvenirOrDaruma && sig.objectAreaRatio in 0.12f..0.65f && sig.shotScale != ShotScale.WIDE -> "STREET_HUMAN_HERO"
             hasCrowdLbl && realFgFaceRatio < 0.020f -> "CROWD_FESTIVAL"
             isMacroShowcase -> "OBJECT_HERO_MACRO"
+            sig.isBackViewPose -> "PROTAGONIST_BACK_TRACK"
             else -> "NON_HUMAN_PURE"
         }
 
@@ -308,8 +353,11 @@ object RootTaxonomyEngine {
             hasWord("forest") || hasWord("woodland") || hasWord("bamboo") || hasWord("jungle") || (hasWord("tree") && !hasWord("building") && !hasWord("street")) -> "FOREST_WOODLAND_TRAIL"
             hasWord("mountain") || hasWord("hill") || clip.contains("山岳") || clip.contains("山林") -> "MOUNTAIN_HILL_TRAIL"
             hasWord("station") || hasWord("airport") || hasWord("harbor") || hasWord("platform") || hasWord("subway") -> "TRANSIT_HUB_STATION"
-            hasWord("cafe") || hasWord("restaurant") || hasWord("bistro") || hasWord("bar") || clip.contains("咖啡") || clip.contains("居酒屋") -> "DINING_CAFE_AMBIENCE"
-            (clip.contains("鐵牌樓") || clip.contains("通天閣") || clip.contains("新世界鐵塔") || clip.contains("商店街入口")) -> "TEMPLE_HERITAGE"
+            // v24.0 Core #2 Physical Evidence Gate: require >=78% CLIP confidence OR concrete food/cup/table evidence!
+            (hasWord("food") || hasWord("drink") || hasWord("coffee") || hasWord("cup") || hasWord("meal") || hasWord("dish") ||
+                ((hasWord("cafe") || hasWord("restaurant") || hasWord("bistro") || hasWord("bar") || clip.contains("咖啡") || clip.contains("居酒屋")) &&
+                    (top1Pct >= CLIP_ABSTENTION_THRESHOLD_PCT && (top2Pct == 0 || (top1Pct - top2Pct) >= CLIP_MIN_MARGIN_PCT)))) -> Root3Const.DINING_CAFE_AMBIENCE
+            (clip.contains("鐵牌樓") || clip.contains("通天閣") || clip.contains("新世界鐵塔") || clip.contains("商店街入口")) -> Root3Const.MODERN_SKYLINE_TOWER
             hasWord("market") || hasWord("bazaar") || hasWord("mall") || hasWord("arcade") || clip.contains("商店街") || clip.contains("市集") || clip.contains("夜市") -> "LOCAL_MARKET_ARCADE"
             hasWord("museum") || hasWord("gallery") || hasWord("library") -> "GALLERY_INDOOR_CULTURE"
             hasWord("kitchen") || hasWord("living room") || hasWord("sofa") || hasWord("couch") || hasWord("home") || clip.contains("居家") || clip.contains("客廳") || clip.contains("廚房") -> "HOME_KITCHEN_LIVING"
@@ -319,7 +367,8 @@ object RootTaxonomyEngine {
             hasWord("hotel") || hasWord("resort") || hasWord("room") || hasWord("interior") || clip.contains("住宿") -> "RESORT_STAY_INTERIOR"
             sig.lightingMood == LightingMood.NIGHT && (hasWord("neon") || hasWord("city") || hasWord("street") || isFireworksOrStage || isAuroraNightSky) -> "NEON_NIGHT_DISTRICT"
             hasWord("skyscraper") || hasWord("tower") || hasWord("bridge") || hasWord("skyline") || clip.contains("展望台") || clip.contains("通天閣") -> "MODERN_SKYLINE_TOWER"
-            else -> "URBAN_GENERAL_STREET"
+            sig.lightingMood == LightingMood.INDOOR_WARM || hasWord("window") || hasWord("glass") || hasWord("building interior") -> Root3Const.GENERAL_INDOOR_SPACE
+            else -> Root3Const.URBAN_GENERAL_STREET
         }
 
         // === ROOT 4: Global Light & Micro-Climate (12 Global Branches) ===
@@ -534,6 +583,8 @@ object RootTaxonomyEngine {
         "OCEAN_ISLAND_COAST" -> "海岸海島"
         "GALLERY_INDOOR_CULTURE" -> "展館室內"
         "RESORT_STAY_INTERIOR" -> "旅宿空間"
+        "GENERAL_INDOOR_SPACE" -> "室內空間"
+        "GENERAL_OUTDOOR_SPACE" -> "戶外空間"
         "URBAN_GENERAL_STREET" -> "城市街景"
         // v22.0 Daily-Life & Global-Travel Labels
         "FAMILY_KIDS_PLAY" -> "親子互動"

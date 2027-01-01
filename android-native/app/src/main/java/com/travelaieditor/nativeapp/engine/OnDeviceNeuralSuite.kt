@@ -1305,7 +1305,11 @@ object OnDeviceNeuralSuite {
 
     /** Phase-Serialized Memory Cleanup: releases native model sessions immediately after batch completes (Zero OOM!). */
     @Synchronized
-    fun releaseAll() {
+    fun releaseAll(force: Boolean = false) {
+        if (!ModelLifecycleManager.canSafelyReleaseModels(force)) {
+            DecisionTelemetryEngine.recordEvent("MODEL_LIFECYCLE", "Deferred releaseAll() because activeRefs=${ModelLifecycleManager.activeRefCount()}")
+            return
+        }
         runCatching { yamnetInterpreter?.close() }; yamnetInterpreter = null
         runCatching { nimaInterpreter?.close() }; nimaInterpreter = null
         runCatching { faceLandmarker?.close() }; faceLandmarker = null

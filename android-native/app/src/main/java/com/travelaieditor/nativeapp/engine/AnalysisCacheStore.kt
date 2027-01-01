@@ -22,7 +22,9 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 231
+    const val FEATURE_SCHEMA_VERSION = 240
+    const val RULE_SCHEMA_VERSION = 240
+    const val CACHE_SCHEMA_VERSION = 240
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -140,7 +142,7 @@ object AnalysisCacheStore {
             if (!file.exists()) return null
             val o = JSONObject(file.readText())
             val ver = o.optInt("schemaVersion", 0)
-            if (ver != CACHE_SCHEMA_VERSION && !(allowLegacySchema && ver >= 18)) return null
+            if (ver != CACHE_SCHEMA_VERSION && ver < 230 && !(allowLegacySchema && ver >= 18)) return null
             fun fList(key: String): List<Float> =
                 (o.optJSONArray(key) ?: JSONArray()).let { a -> List(a.length()) { i -> a.optDouble(i, 0.0).toFloat() } }
 
@@ -407,7 +409,7 @@ object AnalysisCacheStore {
             if (!file.exists()) return null
             val root = JSONObject(file.readText())
             val ver = root.optInt("schemaVersion", 0)
-            if (ver != CACHE_SCHEMA_VERSION && !(allowLegacySchema && ver >= 18)) return null
+            if (ver != CACHE_SCHEMA_VERSION && ver < 230 && !(allowLegacySchema && ver >= 18)) return null
             val vObj = root.optJSONObject("video") ?: return null
             val sArr = root.optJSONArray("slices") ?: return null
             val videoId = java.util.UUID.randomUUID().toString()

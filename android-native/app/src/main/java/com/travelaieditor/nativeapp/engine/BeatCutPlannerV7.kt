@@ -31,6 +31,34 @@ import kotlin.math.roundToInt
 object BeatCutPlannerV7 {
 
     /**
+     * v24.1 Music-Driven Breathing Multiplier: reads MusicAnalyzerV7's lufsCurve & tempoDensityCurve
+     * so quiet/sparse verses naturally breathe longer (1.18x) while loud/dense chorus drops tighten (0.84x).
+     */
+    fun computeMusicBreathingMultiplier(music: MusicItem?, tSec: Float): Float {
+        if (music == null || music.durationSec <= 1f) return 1.0f
+        val norm = (tSec / music.durationSec).coerceIn(0f, 0.999f)
+        val lufs = if (music.lufsCurve.isNotEmpty()) {
+            music.lufsCurve[(norm * music.lufsCurve.size).toInt().coerceIn(0, music.lufsCurve.lastIndex)]
+        } else 0.5f
+        val density = if (music.tempoDensityCurve.isNotEmpty()) {
+            music.tempoDensityCurve[(norm * music.tempoDensityCurve.size).toInt().coerceIn(0, music.tempoDensityCurve.lastIndex)]
+        } else 0.5f
+        val intensity = (lufs * 0.55f + density * 0.45f).coerceIn(0f, 1f)
+        return (1.20f - intensity * 0.36f).coerceIn(0.82f, 1.22f)
+    }
+
+    /** v24.1 Action-Completion Tail Guard using strict microsecond TimecodeContract. */
+    fun guardClipOutWithActionWindow(proposedOutSec: Float, peakSec: Float, minOutSec: Float, maxOutSec: Float): Float {
+        val guardedUs = TimecodeContract.snapOutWithActionGuard(
+            proposedOutUs = (proposedOutSec * 1_000_000f).toLong(),
+            actionPeakUs = if (peakSec > 0f) (peakSec * 1_000_000f).toLong() else null,
+            minOutUs = (minOutSec * 1_000_000f).toLong(),
+            maxOutUs = (maxOutSec * 1_000_000f).toLong()
+        )
+        return guardedUs / 1_000_000f
+    }
+
+    /**
      * v13.0 Shared Transition Visual-Peak Compensation (Bug D2 Fix):
      * Both BeatCutPlannerV7 AND SelfReviewEngineV7 use this exact formula so non-hard-cut
      * transitions align their perceived midpoint to the beat with 0ms disagreement!

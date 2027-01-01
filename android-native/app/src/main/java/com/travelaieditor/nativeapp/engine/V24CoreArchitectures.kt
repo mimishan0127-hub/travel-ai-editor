@@ -77,12 +77,10 @@ object ThermalMemoryWatchdog {
 
     fun shouldUseDualClipSession(): Boolean = currentLevel().allowDualClip
 
-    fun maybeCooldown() {
+    suspend fun maybeCooldown() {
         val level = currentLevel()
         if (level.cooldownMs > 0L) {
-            try {
-                Thread.sleep(level.cooldownMs)
-            } catch (_: InterruptedException) {}
+            kotlinx.coroutines.delay(level.cooldownMs)
         }
     }
 }
@@ -564,7 +562,7 @@ object DecisionTelemetryEngine {
     @Synchronized
     fun exportDiagnosticJson(projectName: String, selectsCount: Int, timelineClipsCount: Int): String {
         val root = JSONObject().apply {
-            put("appVersion", "24.0.0")
+            put("appVersion", "24.1.0")
             put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date()))
             put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}")
             put("androidSdk", Build.VERSION.SDK_INT)
@@ -761,7 +759,7 @@ object PortableProjectExporter {
     fun buildPortableProjectJson(projectId: String, timeline: TimelineDoc, selects: List<SelectClip>): String {
         return JSONObject().apply {
             put("format", "taiproj")
-            put("appVersion", "24.0.0")
+            put("appVersion", "24.1.0")
             put("featureSchemaVersion", AnalysisCacheStore.FEATURE_SCHEMA_VERSION)
             put("ruleSchemaVersion", AnalysisCacheStore.RULE_SCHEMA_VERSION)
             put("projectId", projectId)

@@ -916,7 +916,7 @@ fun SelectPeekBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🔬 v24.0 二十核心鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("🔬 v24.1 二十核心鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                     StudioBadge(
                         text = if (framingOk) "✅ 構圖居中正常" else "⚠️ 邊緣切臉風險",
                         color = if (framingOk) TealAccent else AmberAccent
@@ -1518,7 +1518,7 @@ fun SettingsBoostBottomSheet(
 
             // v24.0 20-Core Engine Toolbox Card
             StudioCard {
-                Text("⚙️ v24.0 二十核心引擎工具箱", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("⚙️ v24.1 二十核心引擎工具箱", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("0.2 秒免重解碼規則重算、URI 健康體檢、儲存清理，以及標準 FCPXML/EDL 開放匯出。", fontSize = 11.sp, color = MutedText)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = onRecomputeRulesV24, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
@@ -1780,7 +1780,7 @@ fun FullSequencePreviewDialog(
         return (c.originalAudioGain * c.lufsNormGain.coerceIn(0.6f, 1.4f) * duck * wind * voice).coerceIn(0f, 1f)
     }
 
-    val videoPlayer = remember(doc.clips, doc.muteAllOriginalAudio, doc.aspectRatio) {
+    val videoPlayer = remember(doc.clips, doc.muteAllOriginalAudio) {
         val fastLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(8_000, 24_000, 150, 300)
             .build()

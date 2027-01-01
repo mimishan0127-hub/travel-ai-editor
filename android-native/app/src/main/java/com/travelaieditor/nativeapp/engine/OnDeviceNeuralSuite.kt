@@ -934,7 +934,7 @@ object OnDeviceNeuralSuite {
             if (restCount > 0) {
                 val perFrameW = 0.58f / restCount.toFloat()
                 val altSess = clipSession2
-                if (altSess != null && altSess !== sess && restCount >= 4) {
+                if (altSess != null && altSess !== sess && restCount >= 4 && ThermalMemoryWatchdog.shouldUseDualClipSession()) {
                     val oddFuture = clipDualExec.submit(java.util.concurrent.Callable {
                         val out = ArrayList<FloatArray>(restCount / 2 + 1)
                         var idx = 1

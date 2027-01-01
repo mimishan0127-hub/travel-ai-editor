@@ -129,6 +129,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelAnalysis() {
+        val runningId = _state.value.queueSnapshot.runningProjectId
+        if (runningId.isNotBlank()) {
+            com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.cancelProject(runningId)
+            com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.markFinished(runningId)
+        }
         analysisJob?.cancel()
         analysisJob = null
         _state.update { it.copy(analyzingMsg = "") }
@@ -143,11 +148,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun flushCurrentDraftAsync() {
-        saveJob?.cancel()
         val ctx = getApplication<Application>()
         val snap = _state.value
         if (snap.videos.isEmpty() && snap.timeline.clips.isEmpty() && snap.musicList.isEmpty()) return
-        saveJob = viewModelScope.launch(Dispatchers.IO) {
+        // v24.1: Independent non-cancellable flush so createNewDraft()/autoSaveDraft() NEVER kills old draft save!
+        viewModelScope.launch(Dispatchers.IO) {
             DraftStore.saveDraft(ctx, snap.currentDraftId, snap.videos, snap.musicList, snap.selects, snap.timeline)
         }
     }
@@ -181,7 +186,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 exportedUri = null,
                 exportStatus = "",
                 canUndo = false,
-                canRedo = false
+                canRedo = false,
+                timelineSnapshots = emptyList(),
+                clipSearchQuery = "",
+                missingUriCount = 0
             )
         }
         autoSaveDraft()
@@ -214,6 +222,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             exportStatus = "",
                             canUndo = false,
                             canRedo = false,
+                            timelineSnapshots = com.travelaieditor.nativeapp.engine.TimelineSnapshotStore.list(loaded.id),
+                            clipSearchQuery = "",
+                            missingUriCount = 0,
                             analyzingMsg = ""
                         )
                     }
@@ -228,7 +239,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteDraft(draftId: String) {
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            val doomed = DraftStore.loadDraft(ctx, draftId)
             DraftStore.deleteDraft(ctx, draftId)
+            if (doomed != null) {
+                val doomedUris = doomed.videos.map { it.uri.toString() }
+                com.travelaieditor.nativeapp.engine.UriHealthGuard.releaseUnusedPermissions(ctx, doomedUris, emptySet())
+            }
             val remaining = DraftStore.listDrafts(ctx)
             _state.update { it.copy(drafts = remaining) }
             if (_state.value.currentDraftId == draftId) {
@@ -360,7 +376,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             val pair = if (prof.cachedResult != null && !forceRecompute) {
                                 prof.cachedResult
                             } else {
-                                val dk = if (prof.capturedAtMs > 946684800000L) dayFmt.format(java.util.Date(prof.capturedAtMs)) else ""
+                                val dk = if (prof.capturedAtMs > 946684800000L) com.travelaieditor.nativeapp.engine.MediaNormalizer.circadianDayKey(prof.capturedAtMs) else ""
                                 val (regCode, regSrc) = world.regionForDay(dk)
                                 MediaAnalyzer.analyzeVideo(
                                     context = ctx,
@@ -380,7 +396,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             val d = s3Done.incrementAndGet()
                             val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
                             _state.update { it.copy(analyzingMsg = "🧠 階段 3-4/6：全幀0.25s＋0.1s＋20幀CLIP ($d / ${uniqueProfiles.size}) · ${elapsed}s$regBadge") }
-                            com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyAnalysisProgress(ctx, total + d, total * 2)
+                            com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.updateProgress(targetDraftId, d, uniqueProfiles.size, "階段 3-4/6 深度精審 ($d/${uniqueProfiles.size})")
+                            com.travelaieditor.nativeapp.engine.ExportForegroundService.notifyQueueProgress(
+                                ctx, targetProjectName, d, uniqueProfiles.size,
+                                com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.snapshot.value.pendingCount,
+                                com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.snapshot.value.thermalBadge
+                            )
+                            if (d % 5 == 0) {
+                                com.travelaieditor.nativeapp.engine.AtomicCheckpointEngine.saveCheckpoint(
+                                    ctx,
+                                    com.travelaieditor.nativeapp.engine.AtomicCheckpointEngine.CheckpointState(
+                                        projectId = targetDraftId,
+                                        projectName = targetProjectName,
+                                        totalUris = uris.map { it.toString() },
+                                        completedUris = uris.take(d).map { it.toString() },
+                                        updatedAtMs = System.currentTimeMillis()
+                                    )
+                                )
+                            }
                             sem.release()
                         }
                     }
@@ -399,7 +432,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val missed = MediaAnalyzer.findMissedFishWindows(prof, curList)
                     if (missed.isNotEmpty()) {
                         try {
-                            val dk = if (prof.capturedAtMs > 946684800000L) dayFmt.format(java.util.Date(prof.capturedAtMs)) else ""
+                            val dk = if (prof.capturedAtMs > 946684800000L) com.travelaieditor.nativeapp.engine.MediaNormalizer.circadianDayKey(prof.capturedAtMs) else ""
                             val (regCode, regSrc) = world.regionForDay(dk)
                             val (_, rescuedSlices) = MediaAnalyzer.analyzeVideo(
                                 context = ctx,
@@ -448,7 +481,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     _state.update { st ->
                         val baseSelects = if (replaceExisting) emptyList() else st.selects
                         val baseVideos = if (replaceExisting) emptyList() else st.videos
-                        val clustered = MediaAnalyzer.clusterScenes(baseSelects + finalRawSlices)
+                        val clustered = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.applyV24BatchConsensusAndTakeClusters(MediaAnalyzer.clusterScenes(baseSelects + finalRawSlices))
                         st.copy(
                             videos = baseVideos + finalVideos,
                             selects = clustered,
@@ -456,7 +489,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     autoSaveDraft()
-                    notify("✨ v23.1 導演靈魂大腦 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
+                    notify("✨ v24.1 二十核心全能大腦 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
                 } else {
                     // User switched to another project mid-analysis: commit strictly to original targetDraftId!
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -641,17 +674,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             notify("尚無影片素材可重新分析")
             return
         }
-        val ctx = getApplication<Application>()
-        val prevJob = analysisJob
-        prevJob?.cancel()
-        analysisJob = viewModelScope.launch {
-            try { prevJob?.join() } catch (_: Exception) {}
-            try {
-                runSixStageVideoReview(ctx, currentVideos.map { it.uri }, forceRecompute = true, replaceExisting = true)
-            } finally {
-                _state.update { it.copy(analyzingMsg = "") }
-            }
-        }
+        val targetDraftId = _state.value.currentDraftId
+        val targetProjectName = _state.value.timeline.projectName
+        com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.enqueue(
+            com.travelaieditor.nativeapp.engine.QueuedProjectTask(
+                projectId = targetDraftId,
+                projectName = targetProjectName,
+                uris = currentVideos.map { it.uri },
+                forceRecompute = true,
+                replaceExisting = true
+            )
+        )
+        notify("🔄 已將「$targetProjectName」加入佇列重新全片精審（不干擾其他執行中專案）")
+        ensureQueueConsumerRunning()
     }
 
     /** v12.0 1-Tap Auto-Generate Landmark Chapter Text Cards from Timeline GPS Spots! */
@@ -1934,6 +1969,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val job = jobs[idx]
             val baseFrac = idx.toFloat() / jobs.size
             val sliceFrac = 1f / jobs.size
+            if (!com.travelaieditor.nativeapp.engine.StorageQuotaGC.hasEnoughSpaceForExport(ctx, _state.value.timeline.targetDurationSec, _state.value.export4K)) {
+                _state.update { it.copy(isExporting = false, exportStatus = "手機可用空間不足（建議預留輸出大小 2.5 倍空間）") }
+                notify("⚠️ 手機可用空間不足，已安全取消匯出防止中途失敗")
+                return
+            }
             VideoExporter.exportToGallery(
                 context = ctx,
                 doc = job.doc,

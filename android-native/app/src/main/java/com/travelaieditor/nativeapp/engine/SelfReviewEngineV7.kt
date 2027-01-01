@@ -30,6 +30,18 @@ import kotlin.math.sqrt
  */
 object SelfReviewEngineV7 {
 
+    /**
+     * v24.1 Golden Beat Cue Shield: lets 20-round Self-Review hear MusicAnalyzerV7's
+     * hits ("咚咚咚"), dynamicShiftPoints (sudden loud/soft), pauseStutterPoints, and strongDownbeats!
+     */
+    fun isProtectedGoldenBeatCue(tSec: Float, music: MusicItem?, tolSec: Float = 0.14f): Boolean {
+        if (music == null) return false
+        return music.hits.any { kotlin.math.abs(it - tSec) <= tolSec } ||
+            music.dynamicShiftPoints.any { kotlin.math.abs(it - tSec) <= tolSec } ||
+            music.pauseStutterPoints.any { kotlin.math.abs(it - tSec) <= tolSec } ||
+            music.strongDownbeats.any { kotlin.math.abs(it - tSec) <= tolSec }
+    }
+
     /** v16.7 Gatekeeper Director Concrete Prescriptions (雙腦協作 10 大具名處方簽) */
     enum class DirectorRx(val labelZh: String) {
         RX_TRANSIT_BLOAT("過場超時瘦身"),
@@ -801,7 +813,8 @@ object SelfReviewEngineV7 {
     fun buildHumanDirectorNote(doc: TimelineDoc, diag: DiagnosticReport): String {
         val clips = doc.clips.filter { it.clipKind == ClipKind.VIDEO }
         if (clips.isEmpty()) return ""
-        val openName = clips.first().clipTopSummary.substringBefore("·").trim().ifBlank { clips.first().displayName.take(12) }
+        val firstClip = clips.firstOrNull() ?: return ""
+        val openName = firstClip.clipTopSummary.substringBefore("·").trim().ifBlank { firstClip.displayName.take(12) }
         val heroCount = clips.count { it.emotionalEnergy >= 0.72f || it.matchedCueTier.startsWith("S_CLIMAX") }
         val avgSec = "%.1f".format(doc.totalPlaySec / clips.size.coerceAtLeast(1))
         val soulMode = when (doc.variationSeed % 3) {
@@ -1529,7 +1542,7 @@ object SelfReviewEngineV7 {
     ): Triple<String, String, TimelineDoc>? {
         val clips = doc.clips
         if (clips.size < 3) return null
-        val last = clips.last()
+        val last = clips.lastOrNull() ?: return null
         if (isHardLocked(last)) return null
         val needMore = last.playDurationSec < 2.65f || last.outSec < last.actionHoldEndSec - 0.15f
         val headroom = (last.stableOutSec - last.outSec).coerceAtLeast(0f)

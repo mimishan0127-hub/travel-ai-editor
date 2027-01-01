@@ -352,7 +352,9 @@ object RootTaxonomyEngine {
             hasWord("flower") || hasWord("blossom") || hasWord("sakura") || hasWord("maple") || hasWord("garden") || clip.contains("櫻花") || clip.contains("楓") || clip.contains("花景") -> "SEASONAL_BOTANICAL"
             hasWord("forest") || hasWord("woodland") || hasWord("bamboo") || hasWord("jungle") || (hasWord("tree") && !hasWord("building") && !hasWord("street")) -> "FOREST_WOODLAND_TRAIL"
             hasWord("mountain") || hasWord("hill") || clip.contains("山岳") || clip.contains("山林") -> "MOUNTAIN_HILL_TRAIL"
-            hasWord("station") || hasWord("airport") || hasWord("harbor") || hasWord("platform") || hasWord("subway") -> "TRANSIT_HUB_STATION"
+            // v24.1 Physical Evidence Gate for Transit Hubs: require concrete rail/platform/airport evidence or >=78% CLIP confidence!
+            ((hasWord("station") || hasWord("airport") || hasWord("harbor") || hasWord("platform") || hasWord("subway")) &&
+                (top1Pct >= CLIP_ABSTENTION_THRESHOLD_PCT || hasWord("train") || hasWord("rail") || hasWord("airplane"))) -> "TRANSIT_HUB_STATION"
             // v24.0 Core #2 Physical Evidence Gate: require >=78% CLIP confidence OR concrete food/cup/table evidence!
             (hasWord("food") || hasWord("drink") || hasWord("coffee") || hasWord("cup") || hasWord("meal") || hasWord("dish") ||
                 ((hasWord("cafe") || hasWord("restaurant") || hasWord("bistro") || hasWord("bar") || clip.contains("咖啡") || clip.contains("居酒屋")) &&

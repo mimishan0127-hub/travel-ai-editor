@@ -55,6 +55,8 @@ data class LoadedDraft(
  * Stores projects as compact JSON files in app-private storage (filesDir/drafts/).
  */
 object DraftStore {
+    private val draftLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private fun lockFor(draftId: String): Any = draftLocks.computeIfAbsent(draftId) { Any() }
 
     private fun draftsDir(context: Context): File {
         val dir = File(context.filesDir, "drafts")
@@ -150,7 +152,10 @@ object DraftStore {
             obj.put("name", newName)
             obj.put("updatedAtMs", System.currentTimeMillis())
             obj.optJSONObject("timeline")?.put("projectName", newName)
-            File(draftsDir(context), "$newId.json").writeText(obj.toString(), Charsets.UTF_8)
+            val dupTarget = File(draftsDir(context), "$newId.json")
+            val dupTmp = File(draftsDir(context), "$newId.json.tmp")
+            dupTmp.writeText(obj.toString(), Charsets.UTF_8)
+            if (!dupTmp.renameTo(dupTarget)) { dupTarget.writeText(obj.toString(), Charsets.UTF_8); dupTmp.delete() }
             newId
         } catch (_: Exception) {
             null

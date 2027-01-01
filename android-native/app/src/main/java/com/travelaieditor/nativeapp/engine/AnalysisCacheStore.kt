@@ -126,7 +126,9 @@ object AnalysisCacheStore {
                 put("moodLabel", m.moodLabel)
                 put("musicGenreHint", m.musicGenreHint)
             }
-            file.writeText(obj.toString())
+            val tmpMusic = File(file.parentFile, "${file.name}.tmp")
+            tmpMusic.writeText(obj.toString())
+            if (!tmpMusic.renameTo(file)) { file.writeText(obj.toString()); tmpMusic.delete() }
         } catch (_: Exception) {}
     }
 

@@ -1404,7 +1404,7 @@ object ChapterStoryPlanner {
         sameChapterOnly: Boolean = true
     ) {
         if (list.size < 4 || peopleBias >= 0.85f) return
-        val last = list.last()
+        val last = list.lastOrNull() ?: return
         val badCloser = last.personBehaviorTag == "MASK_WALK" || last.isAwkwardExpr ||
             (last.isTruePersonShot() && last.shotScale == ShotScale.CLOSE_UP && last.storyRole != "OUTRO" && !last.faceExpressionLabel.contains("笑"))
         if (!badCloser) return

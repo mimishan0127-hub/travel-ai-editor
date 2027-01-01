@@ -375,7 +375,7 @@ object MediaAnalyzer {
         if (projReg.isNotBlank()) addVote("", projReg, 1.8f, "專案名稱")
 
         for (p in profiles) {
-            val dayKey = if (p.capturedAtMs > 946684800000L) dayFmt.format(java.util.Date(p.capturedAtMs)) else ""
+            val dayKey = if (p.capturedAtMs > 946684800000L) MediaNormalizer.circadianDayKey(p.capturedAtMs) else ""
             if (p.gpsLat != null && p.gpsLng != null && p.capturedAtMs > 946684800000L) {
                 gpsDonors.add(Triple(p.capturedAtMs, p.gpsLat to p.gpsLng, p.geoSpotName))
             }

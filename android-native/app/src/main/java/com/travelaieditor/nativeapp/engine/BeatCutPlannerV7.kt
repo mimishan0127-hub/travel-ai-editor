@@ -6,6 +6,7 @@ import com.travelaieditor.nativeapp.model.CutCueTier
 import com.travelaieditor.nativeapp.model.MusicItem
 import com.travelaieditor.nativeapp.model.MusicalCutCue
 import com.travelaieditor.nativeapp.model.PacingDensity
+import com.travelaieditor.nativeapp.model.ShotScale
 import com.travelaieditor.nativeapp.model.TimelineClip
 import com.travelaieditor.nativeapp.model.TimelineDoc
 import kotlin.math.abs
@@ -393,14 +394,18 @@ object BeatCutPlannerV7 {
                 val inRapidBurst = (doc.beatCutMode == BeatCutMode.DRUM_HITS || doc.beatCutMode == BeatCutMode.DYNAMIC_STUTTER || doc.beatCutMode == BeatCutMode.RAPID_BURST) &&
                     (primary?.rapidBursts?.any { songSec in (it.startSec - 0.5f)..(it.startSec + 2.2f) } == true)
                 val nearPreDrop = primary != null && primary.preDropBreathSec > 1f && (primary.preDropBreathSec - songSec) in 0.4f..2.2f
-                // v21.1 Emotion-Driven Human Breathing Curve (replaces mechanical i % 2 odd/even chopping!)
+                // v22.0 Semantic-to-Music Human Breathing Choreography (Root-6 Narrative Role × Musical Tension!)
+                val role6 = clip.root6NarrativeRole
                 val roleBreathMul = when {
-                    isTransitI -> 0.56f // Transit crosswalk/street stays brisk 1.4s-2.1s
+                    role6 == "CHAPTER_BRIDGE_INSERT" -> 0.54f // Ticket/sign bridge stays crisp 1.1s-1.6s!
+                    isTransitI || role6 == "TRANSIT_CONNECTOR" -> 0.56f // Transit crosswalk/street stays brisk 1.4s-2.1s
+                    inRapidBurst && (role6 == "DETAIL_INSERT" || !isTransitI) -> 0.66f // Rapid drum fill ("咚咚咚") -> crisp detail insert bursts!
                     nearPreDrop -> 0.80f // Pre-Drop Tension Hold right before Chorus/Drop explosion
-                    inRapidBurst && !isTransitI -> 0.70f // Brisk accent cuts on rapid drum fills ("咚咚咚")
-                    clip.storyRole == "OUTRO" || clip.audioCutFitness == "SOFT_FLOW" -> 1.24f
-                    musicTension <= 0.38f -> 1.28f // Quiet emotional verse -> hold & breathe like a human editor!
-                    musicTension >= 0.68f -> 0.78f // High-energy chorus -> crisp rhythmic pace
+                    role6 == "CLOSER_ECHO" || clip.storyRole == "OUTRO" || clip.audioCutFitness == "SOFT_FLOW" -> 1.26f
+                    musicTension <= 0.38f && (role6 == "BREATHING_VISTA" || role6 == "ESTABLISHER" || clip.cameraGrammarTag == "STATIC_BREATHE") -> 1.34f // Quiet verse + vista -> deep cinematic breath!
+                    musicTension <= 0.38f -> 1.26f // Quiet emotional verse -> hold & breathe like a human editor!
+                    musicTension >= 0.68f -> 0.76f // High-energy chorus -> crisp rhythmic pace
+                    role6 == "DETAIL_INSERT" -> 0.82f // Insert shots stay punchy & crisp
                     clip.aestheticScore >= 0.72f || clip.shotScale == ShotScale.WIDE -> 1.16f
                     else -> 0.94f
                 }
@@ -451,7 +456,9 @@ object BeatCutPlannerV7 {
                                 isStrongContrast -> 1.45f
                                 abs(d - prevDur) >= 0.55f -> 1.05f
                                 else -> -0.65f
-                            }
+                            } + (if (clip.hasSpeech && d < 1.85f) -1.20f else 0f) + (
+                                if (i > 0 && isPrimeAccent && clips[i - 1].shotScale != clip.shotScale) 0.75f else 0f
+                            )
                             // v16.0 Climax Crown-Lock: reward S/A Crown Hero shots on S-tier drops/big_hit/vocal_surge,
                             // and discourage wasting S-tier climaxes on empty Transit B-roll!
                             val isHighImpactClip = !ChapterStoryPlanner.isTransitBroll(clip) && (
@@ -523,7 +530,10 @@ object BeatCutPlannerV7 {
             val nextTrans = clips.getOrNull(i + 1)
             val transComp = transitionPeakCompensationSec(nextTrans, i < n - 1)
 
-            val rawTargetEnd = (cue.timeSec + personalOff - transComp).coerceAtLeast(runningTime + minDurs[i])
+            // v22.0 Perceptual Visual Lead-in (-35ms = ~1 frame early on hard-cut drum/stutter hits for razor-sharp human audio-visual sync!)
+            val isHardCutNow = nextTrans == null || nextTrans.transitionIn == "hard_cut"
+            val perceptualLead = if (isHardCutNow && i < n - 1 && (cue.kind == "big_hit" || cue.kind == "stutter_return" || cue.kind == "drop")) 0.035f else 0f
+            val rawTargetEnd = (cue.timeSec + personalOff - transComp - perceptualLead).coerceAtLeast(runningTime + minDurs[i])
             // Frame quantization to exact export FPS
             val quantizedEnd = (rawTargetEnd / frameDur).roundToInt() * frameDur
             val desiredPlayDur = (quantizedEnd - runningTime).coerceIn(minDurs[i], maxDurs[i])

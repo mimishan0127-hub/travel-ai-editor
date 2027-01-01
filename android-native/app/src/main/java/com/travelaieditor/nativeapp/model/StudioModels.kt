@@ -389,7 +389,11 @@ data class SelectClip(
     val root2Activity: String = "",
     val root3Place: String = "",
     val root4Climate: String = "",
-    val root5Intent: String = ""
+    val root5Intent: String = "",
+    // v22.0 Universal Daily-Life + Global-Travel 6D Extensions (dual-label + camera grammar + narrative role)
+    val secondarySubjectType: SubjectType? = null,
+    val root6NarrativeRole: String = "",
+    val cameraGrammarTag: String = ""
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
     fun root5DSignature(): String = "$root1Entity|$root2Activity|$root3Place"
@@ -513,6 +517,10 @@ data class TimelineClip(
     val root3Place: String = "",
     val root4Climate: String = "",
     val root5Intent: String = "",
+    // v22.0 Universal Daily-Life + Global-Travel 6D Extensions
+    val secondarySubjectType: SubjectType? = null,
+    val root6NarrativeRole: String = "",
+    val cameraGrammarTag: String = "",
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)

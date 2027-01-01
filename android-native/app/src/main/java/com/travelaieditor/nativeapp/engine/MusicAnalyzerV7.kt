@@ -397,6 +397,28 @@ object MusicAnalyzerV7 {
             }
             dScan += 4
         }
+        // v22.0 Loudness-War Adaptive Percentile Fallback: for compressed EDM/K-Pop tracks where fixed 0.17f finds < 3 shifts,
+        // pick the track's own Top 12% sharpest 0.8s energy/spectral transitions so loud songs NEVER lose human dynamic cuts!
+        if (dynamicShiftScored.size < 3 && n > 120) {
+            val deltas = mutableListOf<Pair<Int, Float>>()
+            var pScan = 50
+            while (pScan < n - 50) {
+                val before = avgSlice(normLufs, pScan - 40, pScan - 4)
+                val after = avgSlice(normLufs, pScan + 4, pScan + 40)
+                val specJump = spectralShift[pScan] / maxSpecShift
+                deltas.add(pScan to (abs(after - before) + specJump * 0.25f))
+                pScan += 12
+            }
+            val sortedD = deltas.map { it.second }.sorted()
+            val p88 = if (sortedD.isNotEmpty()) sortedD[(sortedD.size * 0.88f).toInt().coerceIn(0, sortedD.lastIndex)] else 0.14f
+            deltas.filter { it.second >= max(0.11f, p88) }.sortedByDescending { it.second }.forEach { (idx, score) ->
+                val tSec = round2(frames[idx].timeSec)
+                if (dynamicShiftScored.none { abs(it.first - tSec) < 2.2f } && dynamicShiftScored.size < 12) {
+                    dynamicShiftScored.add(tSec to (0.68f + score * 0.45f).coerceIn(0.68f, 0.96f))
+                }
+            }
+            dynamicShiftScored.sortBy { it.first }
+        }
         val dynamicShiftPoints = dynamicShiftScored.map { it.first }
 
         // 7B. v14.2 Universal Multi-Instrument Big Accent Hit (Crash Cymbal + Kick / Chord Slam / Timpani)
@@ -641,9 +663,13 @@ object MusicAnalyzerV7 {
             if (idx < max(4, maxSTier / 5)) sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "vocal_surge", mag))
             else rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "vocal_climax", mag * 0.90f))
         }
-        // Piano / Guitar chord strikes & Flute / Violin melodic swells (auto-active on melodic/acoustic passages!)
-        chordAttackScored.sortedByDescending { it.second }.take(max(24, (durSec / 2.2f).roundToInt())).forEach { (t, mag) ->
-            rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "chord_attack", mag))
+        // Piano / Guitar chord strikes & Flute / Violin melodic swells (v22.0: elevate top chord attacks to S_CLIMAX on drumless acoustic tracks!)
+        chordAttackScored.sortedByDescending { it.second }.take(max(24, (durSec / 2.2f).roundToInt())).forEachIndexed { idx, (t, mag) ->
+            if (isMelodicAcoustic && idx < max(4, maxSTier / 4)) {
+                sCandidates.add(MusicalCutCue(t, CutCueTier.S_CLIMAX, "chord_attack", max(mag, 0.93f)))
+            } else {
+                rawCues.add(MusicalCutCue(t, CutCueTier.A_PHRASE, "chord_attack", mag))
+            }
         }
         melodicSwellScored.sortedByDescending { it.second }.forEachIndexed { idx, (t, mag) ->
             if (isMelodicAcoustic && idx < max(6, maxSTier / 3)) {

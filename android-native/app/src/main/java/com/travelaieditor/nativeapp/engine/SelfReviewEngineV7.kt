@@ -384,9 +384,15 @@ object SelfReviewEngineV7 {
         val seamPen = if (audit050.seamSmoothPct < 92) min(3.0f, (92 - audit050.seamSmoothPct) * 0.25f) else 0f
         val abaEchoCount = countAbaPingPong(clips)
         val abaEchoPen = min(8.0f, abaEchoCount * 3.5f)
+        // v22.0 Human Feel Index: penalize monotone equal-length pacing (no breathing variance) or abrupt short outro!
+        val playDurs = clips.map { it.playDurationSec }
+        val hasBreathingHold = playDurs.any { it >= 3.0f }
+        val hasCrispAccent = playDurs.any { it <= 2.0f }
+        val monotonePacingPen = if (clips.size >= 8 && (!hasBreathingHold || !hasCrispAccent)) 2.5f else 0f
+        val abruptOutroPen = if (clips.size >= 4 && clips.last().playDurationSec < clips[clips.lastIndex - 1].playDurationSec - 0.5f && clips.last().playDurationSec < 2.2f) 2.0f else 0f
 
         val totalScore = (beatScore + sTierScore + energyScore + actionScore + vocalScore +
-            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen - peopleDriftPen - intentMismatchPen - seamPen - abaEchoPen)
+            dupScore + scaleScore + eyeScore + colorScore + breathScore - durPen - blinkPen - transitPen - whiplashPen - climaxPen - outroPen - framingDefectPen - peopleDriftPen - intentMismatchPen - seamPen - abaEchoPen - monotonePacingPen - abruptOutroPen)
             .roundToInt().coerceIn(0, 100)
 
         val abaTag = if (abaEchoCount > 0) " · 乒乓${abaEchoCount}" else ""

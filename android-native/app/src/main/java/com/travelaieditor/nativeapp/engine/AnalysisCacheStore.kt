@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * - Tracks per-video analysis fingerprints so incremental re-analysis only processes new/changed videos.
  */
 object AnalysisCacheStore {
-    const val CACHE_SCHEMA_VERSION = 211
+    const val CACHE_SCHEMA_VERSION = 220
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.filesDir, "v7_analysis_cache")
@@ -354,6 +354,9 @@ object AnalysisCacheStore {
                         put("root3Place", s.root3Place)
                         put("root4Climate", s.root4Climate)
                         put("root5Intent", s.root5Intent)
+                        put("secondarySubjectType", s.secondarySubjectType?.name ?: "")
+                        put("root6NarrativeRole", s.root6NarrativeRole)
+                        put("cameraGrammarTag", s.cameraGrammarTag)
                         val msArr = JSONArray()
                         s.microSamples.forEach { ms ->
                             msArr.put(JSONObject().apply {
@@ -534,6 +537,9 @@ object AnalysisCacheStore {
                     root3Place = o.optString("root3Place", ""),
                     root4Climate = o.optString("root4Climate", ""),
                     root5Intent = o.optString("root5Intent", ""),
+                    secondarySubjectType = o.optString("secondarySubjectType", "").takeIf { it.isNotBlank() }?.let { runCatching { com.travelaieditor.nativeapp.model.SubjectType.valueOf(it) }.getOrNull() },
+                    root6NarrativeRole = o.optString("root6NarrativeRole", ""),
+                    cameraGrammarTag = o.optString("cameraGrammarTag", ""),
                     microSamples = (o.optJSONArray("microSamples") ?: JSONArray()).let { ma ->
                         List(ma.length()) { mi ->
                             val mo = ma.getJSONObject(mi)

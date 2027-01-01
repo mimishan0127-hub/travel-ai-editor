@@ -185,3 +185,26 @@
   - Added scenic/landmark veto on `hasAnimalLbl` / `hasMarineLbl` so night river reflections (`河畔步道`, e.g. Kyoto Kamogawa) are never mislabeled `🐾動物萌寵`.
   - Added street-archway/landmark veto on generic ML Kit `isFoodStreet` so shopping-street entrances (`日本商店街入口`, e.g. Osaka Tsutenkaku) are never mislabeled `🍜美食特寫`.
   - Added walking-vlog hair-graze exemption (`headCutLimit = 0.72f` when protagonist/couple face is intact and expression is natural) so clean couple walking shots aren't falsely killed as `⛔修邊後仍嚴重切頭/半臉紅線淘汰`.
+
+
+---
+
+## Wave G — v22.0.0 (Universal Daily-Life × Global-Travel 6D Taxonomy + Human-Editor Brain Choreography)
+**Version**: `versionCode = 220`, `versionName = "22.0.0"`, `CACHE_SCHEMA_VERSION = 220`
+**Highest Invariant Preserved**: 100% 6-Stage Full-Watch Footage Analysis (zero frame skipping) + 20-Round Full-Timeline Dual-Brain Self-Review.
+
+### 1. Universal 6-Dimensional Taxonomy & Dual-Label Semantics (`StudioModels.kt`, `RootTaxonomyEngine.kt`, `MediaAnalyzer.kt`)
+- Added backward-compatible fields `secondarySubjectType`, `root6NarrativeRole`, and `cameraGrammarTag` to `SelectClip`, `TimelineClip`, `AnalysisCacheStore`, and `DraftStore`.
+- Expanded `RootTaxonomyEngine` to cover both **Daily Life** (`FAMILY_KIDS_PLAY`, `PET_DAILY_COMPANION`, `HANDS_POV_CRAFT`, `OBJECT_HERO_MACRO`, `COOKING_BAKING`, `WORK_STUDY_DESK`, `UNBOXING_HAUL`, `FITNESS_SPORT`, `CAMPING_PICNIC`, `CELEBRATION_PARTY`, `HOME_KITCHEN_LIVING`, `GYM_COURT_STUDIO`, `PARK_NEIGHBORHOOD`) and **Global Travel** (`THEME_PARK_RIDE`, `WATER_SPORT_DIVE`, `WINTER_SNOW_PLAY`, `EURO_PLAZA_CATHEDRAL`).
+- Added extreme-scene exemptions: Snow/Glacier (`isSnowAlpine`), Aurora/Night Sky (`isAuroraNightSky`), Steam/Mist Food/Onsen (`isSteamMistFood`), Ticket/Sign Bridge (`isTicketOrSignBridge`), and lively Kids/Pets framing tolerance (`isVividKidsOrPet`).
+- Added **Dimension 5 Camera Grammar** (`PUSH_REVEAL`, `PAN_ORBIT`, `POV_INSERT`, `STATIC_BREATHE`, `ESTABLISHING_WIDE`, `CLOSE_UP_DETAIL`, `FOLLOW_WALK`, `MEDIUM_ACTION`) and **Dimension 6 Narrative Role** (`HOOK_MAGNET`, `ESTABLISHER`, `CORE_EXPERIENCE`, `DETAIL_INSERT`, `BREATHING_VISTA`, `TRANSIT_CONNECTOR`, `CHAPTER_BRIDGE_INSERT`, `CLOSER_ECHO`) with full Traditional Chinese `labelZh()` mappings.
+
+### 2. Extreme-Genre Adaptive Musicality & Perceptual Hard-Cut Sync (`MusicAnalyzerV7.kt`, `BeatCutPlannerV7.kt`)
+- Added **Loudness-War Adaptive Percentile `dynamicShift`** fallback (Top 12% energy + spectral transitions) for compressed EDM/K-Pop tracks.
+- Elevated top `chord_attack` cues to `S_CLIMAX` on drumless acoustic/piano/string tracks (`isMelodicAcoustic`).
+- Wired **Root-6 Narrative Role × Musical Tension** choreography into `BeatCutPlannerV7` (`BREATHING_VISTA` lingers `1.34x` in quiet verses; `DETAIL_INSERT` & `CHAPTER_BRIDGE_INSERT` stay crisp on rapid drum fills / chapter opens; `CLOSER_ECHO` holds on outro).
+- Added **-35ms Perceptual Visual Lead-in** on hard-cut `big_hit`/`stutter_return`/`drop` cues, **Scale-Contrast Hard-Cut Bonus**, and **Speech Word Protection** (`clip.hasSpeech && d < 1.85f` penalty).
+
+### 3. Strict-Chrono Shot Grammar & Human Feel Index (`ChapterStoryPlanner.kt`, `SelfReviewEngineV7.kt`, `EditorBrain.kt`)
+- **Intra-Chapter Ticket/Sign Bridge Front-Placement** + **Anti-Jump-Cut Interleaver** (separates consecutive identical-scale close-up selfies using same-chapter `DETAIL_INSERT` / scenery while keeping 100% strict Day 1 → Day 2 → Day 3 chronological order).
+- **Human Feel Index** in `SelfReviewEngineV7`: penalizes monotone equal-length pacing (requires both breathing holds `>= 3.0s` and crisp accents `<= 2.0s` in 8+ clip timelines) and abrupt short outros.

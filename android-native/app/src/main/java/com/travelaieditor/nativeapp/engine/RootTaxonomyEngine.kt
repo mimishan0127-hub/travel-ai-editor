@@ -26,7 +26,11 @@ object RootTaxonomyEngine {
         val canonicalSubCluster: String,
         val criticScorePenalty: Float,
         val isHardRejected: Boolean,
-        val isTransitExempt: Boolean
+        val isTransitExempt: Boolean,
+        // v22.0 6D Universal Extensions (dual-label + camera grammar + narrative role)
+        val secondarySubject: SubjectType? = null,
+        val root6NarrativeRole: String = "CORE_EXPERIENCE",
+        val cameraGrammarTag: String = "MEDIUM_ACTION"
     )
 
     data class Signals(
@@ -80,7 +84,20 @@ object RootTaxonomyEngine {
         }) && !sig.isSmiling && !sig.hasHandAction
         val isUnderwater = lbls.any { it.contains("underwater") || it.contains("coral") || it.contains("fish") || it.contains("aquarium") || it.contains("scuba") }
         val isFireworksOrStage = sig.meanLuma <= 0.34f && sig.saturation >= 0.42f
+        // v22.0 Extreme Global & Daily-Life Exemptions (Snow/Glacier, Aurora Night Sky, Steam/Mist Food/Onsen, Ticket/Sign Bridge)
+        val isSnowAlpine = sig.meanLuma >= 0.72f && sig.saturation <= 0.22f && (
+            lbls.any { it.contains("snow") || it.contains("ski") || it.contains("glacier") || it.contains("ice") } ||
+                clip.contains("雪") || clip.contains("冰川") || clip.contains("滑雪")
+        )
+        val isAuroraNightSky = sig.meanLuma <= 0.32f && sig.saturation >= 0.34f && (
+            lbls.any { it.contains("aurora") || it.contains("sky") || it.contains("star") || it.contains("night") } ||
+                clip.contains("極光") || clip.contains("星空") || clip.contains("銀河")
+        )
+        val isSteamMistFood = (clip.contains("拉麵") || clip.contains("火鍋") || clip.contains("咖啡") || clip.contains("溫泉") || clip.contains("料理") || clip.contains("煎") || clip.contains("湯")) &&
+            sig.saturation <= 0.34f
         val isDenseTextCard = sig.ocrText.length >= 10 && sig.motionScore <= 0.28f && sig.faceAreaRatio < 0.015f
+        val isTicketOrSignBridge = (sig.ocrText.length in 3..40 || clip.contains("招牌") || clip.contains("門票") || clip.contains("車站") || clip.contains("菜單")) &&
+            sig.faceAreaRatio < 0.018f && sig.motionScore <= 0.36f
         val isMacroShowcase = sig.objectAreaRatio >= 0.65f && sig.roiSharpness >= 0.30f && sig.motionScore <= 0.26f && sig.faceAreaRatio < 0.015f
         val isTunnelOrDarkReveal = sig.lumaSpan >= 0.40f && !sig.isSilentTimelapse
         val isSuperSlowMo = sig.captureFps >= 100f
@@ -105,17 +122,24 @@ object RootTaxonomyEngine {
             it.contains("person") || it.contains("people") || it.contains("selfie") || it.contains("portrait") || it.contains("smile")
         }
 
+        val isKidsFamily = (lbls.any { it.contains("child") || it.contains("toddler") || it.contains("baby") || it.contains("kid") } ||
+            clip.contains("親子") || clip.contains("小孩") || clip.contains("寶寶")) && realFgFaceRatio >= 0.015f
+        val isHandsPovCraft = sig.hasHandAction && realFgFaceRatio < 0.022f && sig.objectAreaRatio >= 0.18f
+
         val root1 = when {
+            isKidsFamily -> "FAMILY_KIDS_PLAY"
             realFgFaceCount >= 3 -> "PROTAGONIST_GROUP"
             realFgFaceCount == 2 && realFgFaceRatio >= 0.020f -> "PROTAGONIST_COUPLE"
             realFgFaceRatio >= 0.020f -> "PROTAGONIST_SOLO"
             sig.isSilhouetteHuman && !isFakeStatueOrScreenFace -> "SILHOUETTE_HUMAN"
             hasMarineLbl -> "ANIMAL_MARINE_AQUATIC"
-            hasAnimalLbl -> if (lbls.any { it.contains("cat") || it.contains("dog") || it.contains("pet") }) "ANIMAL_COMPANION" else "ANIMAL_WILD_SAFARI"
+            hasAnimalLbl -> if (lbls.any { it.contains("cat") || it.contains("dog") || it.contains("pet") } || clip.contains("貓") || clip.contains("狗") || clip.contains("寵物")) "PET_DAILY_COMPANION" else "ANIMAL_WILD_SAFARI"
             hasPerformerLbl -> "ARTISAN_PERFORMER"
+            isHandsPovCraft -> "HANDS_POV_CRAFT"
             sig.hasBodyPose && sig.isBackViewPose && (hasMlHuman || sig.objectAreaRatio >= 0.14f) -> "PROTAGONIST_BACK_TRACK"
             hasMlHuman && sig.objectAreaRatio in 0.12f..0.65f && sig.shotScale != ShotScale.WIDE -> "STREET_HUMAN_HERO"
             hasCrowdLbl && realFgFaceRatio < 0.020f -> "CROWD_FESTIVAL"
+            isMacroShowcase -> "OBJECT_HERO_MACRO"
             else -> "NON_HUMAN_PURE"
         }
 
@@ -142,20 +166,39 @@ object RootTaxonomyEngine {
         val isAirSeaCable = hasWord("airplane") || hasWord("aircraft") || hasWord("boat") || hasWord("ship") || hasWord("ferry") || hasWord("gondola") || hasWord("cable car") || hasWord("balloon") || clip.contains("纜車") || clip.contains("航程")
         val isWorshipRitual = clip.contains("參拜") || clip.contains("祈福") || clip.contains("達摩") || clip.contains("御守") || hasWord("temple") || hasWord("shrine") || hasWord("church")
         val isMuseumCraft = hasWord("museum") || hasWord("art") || hasWord("souvenir") || hasWord("gift") || hasWord("shop") || hasWord("store") || clip.contains("伴手禮") || clip.contains("開箱") || clip.contains("市集") || clip.contains("文創")
-        val isAdventure = lblStr.contains("ski") || lblStr.contains("surf") || lblStr.contains("hiking") || lblStr.contains("kayak") || isUnderwater || (sig.motionScore >= 0.65f && !isRoadVehicle)
+        // v22.0 Daily-Life + Global-Travel Activity Detectors
+        val isCookingBaking = hasWord("cooking") || hasWord("kitchen") || hasWord("pan") || hasWord("baking") || clip.contains("下廚") || clip.contains("烘焙") || clip.contains("料理") || clip.contains("手沖")
+        val isWorkStudyDesk = hasWord("laptop") || hasWord("desk") || hasWord("computer") || hasWord("notebook") || hasWord("reading") || hasWord("book") || clip.contains("工作") || clip.contains("讀書") || clip.contains("書桌")
+        val isUnboxingHaul = (hasWord("box") || hasWord("package") || hasWord("unboxing") || clip.contains("開箱") || clip.contains("戰利品")) && (sig.hasHandAction || isMacroShowcase)
+        val isFitnessSport = hasWord("gym") || hasWord("fitness") || hasWord("workout") || hasWord("running") || hasWord("basketball") || hasWord("tennis") || hasWord("badminton") || hasWord("yoga") || clip.contains("運動") || clip.contains("健身")
+        val isCampingPicnic = hasWord("camping") || hasWord("tent") || hasWord("campfire") || hasWord("picnic") || clip.contains("露營") || clip.contains("野餐")
+        val isCelebrationParty = hasWord("birthday") || hasWord("party") || hasWord("wedding") || hasWord("candle") || hasWord("fireworks") || clip.contains("生日") || clip.contains("慶生") || clip.contains("煙火")
+        val isThemeParkRide = hasWord("roller coaster") || hasWord("amusement") || hasWord("ferris wheel") || hasWord("carousel") || clip.contains("樂園") || clip.contains("遊樂") || clip.contains("迪士尼") || clip.contains("環球")
+        val isWaterSportDive = isUnderwater || hasWord("surf") || hasWord("kayak") || hasWord("snorkel") || hasWord("diving") || clip.contains("浮潛") || clip.contains("衝浪")
+        val isWinterSnowPlay = hasWord("ski") || hasWord("skiing") || hasWord("snowboard") || hasWord("sled") || clip.contains("滑雪") || clip.contains("玩雪")
+        val isAdventure = lblStr.contains("hiking") || lblStr.contains("climb") || (sig.motionScore >= 0.65f && !isRoadVehicle)
         val isStayRelax = lblStr.contains("hotel") || lblStr.contains("resort") || lblStr.contains("pool") || lblStr.contains("bed") || lblStr.contains("spa")
 
-        val isCouplePlayful = (root1 == "PROTAGONIST_COUPLE" || root1 == "PROTAGONIST_GROUP") &&
+        val isCouplePlayful = (root1 == "PROTAGONIST_COUPLE" || root1 == "PROTAGONIST_GROUP" || root1 == "FAMILY_KIDS_PLAY") &&
             (sig.isSmiling || sig.isLaughingAudio || sig.hasHandAction || sig.motionScore >= 0.25f)
 
         val root2 = when {
+            isCelebrationParty -> "CELEBRATION_PARTY"
             isToast -> "DRINK_TOAST_NIGHTLIFE"
+            isCookingBaking -> "COOKING_BAKING"
             isFoodHot -> "FOOD_WARM_BOWL_SOUP"
             isFoodGrill -> "FOOD_GRILL_STEAK_BBQ"
             isFoodSeafood -> "FOOD_SEAFOOD_FRESH"
             isFoodBakeryPasta -> "FOOD_BAKERY_PASTA_CAFE"
             isFoodDessertDrink -> "FOOD_DESSERT_BEVERAGE"
             isFoodStreet -> "FOOD_STREET_SNACK_MARKET"
+            isUnboxingHaul -> "UNBOXING_HAUL"
+            isWorkStudyDesk -> "WORK_STUDY_DESK"
+            isFitnessSport -> "FITNESS_SPORT"
+            isCampingPicnic -> "CAMPING_PICNIC"
+            isThemeParkRide -> "THEME_PARK_RIDE"
+            isWaterSportDive -> "WATER_SPORT_DIVE"
+            isWinterSnowPlay -> "WINTER_SNOW_PLAY"
             sig.hasHandAction && realFgFaceRatio < 0.03f -> "POV_HAND_OBJECT"
             isCouplePlayful -> "PLAYFUL_INTERACTION"
             isAirSeaCable -> "TRANSIT_AIR_SEA_CABLE"
@@ -183,8 +226,12 @@ object RootTaxonomyEngine {
             hasWord("cafe") || hasWord("restaurant") || hasWord("bistro") || hasWord("bar") || clip.contains("咖啡") || clip.contains("居酒屋") -> "DINING_CAFE_AMBIENCE"
             hasWord("market") || hasWord("bazaar") || hasWord("mall") || hasWord("arcade") || clip.contains("商店街") || clip.contains("市集") || clip.contains("夜市") -> "LOCAL_MARKET_ARCADE"
             hasWord("museum") || hasWord("gallery") || hasWord("library") -> "GALLERY_INDOOR_CULTURE"
+            hasWord("kitchen") || hasWord("living room") || hasWord("sofa") || hasWord("couch") || hasWord("home") || clip.contains("居家") || clip.contains("客廳") || clip.contains("廚房") -> "HOME_KITCHEN_LIVING"
+            hasWord("gym") || hasWord("stadium") || hasWord("court") || hasWord("studio") || clip.contains("健身房") || clip.contains("球場") -> "GYM_COURT_STUDIO"
+            hasWord("plaza") || hasWord("fountain") || hasWord("cathedral") || clip.contains("歐式") || clip.contains("廣場") -> "EURO_PLAZA_CATHEDRAL"
+            hasWord("park") || hasWord("playground") || clip.contains("公園") -> "PARK_NEIGHBORHOOD"
             hasWord("hotel") || hasWord("resort") || hasWord("room") || hasWord("interior") || clip.contains("住宿") -> "RESORT_STAY_INTERIOR"
-            sig.lightingMood == LightingMood.NIGHT && (hasWord("neon") || hasWord("city") || hasWord("street") || isFireworksOrStage) -> "NEON_NIGHT_DISTRICT"
+            sig.lightingMood == LightingMood.NIGHT && (hasWord("neon") || hasWord("city") || hasWord("street") || isFireworksOrStage || isAuroraNightSky) -> "NEON_NIGHT_DISTRICT"
             hasWord("skyscraper") || hasWord("tower") || hasWord("bridge") || hasWord("skyline") || clip.contains("展望台") || clip.contains("通天閣") -> "MODERN_SKYLINE_TOWER"
             clip.contains("老街") || clip.contains("町家") || hasWord("alley") -> "OLD_TOWN_COBBLESTONE"
             else -> "URBAN_GENERAL_STREET"
@@ -220,15 +267,16 @@ object RootTaxonomyEngine {
         }
 
         // === Post-Trim Hard Redline Gate (Evaluated STRICTLY AFTER Stage 4 Trim!) ===
-        // v21.1 Walking-Vlog Hair-Graze Exemption: if a protagonist/couple face is intact (not face-cropped or half-face-cut)
-        // and expression is natural, require >= 0.72f head-top cut before hard-rejecting (prevents killing clean couple walking shots)!
-        val isIntactVlogProtagonist = root1.startsWith("PROTAGONIST") && !sig.isAwkwardExpr &&
-            sig.faceCroppedRatioPostTrim < 0.42f && sig.halfFaceCutRatioPostTrim < 0.28f
-        val headCutLimit = if (isIntactVlogProtagonist) 0.72f else 0.45f
+        // v22.0 Walking-Vlog + Lively Kids/Pets Exemption + Snow/Aurora/Steam Blown-Highlight Exemption!
+        val isVividKidsOrPet = root1 == "FAMILY_KIDS_PLAY" || root1 == "PET_DAILY_COMPANION"
+        val isIntactVlogProtagonist = (root1.startsWith("PROTAGONIST") || isVividKidsOrPet) && !sig.isAwkwardExpr &&
+            sig.faceCroppedRatioPostTrim < (if (isVividKidsOrPet) 0.50f else 0.42f) &&
+            sig.halfFaceCutRatioPostTrim < (if (isVividKidsOrPet) 0.34f else 0.28f)
+        val headCutLimit = if (isIntactVlogProtagonist) 0.74f else 0.45f
         val isSevereFraming = sig.headCutRatioPostTrim >= headCutLimit ||
-            sig.faceCroppedRatioPostTrim >= 0.42f ||
-            sig.halfFaceCutRatioPostTrim >= 0.28f
-        val isSevereBlown = sig.blownHighlightPct >= 0.55f && !isFireworksOrStage
+            sig.faceCroppedRatioPostTrim >= (if (isVividKidsOrPet) 0.52f else 0.42f) ||
+            sig.halfFaceCutRatioPostTrim >= (if (isVividKidsOrPet) 0.35f else 0.28f)
+        val isSevereBlown = sig.blownHighlightPct >= 0.55f && !isFireworksOrStage && !isSnowAlpine && !isAuroraNightSky && !isSteamMistFood
         val isHardReject = isSevereFraming || isSevereBlown
 
         // === Foreground Interaction Transit Exemption ===
@@ -253,9 +301,49 @@ object RootTaxonomyEngine {
             else -> "INTENT_BONDING_VIBE"
         }
 
-        // === Single-Direction Derived SubjectType & SubCluster (Read-Only from 5 Roots!) ===
+        // === Single-Direction Derived SubjectType, Dual-Label Secondary Subject, Camera Grammar & Root 6 Narrative Role ===
         val canonicalSubject = deriveSubjectType(root1, root2, root3, isHardReject)
         val canonicalSubCluster = deriveSubCluster(root1, root2, root3, root4, isHardReject)
+
+        // v22.0 Dual-Label Secondary Subject (e.g. Couple + Cafe/Food, Eating on Train, Person + Landmark)
+        val secondarySubject: SubjectType? = when {
+            isHardReject -> null
+            canonicalSubject == SubjectType.PEOPLE_INTERACTION && (root2.startsWith("FOOD_") || root2 == "COOKING_BAKING" || root2 == "DRINK_TOAST_NIGHTLIFE") -> SubjectType.FOOD_SHOP
+            canonicalSubject == SubjectType.PEOPLE_INTERACTION && root2.startsWith("TRANSIT_") -> SubjectType.TRANSPORT_RIDE
+            canonicalSubject == SubjectType.PEOPLE_INTERACTION && (root3 == "DINING_CAFE_AMBIENCE" || root3 == "LOCAL_MARKET_ARCADE") -> SubjectType.SHOP_CAFE
+            canonicalSubject == SubjectType.PEOPLE_INTERACTION && (root3 == "RELIGIOUS_SACRED_SITE" || root3 == "HISTORIC_CASTLE_RUINS" || root3 == "EURO_PLAZA_CATHEDRAL") -> SubjectType.ARCHITECTURE_LANDMARK
+            canonicalSubject == SubjectType.FOOD_SHOP && root2.startsWith("TRANSIT_") -> SubjectType.TRANSPORT_RIDE
+            canonicalSubject == SubjectType.FOOD_SHOP && (root3 == "DINING_CAFE_AMBIENCE" || root3 == "HOME_KITCHEN_LIVING") -> SubjectType.SHOP_CAFE
+            else -> null
+        }
+
+        // v22.0 Dimension 5 Camera Grammar Tag
+        val cameraGrammar = when {
+            sig.isRevealArc || isTunnelOrDarkReveal -> "PUSH_REVEAL"
+            kotlin.math.abs(sig.panX) >= 0.28f -> "PAN_ORBIT"
+            root1 == "HANDS_POV_CRAFT" || root2 == "POV_HAND_OBJECT" || root2 == "UNBOXING_HAUL" -> "POV_INSERT"
+            sig.motionScore <= 0.14f && root1 == "NON_HUMAN_PURE" -> "STATIC_BREATHE"
+            sig.shotScale == ShotScale.WIDE -> "ESTABLISHING_WIDE"
+            sig.shotScale == ShotScale.CLOSE_UP || isMacroShowcase -> "CLOSE_UP_DETAIL"
+            sig.motionScore >= 0.36f -> "FOLLOW_WALK"
+            else -> "MEDIUM_ACTION"
+        }
+
+        // v22.0 Dimension 6 Human-Editor Narrative Role
+        val root6Role = when {
+            isHardReject -> "REJECTED"
+            isTicketOrSignBridge && !root1.startsWith("PROTAGONIST") -> "CHAPTER_BRIDGE_INSERT"
+            root2.startsWith("TRANSIT_") && !isTransitExempt && secondarySubject != SubjectType.FOOD_SHOP -> "TRANSIT_CONNECTOR"
+            root5 == "INTENT_HOOK_OPENING" || root2 == "CELEBRATION_PARTY" || sig.isRevealArc || isTunnelOrDarkReveal -> "HOOK_MAGNET"
+            root1 == "HANDS_POV_CRAFT" || root2 == "POV_HAND_OBJECT" || root2 == "UNBOXING_HAUL" || root2 == "COOKING_BAKING" ||
+                (sig.shotScale == ShotScale.CLOSE_UP && (root2.startsWith("FOOD_") || isMacroShowcase)) -> "DETAIL_INSERT"
+            (sig.lightingMood == LightingMood.GOLDEN_HOUR || sig.lightingMood == LightingMood.NIGHT || isAuroraNightSky || root1 == "PROTAGONIST_BACK_TRACK" || root1 == "SILHOUETTE_HUMAN") &&
+                sig.motionScore <= 0.34f -> "CLOSER_ECHO"
+            (cameraGrammar == "STATIC_BREATHE" || root3 in setOf("OCEAN_ISLAND_COAST", "RIVER_WATERFALL_LAKE", "ALPINE_MOUNTAIN_GLACIER", "FOREST_WOODLAND_TRAIL", "SEASONAL_BOTANICAL", "PARK_NEIGHBORHOOD")) &&
+                root1 == "NON_HUMAN_PURE" && sig.motionScore <= 0.30f -> "BREATHING_VISTA"
+            sig.shotScale == ShotScale.WIDE && root1 == "NON_HUMAN_PURE" -> "ESTABLISHER"
+            else -> "CORE_EXPERIENCE"
+        }
 
         return Root5DResult(
             root1Entity = root1,
@@ -267,15 +355,19 @@ object RootTaxonomyEngine {
             canonicalSubCluster = canonicalSubCluster,
             criticScorePenalty = criticPen,
             isHardRejected = isHardReject,
-            isTransitExempt = isTransitExempt
+            isTransitExempt = isTransitExempt,
+            secondarySubject = secondarySubject,
+            root6NarrativeRole = root6Role,
+            cameraGrammarTag = cameraGrammar
         )
     }
 
     private fun deriveSubjectType(root1: String, root2: String, root3: String, isHardReject: Boolean): SubjectType = when {
         isHardReject -> SubjectType.NO_SUBJECT_DEFECT
-        root1 == "ANIMAL_COMPANION" || root1 == "ANIMAL_WILD_SAFARI" || root1 == "ANIMAL_MARINE_AQUATIC" -> SubjectType.ANIMAL_PET
-        root1.startsWith("PROTAGONIST") || root1 == "COMPANION_CANDID" || root1 == "SILHOUETTE_HUMAN" || root1 == "STREET_HUMAN_HERO" -> SubjectType.PEOPLE_INTERACTION
-        root2.startsWith("FOOD_") || root2 == "DRINK_TOAST_NIGHTLIFE" -> SubjectType.FOOD_SHOP
+        root1 == "ANIMAL_COMPANION" || root1 == "PET_DAILY_COMPANION" || root1 == "ANIMAL_WILD_SAFARI" || root1 == "ANIMAL_MARINE_AQUATIC" -> SubjectType.ANIMAL_PET
+        root1.startsWith("PROTAGONIST") || root1 == "FAMILY_KIDS_PLAY" || root1 == "COMPANION_CANDID" || root1 == "SILHOUETTE_HUMAN" || root1 == "STREET_HUMAN_HERO" -> SubjectType.PEOPLE_INTERACTION
+        root2.startsWith("FOOD_") || root2 == "COOKING_BAKING" || root2 == "DRINK_TOAST_NIGHTLIFE" -> SubjectType.FOOD_SHOP
+        root2 in setOf("CELEBRATION_PARTY", "FITNESS_SPORT", "CAMPING_PICNIC", "THEME_PARK_RIDE", "WATER_SPORT_DIVE", "WINTER_SNOW_PLAY") -> SubjectType.ACTIVITY_EVENT
         root2.startsWith("TRANSIT_") -> SubjectType.TRANSPORT_RIDE
         root2 == "MUSEUM_ART_CRAFT" || root2 == "POV_HAND_OBJECT" -> SubjectType.CRAFT_SOUVENIR
         root3 == "OCEAN_ISLAND_COAST" || root3 == "RIVER_WATERFALL_LAKE" -> SubjectType.NATURE_WATER
@@ -356,6 +448,33 @@ object RootTaxonomyEngine {
         "GALLERY_INDOOR_CULTURE" -> "展館室內"
         "RESORT_STAY_INTERIOR" -> "旅宿空間"
         "URBAN_GENERAL_STREET" -> "城市街景"
+        // v22.0 Daily-Life & Global-Travel Labels
+        "FAMILY_KIDS_PLAY" -> "親子互動"
+        "PET_DAILY_COMPANION" -> "毛孩日常"
+        "HANDS_POV_CRAFT" -> "雙手視角"
+        "OBJECT_HERO_MACRO" -> "靜物特寫"
+        "COOKING_BAKING" -> "下廚烘焙"
+        "WORK_STUDY_DESK" -> "書桌專注"
+        "UNBOXING_HAUL" -> "開箱好物"
+        "FITNESS_SPORT" -> "運動健身"
+        "CAMPING_PICNIC" -> "露營野餐"
+        "CELEBRATION_PARTY" -> "慶祝派對"
+        "THEME_PARK_RIDE" -> "主題樂園"
+        "WATER_SPORT_DIVE" -> "水上活動"
+        "WINTER_SNOW_PLAY" -> "雪地活動"
+        "HOME_KITCHEN_LIVING" -> "居家日常"
+        "GYM_COURT_STUDIO" -> "運動場館"
+        "EURO_PLAZA_CATHEDRAL" -> "歐式廣場"
+        "PARK_NEIGHBORHOOD" -> "日常公園"
+        // Root 6 Narrative Roles
+        "HOOK_MAGNET" -> "吸睛開場"
+        "ESTABLISHER" -> "空間定場"
+        "CORE_EXPERIENCE" -> "核心體驗"
+        "DETAIL_INSERT" -> "細節插鏡"
+        "BREATHING_VISTA" -> "情緒留白"
+        "TRANSIT_CONNECTOR" -> "過場銜接"
+        "CHAPTER_BRIDGE_INSERT" -> "章節路標"
+        "CLOSER_ECHO" -> "結尾餘韻"
         // Root 4
         "CLEAR_TROPICAL_BRIGHT" -> "豔陽晴日"
         "CRISP_ALPINE_DAYLIGHT" -> "清透日光"

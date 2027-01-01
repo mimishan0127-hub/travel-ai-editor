@@ -385,6 +385,9 @@ object DraftStore {
                     put("root3Place", s.root3Place)
                     put("root4Climate", s.root4Climate)
                     put("root5Intent", s.root5Intent)
+                    put("secondarySubjectType", s.secondarySubjectType?.name ?: "")
+                    put("root6NarrativeRole", s.root6NarrativeRole)
+                    put("cameraGrammarTag", s.cameraGrammarTag)
                     put("trimmedHeadBadSec", s.trimmedHeadBadSec.toDouble())
                     put("trimmedTailBadSec", s.trimmedTailBadSec.toDouble())
                     put("clipAestheticDelta", s.clipAestheticDelta.toDouble())
@@ -919,6 +922,9 @@ object DraftStore {
                         root3Place = o.optString("root3Place", ""),
                         root4Climate = o.optString("root4Climate", ""),
                         root5Intent = o.optString("root5Intent", ""),
+                        secondarySubjectType = o.optString("secondarySubjectType", "").takeIf { it.isNotBlank() }?.let { runCatching { com.travelaieditor.nativeapp.model.SubjectType.valueOf(it) }.getOrNull() },
+                        root6NarrativeRole = o.optString("root6NarrativeRole", ""),
+                        cameraGrammarTag = o.optString("cameraGrammarTag", ""),
                         trimmedHeadBadSec = o.optDouble("trimmedHeadBadSec", 0.0).toFloat(),
                         trimmedTailBadSec = o.optDouble("trimmedTailBadSec", 0.0).toFloat(),
                         clipAestheticDelta = o.optDouble("clipAestheticDelta", 0.0).toFloat(),

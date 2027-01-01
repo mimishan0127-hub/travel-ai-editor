@@ -911,16 +911,27 @@ object ChapterStoryPlanner {
                             baseCh.add(0, est)
                         }
                     }
-                    // v16.4 Intra-Chapter Anti-Adjacent-Same-Video Interleaver:
-                    // Separates back-to-back slices from the same videoId/siblingGroupId (e.g. #3/#4 tower, #23/#24 Kamogawa)!
+                    // v22.0 Intra-Chapter Ticket/Sign Bridge Front-Placement (Strict Chrono Safe: stays inside same chapter!)
+                    if (baseCh.size >= 2 && baseCh[0].root6NarrativeRole != "CHAPTER_BRIDGE_INSERT" && !baseCh[0].mustInclude) {
+                        val bridgeIdx = (1 until baseCh.size).firstOrNull { baseCh[it].root6NarrativeRole == "CHAPTER_BRIDGE_INSERT" }
+                        if (bridgeIdx != null) {
+                            val bridgeClip = baseCh.removeAt(bridgeIdx)
+                            baseCh.add(0, bridgeClip)
+                        }
+                    }
+                    // v16.4 + v22.0 Intra-Chapter Anti-Adjacent-Same-Video & Anti-Jump-Cut Interleaver:
+                    // Separates back-to-back slices from same video/sibling OR identical-scale walking selfies using a same-chapter DETAIL_INSERT!
                     for (k in 1 until baseCh.size) {
                         val prevK = baseCh[k - 1]
                         val curK = baseCh[k]
                         val sameTwin = curK.videoId == prevK.videoId || (curK.siblingGroupId > 0 && curK.siblingGroupId == prevK.siblingGroupId)
-                        if (sameTwin) {
+                        val sameScaleSelfieJump = isPersonShot(prevK) && isPersonShot(curK) && prevK.shotScale == curK.shotScale && curK.shotScale == ShotScale.CLOSE_UP
+                        if (sameTwin || sameScaleSelfieJump) {
                             val sepIdx = (k + 1 until baseCh.size).firstOrNull { m ->
-                                baseCh[m].videoId != prevK.videoId &&
-                                    (prevK.siblingGroupId <= 0 || baseCh[m].siblingGroupId != prevK.siblingGroupId)
+                                val cand = baseCh[m]
+                                val diffSource = cand.videoId != prevK.videoId &&
+                                    (prevK.siblingGroupId <= 0 || cand.siblingGroupId != prevK.siblingGroupId)
+                                diffSource && (if (sameScaleSelfieJump) (!isPersonShot(cand) || cand.root6NarrativeRole == "DETAIL_INSERT") else true)
                             }
                             if (sepIdx != null) {
                                 val sep = baseCh.removeAt(sepIdx)

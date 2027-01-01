@@ -472,6 +472,7 @@ data class TimelineClip(
     val locked: Boolean = false,
     val lockLevel: ClipLockLevel = if (locked) ClipLockLevel.HARD_USER else ClipLockLevel.NONE,
     val colorTemp: Float = 0f,
+    val actionStartSec: Float = inSec,
     val actionHoldEndSec: Float = outSec,
     val matchedCueTier: String = "",
     val cutErrorMs: Int = 0,

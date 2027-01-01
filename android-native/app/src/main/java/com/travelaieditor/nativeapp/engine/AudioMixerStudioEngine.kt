@@ -368,7 +368,7 @@ object AudioMixerStudioEngine {
             val endUs = (endSec * 1_000_000f).toLong().coerceAtLeast(startUs + 1_000_000L)
             extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
-            val mime = format.getString(MediaFormat.KEY_MIME)!!
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
@@ -387,7 +387,7 @@ object AudioMixerStudioEngine {
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)!!
+                        val inBuf = codec.getInputBuffer(inIdx) ?: continue
                         val sz = extractor.readSampleData(inBuf, 0)
                         val pts = extractor.sampleTime
                         if (sz < 0 || pts > endUs) {
@@ -412,7 +412,7 @@ object AudioMixerStudioEngine {
                 } else if (outIdx >= 0) {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
                     if (info.size > 0 && info.presentationTimeUs >= startUs - 50_000L) {
-                        val ob = codec.getOutputBuffer(outIdx)!!
+                        val ob = codec.getOutputBuffer(outIdx) ?: run { codec.releaseOutputBuffer(outIdx, false); continue }
                         ob.position(info.offset)
                         ob.limit(info.offset + info.size)
                         val shorts = ShortArray(info.size / 2)

@@ -377,8 +377,12 @@ object BeatCutPlannerV7 {
                 val songSecIdx = songSec.roundToInt()
                 val musicTension = if (tCurve.isNotEmpty()) tCurve[songSecIdx.coerceIn(0, tCurve.lastIndex)] else 0.5f
                 val activeSecLabel = primary?.sections?.firstOrNull { songSec in it.startSec..it.endSec }?.label?.lowercase() ?: ""
+                val introEnd = primary?.introEndSec ?: 0f
+                val outroStart = primary?.outroStartSec ?: 0f
                 val sectionMul = when {
                     !doc.autoDynamicPacing -> 1.0f
+                    outroStart > 10f && songSec >= outroStart -> 1.28f
+                    introEnd > 2f && songSec <= introEnd -> 1.18f
                     activeSecLabel.contains("chorus") || activeSecLabel.contains("drop") -> 0.78f
                     activeSecLabel.contains("intro") || activeSecLabel.contains("bridge") || activeSecLabel.contains("outro") -> 1.24f
                     else -> 1.0f

@@ -892,7 +892,7 @@ object OnDeviceNeuralSuite {
                 if (fused == null) {
                     fused = FloatArray(e.size) { i -> e[i] * w }
                 } else {
-                    val f = fused!!
+                    val f = fused ?: return
                     val len = min(f.size, e.size)
                     for (i in 0 until len) f[i] += e[i] * w
                 }

@@ -77,20 +77,36 @@ object RootTaxonomyEngine {
         val clip = sig.clipTopSummary
         val ocr = sig.ocrText.lowercase(Locale.US)
 
+        // v22.1 Word-boundary matcher at TOP of classify5D so short tokens ("cat" in "vacation",
+        // "pet" in "carpet", "ice" in "rice", "star" in "restaurant", "spa" in "space", "ski" in "skin") NEVER false-match!
+        val lblTokens = Regex("[a-z0-9]+").findAll(lblStr).map { it.value }.toSet()
+        fun hasWord(w: String): Boolean = if (' ' in w) lblStr.contains(w) else w in lblTokens
+
+        // v22.1 Core Semantic Guards (Iconic Landmarks / Souvenirs / Explicit Transit)
+        val clipIsIconicLandmarkOrWater = clip.contains("鳥居") || clip.contains("神社") || clip.contains("古寺") ||
+            clip.contains("天守閣") || clip.contains("城堡") || clip.contains("河畔") || clip.contains("鴨川") ||
+            clip.contains("跳石") || clip.contains("海岸") || clip.contains("沙灘") || clip.contains("瀑布") ||
+            clip.contains("展望台") || clip.contains("通天閣") || clip.contains("二年坂") || clip.contains("三年坂")
+        val clipIsSouvenirOrDaruma = clip.contains("伴手禮") || clip.contains("達摩") || clip.contains("招財貓") ||
+            clip.contains("御守") || clip.contains("繪馬") || clip.contains("藥妝") || clip.contains("紀念品") ||
+            clip.contains("文創") || clip.contains("市集")
+        val clipIsExplicitTransit = clip.contains("電車") || clip.contains("鐵道") || clip.contains("新幹線") ||
+            clip.contains("纜車") || clip.contains("航程") || clip.contains("機場") || clip.contains("地鐵") ||
+            clip.contains("車窗") || clip.contains("自駕") || clip.contains("搭船") || clip.contains("渡輪")
+
         // === 12 Extreme Exception Detectors ===
-        val isFakeStatueOrScreenFace = (lbls.any {
-            it.contains("statue") || it.contains("sculpture") || it.contains("painting") ||
-                it.contains("billboard") || it.contains("poster") || it.contains("screen") || it.contains("monitor")
-        }) && !sig.isSmiling && !sig.hasHandAction
-        val isUnderwater = lbls.any { it.contains("underwater") || it.contains("coral") || it.contains("fish") || it.contains("aquarium") || it.contains("scuba") }
+        val isFakeStatueOrScreenFace = (hasWord("statue") || hasWord("sculpture") || hasWord("painting") ||
+            hasWord("billboard") || hasWord("poster") || hasWord("screen") || hasWord("monitor")) &&
+            !sig.isSmiling && !sig.hasHandAction
+        val isUnderwater = hasWord("underwater") || hasWord("coral") || hasWord("fish") || hasWord("aquarium") || hasWord("scuba")
         val isFireworksOrStage = sig.meanLuma <= 0.34f && sig.saturation >= 0.42f
         // v22.0 Extreme Global & Daily-Life Exemptions (Snow/Glacier, Aurora Night Sky, Steam/Mist Food/Onsen, Ticket/Sign Bridge)
         val isSnowAlpine = sig.meanLuma >= 0.72f && sig.saturation <= 0.22f && (
-            lbls.any { it.contains("snow") || it.contains("ski") || it.contains("glacier") || it.contains("ice") } ||
+            hasWord("snow") || hasWord("ski") || hasWord("skiing") || hasWord("glacier") || hasWord("ice") ||
                 clip.contains("雪") || clip.contains("冰川") || clip.contains("滑雪")
         )
         val isAuroraNightSky = sig.meanLuma <= 0.32f && sig.saturation >= 0.34f && (
-            lbls.any { it.contains("aurora") || it.contains("sky") || it.contains("star") || it.contains("night") } ||
+            hasWord("aurora") || hasWord("sky") || hasWord("star") || hasWord("stars") || hasWord("night") ||
                 clip.contains("極光") || clip.contains("星空") || clip.contains("銀河")
         )
         val isSteamMistFood = (clip.contains("拉麵") || clip.contains("火鍋") || clip.contains("咖啡") || clip.contains("溫泉") || clip.contains("料理") || clip.contains("煎") || clip.contains("湯")) &&
@@ -106,25 +122,31 @@ object RootTaxonomyEngine {
         val realFgFaceCount = if (isFakeStatueOrScreenFace) 0 else sig.foregroundFaceCount
 
         // === ROOT 1: Protected Entity / Who (12 Global Branches) ===
-        // v21.1 Scenic/Landmark Veto against noisy ML Kit animal/bird false positives on night river reflections (e.g. Kyoto Kamogawa)!
-        val clipHasAnimalConcept = clip.contains("貓") || clip.contains("狗") || clip.contains("鹿") || clip.contains("鳥") ||
-            clip.contains("動物") || clip.contains("水族") || clip.contains("魚") || clip.contains("海豚") || clip.contains("寵物") || clip.contains("馬")
-        val clipIsStrongScenicOrStreet = clip.contains("河畔") || clip.contains("步道") || clip.contains("夜景") ||
-            clip.contains("鳥居") || clip.contains("神社") || clip.contains("商店街") || clip.contains("建築") || clip.contains("街道") || clip.contains("運河")
-        val hasAnimalLbl = !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) && lbls.any {
-            it.contains("cat") || it.contains("dog") || it.contains("deer") || it.contains("bird") ||
-                it.contains("animal") || it.contains("horse") || it.contains("wildlife") || it.contains("pet")
-        }
-        val hasMarineLbl = !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) && (isUnderwater || lbls.any { it.contains("dolphin") || it.contains("turtle") || it.contains("whale") })
-        val hasCrowdLbl = lbls.any { it.contains("crowd") || it.contains("audience") || it.contains("festival") || it.contains("parade") }
-        val hasPerformerLbl = lbls.any { it.contains("musician") || it.contains("dance") || it.contains("chef") || it.contains("concert") || it.contains("stage") }
-        val hasMlHuman = !isFakeStatueOrScreenFace && lbls.any {
-            it.contains("person") || it.contains("people") || it.contains("selfie") || it.contains("portrait") || it.contains("smile")
-        }
+        // v22.1 Fixed: NEVER match bare "鳥" (千本鳥居) or "馬" (繪馬/馬路) or substring "cat" (vacation) / "pet" (carpet)!
+        val clipHasAnimalConcept = (!clip.contains("招財貓") && (clip.contains("貓咪") || clip.contains("小貓") || clip.contains("貓咖啡"))) ||
+            clip.contains("柴犬") || clip.contains("狗狗") || clip.contains("小狗") || clip.contains("小鹿") || clip.contains("奈良鹿") ||
+            clip.contains("飛鳥") || clip.contains("海鷗") || clip.contains("鴿子") || clip.contains("鴨子") || clip.contains("天鵝") ||
+            clip.contains("動物") || clip.contains("水族") || clip.contains("海豚") || clip.contains("寵物") || clip.contains("騎馬")
+        val clipIsStrongScenicOrStreet = clipIsIconicLandmarkOrWater || clipIsSouvenirOrDaruma ||
+            clip.contains("步道") || clip.contains("夜景") || clip.contains("商店街") ||
+            clip.contains("建築") || clip.contains("街道") || clip.contains("運河")
+        val hasAnimalLbl = !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) && (
+            hasWord("cat") || hasWord("cats") || hasWord("kitten") || hasWord("dog") || hasWord("dogs") || hasWord("puppy") ||
+                hasWord("deer") || hasWord("bird") || hasWord("birds") || hasWord("animal") || hasWord("horse") ||
+                hasWord("wildlife") || hasWord("pet") || hasWord("pets") || clipHasAnimalConcept
+        )
+        val hasMarineLbl = !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) && (
+            isUnderwater || hasWord("dolphin") || hasWord("turtle") || hasWord("whale")
+        )
+        val hasCrowdLbl = hasWord("crowd") || hasWord("audience") || hasWord("festival") || hasWord("parade")
+        val hasPerformerLbl = hasWord("musician") || hasWord("dance") || hasWord("dancer") || hasWord("chef") || hasWord("concert") || hasWord("stage")
+        val hasMlHuman = !isFakeStatueOrScreenFace && (
+            hasWord("person") || hasWord("people") || hasWord("selfie") || hasWord("portrait") || hasWord("smile")
+        )
 
-        val isKidsFamily = (lbls.any { it.contains("child") || it.contains("toddler") || it.contains("baby") || it.contains("kid") } ||
+        val isKidsFamily = (hasWord("child") || hasWord("toddler") || hasWord("baby") || hasWord("kid") ||
             clip.contains("親子") || clip.contains("小孩") || clip.contains("寶寶")) && realFgFaceRatio >= 0.015f
-        val isHandsPovCraft = sig.hasHandAction && realFgFaceRatio < 0.022f && sig.objectAreaRatio >= 0.18f
+        val isHandsPovCraft = sig.hasHandAction && realFgFaceRatio < 0.022f && sig.objectAreaRatio >= 0.18f && !clipIsIconicLandmarkOrWater
 
         val root1 = when {
             isKidsFamily -> "FAMILY_KIDS_PLAY"
@@ -133,19 +155,15 @@ object RootTaxonomyEngine {
             realFgFaceRatio >= 0.020f -> "PROTAGONIST_SOLO"
             sig.isSilhouetteHuman && !isFakeStatueOrScreenFace -> "SILHOUETTE_HUMAN"
             hasMarineLbl -> "ANIMAL_MARINE_AQUATIC"
-            hasAnimalLbl -> if (lbls.any { it.contains("cat") || it.contains("dog") || it.contains("pet") } || clip.contains("貓") || clip.contains("狗") || clip.contains("寵物")) "PET_DAILY_COMPANION" else "ANIMAL_WILD_SAFARI"
+            hasAnimalLbl -> if (hasWord("cat") || hasWord("cats") || hasWord("kitten") || hasWord("dog") || hasWord("dogs") || hasWord("puppy") || hasWord("pet") || hasWord("pets") || clip.contains("貓咪") || clip.contains("柴犬") || clip.contains("狗狗") || clip.contains("寵物")) "PET_DAILY_COMPANION" else "ANIMAL_WILD_SAFARI"
             hasPerformerLbl -> "ARTISAN_PERFORMER"
             isHandsPovCraft -> "HANDS_POV_CRAFT"
-            sig.hasBodyPose && sig.isBackViewPose && (hasMlHuman || sig.objectAreaRatio >= 0.14f) -> "PROTAGONIST_BACK_TRACK"
-            hasMlHuman && sig.objectAreaRatio in 0.12f..0.65f && sig.shotScale != ShotScale.WIDE -> "STREET_HUMAN_HERO"
+            sig.hasBodyPose && sig.isBackViewPose && hasMlHuman && !clipIsSouvenirOrDaruma && (realFgFaceRatio >= 0.005f || clip.contains("背影")) -> "PROTAGONIST_BACK_TRACK"
+            hasMlHuman && !clipIsSouvenirOrDaruma && sig.objectAreaRatio in 0.12f..0.65f && sig.shotScale != ShotScale.WIDE -> "STREET_HUMAN_HERO"
             hasCrowdLbl && realFgFaceRatio < 0.020f -> "CROWD_FESTIVAL"
             isMacroShowcase -> "OBJECT_HERO_MACRO"
             else -> "NON_HUMAN_PURE"
         }
-
-        // v20.0 Word-boundary matcher so short tokens ("car", "art", "sea", "tree", "sand", "bar", "room") never false-match substrings!
-        val lblTokens = Regex("[a-z0-9]+").findAll(lblStr).map { it.value }.toSet()
-        fun hasWord(w: String): Boolean = if (' ' in w) lblStr.contains(w) else w in lblTokens
 
         // === ROOT 2: Global Activity / Food / Transit / Object (Expanded v20.0 Coverage) ===
         val isFoodHot = hasWord("soup") || hasWord("noodle") || hasWord("noodles") || hasWord("ramen") || hasWord("curry") || hasWord("stew") || hasWord("rice") || clip.contains("拉麵") || clip.contains("烏龍麵") || clip.contains("河粉") || clip.contains("牛肉麵") || clip.contains("火鍋") || clip.contains("湯") || clip.contains("小籠包")
@@ -176,8 +194,11 @@ object RootTaxonomyEngine {
         val isThemeParkRide = hasWord("roller coaster") || hasWord("amusement") || hasWord("ferris wheel") || hasWord("carousel") || clip.contains("樂園") || clip.contains("遊樂") || clip.contains("迪士尼") || clip.contains("環球")
         val isWaterSportDive = isUnderwater || hasWord("surf") || hasWord("kayak") || hasWord("snorkel") || hasWord("diving") || clip.contains("浮潛") || clip.contains("衝浪")
         val isWinterSnowPlay = hasWord("ski") || hasWord("skiing") || hasWord("snowboard") || hasWord("sled") || clip.contains("滑雪") || clip.contains("玩雪")
-        val isAdventure = lblStr.contains("hiking") || lblStr.contains("climb") || (sig.motionScore >= 0.65f && !isRoadVehicle)
-        val isStayRelax = lblStr.contains("hotel") || lblStr.contains("resort") || lblStr.contains("pool") || lblStr.contains("bed") || lblStr.contains("spa")
+        // v22.1 Fixed: NEVER label fast indoor/Torii pans as OUTDOOR_ADVENTURE; use strict word boundaries for hiking/climb/spa!
+        val isAdventure = hasWord("hiking") || hasWord("hike") || hasWord("climbing") || hasWord("climb") ||
+            hasWord("trekking") || clip.contains("健行") || clip.contains("登山") || clip.contains("攀岩")
+        val isStayRelax = hasWord("hotel") || hasWord("resort") || hasWord("pool") || hasWord("bed") || hasWord("spa") ||
+            clip.contains("溫泉") || clip.contains("飯店") || clip.contains("民宿")
 
         val isCouplePlayful = (root1 == "PROTAGONIST_COUPLE" || root1 == "PROTAGONIST_GROUP" || root1 == "FAMILY_KIDS_PLAY") &&
             (sig.isSmiling || sig.isLaughingAudio || sig.hasHandAction || sig.motionScore >= 0.25f)
@@ -191,6 +212,8 @@ object RootTaxonomyEngine {
             isFoodSeafood -> "FOOD_SEAFOOD_FRESH"
             isFoodBakeryPasta -> "FOOD_BAKERY_PASTA_CAFE"
             isFoodDessertDrink -> "FOOD_DESSERT_BEVERAGE"
+            // v22.1 Daruma/Souvenir/Omamori shop guard BEFORE isFoodStreet so souvenir stalls never become Food!
+            clipIsSouvenirOrDaruma && !isFoodHot && !isFoodGrill && !isFoodSeafood -> "MUSEUM_ART_CRAFT"
             isFoodStreet -> "FOOD_STREET_SNACK_MARKET"
             isUnboxingHaul -> "UNBOXING_HAUL"
             isWorkStudyDesk -> "WORK_STUDY_DESK"
@@ -199,12 +222,12 @@ object RootTaxonomyEngine {
             isThemeParkRide -> "THEME_PARK_RIDE"
             isWaterSportDive -> "WATER_SPORT_DIVE"
             isWinterSnowPlay -> "WINTER_SNOW_PLAY"
-            sig.hasHandAction && realFgFaceRatio < 0.03f -> "POV_HAND_OBJECT"
+            sig.hasHandAction && realFgFaceRatio < 0.03f && !clipIsIconicLandmarkOrWater -> "POV_HAND_OBJECT"
             isCouplePlayful -> "PLAYFUL_INTERACTION"
-            isAirSeaCable -> "TRANSIT_AIR_SEA_CABLE"
+            isAirSeaCable && (!clipIsIconicLandmarkOrWater || clipIsExplicitTransit) -> "TRANSIT_AIR_SEA_CABLE"
             isRail -> "TRANSIT_RAIL_TRAM"
-            isRoadVehicle && root1 == "NON_HUMAN_PURE" -> "TRANSIT_ROAD_SCENIC"
-            isRoadVehicle && realFgFaceRatio < 0.025f -> "TRANSIT_ROAD_SCENIC"
+            // v22.1 Iconic Landmark/River Veto: passing cars in front of Heian Shrine Torii or Kamogawa NEVER hijack to Transit!
+            isRoadVehicle && (!clipIsIconicLandmarkOrWater || clipIsExplicitTransit) && (root1 == "NON_HUMAN_PURE" || realFgFaceRatio < 0.025f) -> "TRANSIT_ROAD_SCENIC"
             isAdventure -> "OUTDOOR_ADVENTURE"
             isWorshipRitual -> "CULTURE_HERITAGE_RITUAL"
             isMuseumCraft -> "MUSEUM_ART_CRAFT"
@@ -216,24 +239,26 @@ object RootTaxonomyEngine {
         val root3 = when {
             isUnderwater || hasWord("ocean") || hasWord("beach") || hasWord("coast") || hasWord("sea") || clip.contains("海岸") || clip.contains("沙灘") || clip.contains("大海") -> "OCEAN_ISLAND_COAST"
             hasWord("river") || hasWord("lake") || hasWord("waterfall") || hasWord("canal") || clip.contains("河") || clip.contains("湖") || clip.contains("鴨川") || clip.contains("瀑布") -> "RIVER_WATERFALL_LAKE"
-            hasWord("glacier") || hasWord("mountain") || hasWord("snow") || hasWord("volcano") || clip.contains("富士山") || clip.contains("雪山") || clip.contains("山岳") -> "ALPINE_MOUNTAIN_GLACIER"
+            // v22.1 Sacred shrines & historic old-towns take precedence over generic background mountain/hill labels!
+            hasWord("cathedral") || hasWord("church") || hasWord("mosque") || hasWord("shrine") || hasWord("temple") || clip.contains("神社") || clip.contains("鳥居") || clip.contains("古寺") || ocr.contains("神社") || ocr.contains("cathedral") -> "RELIGIOUS_SACRED_SITE"
+            hasWord("castle") || hasWord("palace") || hasWord("ruin") || hasWord("monument") || clip.contains("城堡") || clip.contains("天守閣") -> "HISTORIC_CASTLE_RUINS"
+            clip.contains("老街") || clip.contains("町家") || clip.contains("二年坂") || clip.contains("三年坂") || hasWord("alley") -> "OLD_TOWN_COBBLESTONE"
+            isSnowAlpine || hasWord("glacier") || hasWord("snow") || hasWord("volcano") || clip.contains("富士山") || clip.contains("雪山") -> "ALPINE_MOUNTAIN_GLACIER"
             hasWord("desert") || hasWord("canyon") || hasWord("dune") || hasWord("sand") -> "CANYON_DESERT_DUNES"
             hasWord("flower") || hasWord("blossom") || hasWord("sakura") || hasWord("maple") || hasWord("garden") || clip.contains("櫻花") || clip.contains("楓") || clip.contains("花景") -> "SEASONAL_BOTANICAL"
             hasWord("forest") || hasWord("woodland") || hasWord("bamboo") || hasWord("jungle") || (hasWord("tree") && !hasWord("building") && !hasWord("street")) -> "FOREST_WOODLAND_TRAIL"
-            hasWord("cathedral") || hasWord("church") || hasWord("mosque") || hasWord("shrine") || hasWord("temple") || clip.contains("神社") || clip.contains("鳥居") || clip.contains("古寺") || ocr.contains("神社") || ocr.contains("cathedral") -> "RELIGIOUS_SACRED_SITE"
-            hasWord("castle") || hasWord("palace") || hasWord("ruin") || hasWord("monument") || clip.contains("城堡") || clip.contains("天守閣") -> "HISTORIC_CASTLE_RUINS"
+            hasWord("mountain") || hasWord("hill") || clip.contains("山岳") || clip.contains("山林") -> "MOUNTAIN_HILL_TRAIL"
             hasWord("station") || hasWord("airport") || hasWord("harbor") || hasWord("platform") || hasWord("subway") -> "TRANSIT_HUB_STATION"
             hasWord("cafe") || hasWord("restaurant") || hasWord("bistro") || hasWord("bar") || clip.contains("咖啡") || clip.contains("居酒屋") -> "DINING_CAFE_AMBIENCE"
             hasWord("market") || hasWord("bazaar") || hasWord("mall") || hasWord("arcade") || clip.contains("商店街") || clip.contains("市集") || clip.contains("夜市") -> "LOCAL_MARKET_ARCADE"
             hasWord("museum") || hasWord("gallery") || hasWord("library") -> "GALLERY_INDOOR_CULTURE"
             hasWord("kitchen") || hasWord("living room") || hasWord("sofa") || hasWord("couch") || hasWord("home") || clip.contains("居家") || clip.contains("客廳") || clip.contains("廚房") -> "HOME_KITCHEN_LIVING"
             hasWord("gym") || hasWord("stadium") || hasWord("court") || hasWord("studio") || clip.contains("健身房") || clip.contains("球場") -> "GYM_COURT_STUDIO"
-            hasWord("plaza") || hasWord("fountain") || hasWord("cathedral") || clip.contains("歐式") || clip.contains("廣場") -> "EURO_PLAZA_CATHEDRAL"
+            hasWord("plaza") || hasWord("fountain") || clip.contains("歐式") || clip.contains("廣場") -> "EURO_PLAZA_CATHEDRAL"
             hasWord("park") || hasWord("playground") || clip.contains("公園") -> "PARK_NEIGHBORHOOD"
             hasWord("hotel") || hasWord("resort") || hasWord("room") || hasWord("interior") || clip.contains("住宿") -> "RESORT_STAY_INTERIOR"
             sig.lightingMood == LightingMood.NIGHT && (hasWord("neon") || hasWord("city") || hasWord("street") || isFireworksOrStage || isAuroraNightSky) -> "NEON_NIGHT_DISTRICT"
             hasWord("skyscraper") || hasWord("tower") || hasWord("bridge") || hasWord("skyline") || clip.contains("展望台") || clip.contains("通天閣") -> "MODERN_SKYLINE_TOWER"
-            clip.contains("老街") || clip.contains("町家") || hasWord("alley") -> "OLD_TOWN_COBBLESTONE"
             else -> "URBAN_GENERAL_STREET"
         }
 
@@ -369,9 +394,10 @@ object RootTaxonomyEngine {
         root2.startsWith("FOOD_") || root2 == "COOKING_BAKING" || root2 == "DRINK_TOAST_NIGHTLIFE" -> SubjectType.FOOD_SHOP
         root2 in setOf("CELEBRATION_PARTY", "FITNESS_SPORT", "CAMPING_PICNIC", "THEME_PARK_RIDE", "WATER_SPORT_DIVE", "WINTER_SNOW_PLAY") -> SubjectType.ACTIVITY_EVENT
         root2.startsWith("TRANSIT_") -> SubjectType.TRANSPORT_RIDE
-        root2 == "MUSEUM_ART_CRAFT" || root2 == "POV_HAND_OBJECT" -> SubjectType.CRAFT_SOUVENIR
+        // v22.1 Iconic Water (Kamogawa River / Coast) takes precedence over incidental hand/craft labels!
         root3 == "OCEAN_ISLAND_COAST" || root3 == "RIVER_WATERFALL_LAKE" -> SubjectType.NATURE_WATER
-        root3 == "ALPINE_MOUNTAIN_GLACIER" || root3 == "CANYON_DESERT_DUNES" || root3 == "FOREST_WOODLAND_TRAIL" || root3 == "SEASONAL_BOTANICAL" -> SubjectType.NATURE_SCENERY
+        root2 == "MUSEUM_ART_CRAFT" || root2 == "POV_HAND_OBJECT" -> SubjectType.CRAFT_SOUVENIR
+        root3 == "ALPINE_MOUNTAIN_GLACIER" || root3 == "MOUNTAIN_HILL_TRAIL" || root3 == "CANYON_DESERT_DUNES" || root3 == "FOREST_WOODLAND_TRAIL" || root3 == "SEASONAL_BOTANICAL" -> SubjectType.NATURE_SCENERY
         root3 == "DINING_CAFE_AMBIENCE" || root3 == "LOCAL_MARKET_ARCADE" -> SubjectType.SHOP_CAFE
         root3 == "RESORT_STAY_INTERIOR" -> SubjectType.HOTEL_STAY
         root3 == "RELIGIOUS_SACRED_SITE" || root3 == "HISTORIC_CASTLE_RUINS" || root3 == "MODERN_SKYLINE_TOWER" || root3 == "NEON_NIGHT_DISTRICT" || root3 == "OLD_TOWN_COBBLESTONE" || root3 == "GALLERY_INDOOR_CULTURE" -> SubjectType.ARCHITECTURE_LANDMARK
@@ -391,7 +417,7 @@ object RootTaxonomyEngine {
         root3 == "HISTORIC_CASTLE_RUINS" -> "🏰 城堡古蹟遺跡"
         root3 == "OCEAN_ISLAND_COAST" || root3 == "RIVER_WATERFALL_LAKE" -> "🌊 海岸河川水景"
         root3 == "ALPINE_MOUNTAIN_GLACIER" || root3 == "CANYON_DESERT_DUNES" -> "🏔️ 山岳峽谷大景"
-        root3 == "FOREST_WOODLAND_TRAIL" || root3 == "SEASONAL_BOTANICAL" -> "🌿 森林花海自然"
+        root3 == "FOREST_WOODLAND_TRAIL" || root3 == "MOUNTAIN_HILL_TRAIL" || root3 == "SEASONAL_BOTANICAL" -> "🌿 森林花海自然"
         root3 == "LOCAL_MARKET_ARCADE" || root3 == "DINING_CAFE_AMBIENCE" -> "🛍️ 市集餐飲空間"
         root4 == "NEON_URBAN_NIGHT" || root4 == "MOODY_QUIET_NIGHT" -> "🌃 都市夜景燈火"
         else -> "🏙️ 城市街景地標"
@@ -440,6 +466,7 @@ object RootTaxonomyEngine {
         "DINING_CAFE_AMBIENCE" -> "餐酒咖啡"
         "TRANSIT_HUB_STATION" -> "車站港口"
         "ALPINE_MOUNTAIN_GLACIER" -> "雪山山岳"
+        "MOUNTAIN_HILL_TRAIL" -> "山林步道"
         "CANYON_DESERT_DUNES" -> "峽谷沙漠"
         "FOREST_WOODLAND_TRAIL" -> "森林步道"
         "SEASONAL_BOTANICAL" -> "四季花海"

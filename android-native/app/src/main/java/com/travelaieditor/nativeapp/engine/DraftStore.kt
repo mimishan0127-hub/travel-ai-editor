@@ -588,6 +588,15 @@ object DraftStore {
                         put("headYawDeg", c.headYawDeg.toDouble())
                         put("subjectTopY", c.subjectTopY.toDouble())
                         put("isBacklitDarkSubject", c.isBacklitDarkSubject)
+                        put("actionStartSec", c.actionStartSec.toDouble())
+                        put("root1Entity", c.root1Entity)
+                        put("root2Activity", c.root2Activity)
+                        put("root3Place", c.root3Place)
+                        put("root4Climate", c.root4Climate)
+                        put("root5Intent", c.root5Intent)
+                        put("secondarySubjectType", c.secondarySubjectType?.name ?: "")
+                        put("root6NarrativeRole", c.root6NarrativeRole)
+                        put("cameraGrammarTag", c.cameraGrammarTag)
                     })
                 }
                 put("clips", cArr)
@@ -1097,6 +1106,17 @@ object DraftStore {
                         headYawDeg = o.optDouble("headYawDeg", 0.0).toFloat(),
                         subjectTopY = o.optDouble("subjectTopY", 0.25).toFloat(),
                         isBacklitDarkSubject = o.optBoolean("isBacklitDarkSubject", false),
+                        actionStartSec = o.optDouble("actionStartSec", inS.toDouble()).toFloat(),
+                        root1Entity = o.optString("root1Entity", ""),
+                        root2Activity = o.optString("root2Activity", ""),
+                        root3Place = o.optString("root3Place", ""),
+                        root4Climate = o.optString("root4Climate", ""),
+                        root5Intent = o.optString("root5Intent", ""),
+                        secondarySubjectType = o.optString("secondarySubjectType", "").takeIf { it.isNotBlank() }?.let { s ->
+                            runCatching { SubjectType.valueOf(s) }.getOrNull()
+                        },
+                        root6NarrativeRole = o.optString("root6NarrativeRole", ""),
+                        cameraGrammarTag = o.optString("cameraGrammarTag", ""),
                         thumbnail = getThumb(uriStr, (inS + outS) * 0.5f)
                     )
                 )

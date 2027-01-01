@@ -303,6 +303,7 @@ object EditorBrain {
                 coreStartSec = sel.coreStartSec,
                 coreEndSec = sel.coreEndSec,
                 colorTemp = sel.colorTemp,
+                actionStartSec = sel.actionStartSec,
                 actionHoldEndSec = sel.actionHoldEndSec,
                 actLabel = actLbl,
                 reason = plan.directorSummary,

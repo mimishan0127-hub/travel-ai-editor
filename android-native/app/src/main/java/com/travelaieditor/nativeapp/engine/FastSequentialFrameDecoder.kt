@@ -72,7 +72,7 @@ object FastSequentialFrameDecoder {
             }
             if (videoTrack >= 0 && format != null) {
                 extractor.selectTrack(videoTrack)
-                val mime = format.getString(MediaFormat.KEY_MIME)!!
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return emptyMap()
                 val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
                 // v18.3 Crash-Free Universal Flagship Config:
                 // NEVER set KEY_OPERATING_RATE=32767 or KEY_PRIORITY=0 (triggers native C++ crash in MediaTek Dimensity HEVC HAL!).
@@ -237,7 +237,7 @@ object FastSequentialFrameDecoder {
             }
             if (videoTrack >= 0 && format != null) {
                 extractor.selectTrack(videoTrack)
-                val mime = format.getString(MediaFormat.KEY_MIME)!!
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return emptyMap()
                 val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
                 runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 1) }
                 if (android.os.Build.VERSION.SDK_INT >= 31) {

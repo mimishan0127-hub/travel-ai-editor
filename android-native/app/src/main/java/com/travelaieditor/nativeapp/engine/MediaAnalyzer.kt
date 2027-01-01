@@ -806,9 +806,37 @@ object MediaAnalyzer {
                 val cal = calibrateFramingAndTrim(microSamples, inSec, outSec, peakSec)
                 val fineMoved = kotlin.math.abs(cal.calibratedPeakSec - peakSec) >= 0.08f
                 peakSec = cal.calibratedPeakSec
+                // v22.1 0.10s Contiguous Plateau Golden Core: expands around peakSec over genuinely clean, high-appeal microSamples!
                 val coreHalfWin = ((cal.cleanOutSec - cal.cleanInSec).coerceAtLeast(1.0f) * 0.18f).coerceIn(0.42f, 0.72f)
-                val coreStartSec = (peakSec - coreHalfWin).coerceIn(cal.cleanInSec, max(cal.cleanInSec, cal.cleanOutSec - 0.55f))
-                val coreEndSec = (peakSec + coreHalfWin).coerceIn(min(cal.cleanOutSec, coreStartSec + 0.55f), cal.cleanOutSec)
+                val cleanSamples = microSamples.filter { it.tSec in cal.cleanInSec..cal.cleanOutSec }
+                val (coreStartSec, coreEndSec) = if (cleanSamples.size >= 3) {
+                    val peakIdx = cleanSamples.indices.minByOrNull { kotlin.math.abs(cleanSamples[it].tSec - peakSec) } ?: 0
+                    val peakAppeal = cleanSamples[peakIdx].appeal.coerceAtLeast(0.45f)
+                    val plateauFloor = peakAppeal * 0.80f
+                    var lIdx = peakIdx
+                    while (lIdx > 0) {
+                        val s = cleanSamples[lIdx - 1]
+                        if (s.headCut || s.faceCropped || s.halfFaceCut || s.appeal < plateauFloor || (peakSec - s.tSec) > 0.95f) break
+                        lIdx--
+                    }
+                    var rIdx = peakIdx
+                    while (rIdx < cleanSamples.lastIndex) {
+                        val s = cleanSamples[rIdx + 1]
+                        if (s.headCut || s.faceCropped || s.halfFaceCut || s.appeal < plateauFloor || (s.tSec - peakSec) > 0.95f) break
+                        rIdx++
+                    }
+                    var cs = cleanSamples[lIdx].tSec.coerceIn(cal.cleanInSec, max(cal.cleanInSec, cal.cleanOutSec - 0.55f))
+                    var ce = cleanSamples[rIdx].tSec.coerceIn(min(cal.cleanOutSec, cs + 0.55f), cal.cleanOutSec)
+                    if (ce - cs < 0.55f) {
+                        cs = (peakSec - coreHalfWin).coerceIn(cal.cleanInSec, max(cal.cleanInSec, cal.cleanOutSec - 0.55f))
+                        ce = (peakSec + coreHalfWin).coerceIn(min(cal.cleanOutSec, cs + 0.55f), cal.cleanOutSec)
+                    }
+                    cs to ce
+                } else {
+                    val cs = (peakSec - coreHalfWin).coerceIn(cal.cleanInSec, max(cal.cleanInSec, cal.cleanOutSec - 0.55f))
+                    val ce = (peakSec + coreHalfWin).coerceIn(min(cal.cleanOutSec, cs + 0.55f), cal.cleanOutSec)
+                    cs to ce
+                }
 
                 // v18.4 Clean-Peak 512px Thumbnail & Metrics Refresh: NEVER uses a cropped-head frame as card thumbnail!
                 val peakThumb = if (fineMoved || (rawPeakBmp?.width ?: 0) < 384) {

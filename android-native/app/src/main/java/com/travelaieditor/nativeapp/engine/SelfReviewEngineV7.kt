@@ -606,6 +606,24 @@ object SelfReviewEngineV7 {
                         candidates.add(Triple("$bPrefix${abaFixed.first}", "處方[消除A-B-A乒乓]${abaFixed.second}", abaFixed.third))
                     }
                 }
+
+                // Candidate V (v22.1): Breathing Contrast Injector (breaks monotone equal-length pacing!)
+                val breathFixed = mutateInjectBreathingContrast(baseDoc, taboo)
+                if (breathFixed != null) {
+                    candidates.add(Triple("$bPrefix${breathFixed.first}", "處方[呼吸節奏對比]${breathFixed.second}", breathFixed.third))
+                }
+
+                // Candidate W (v22.1): Outro Hold Extender (prevents abrupt cut on final clip!)
+                val outroHold = mutateExtendOutroHold(baseDoc, taboo)
+                if (outroHold != null) {
+                    candidates.add(Triple("$bPrefix${outroHold.first}", "處方[結尾留白延長]${outroHold.second}", outroHold.third))
+                }
+
+                // Candidate X (v22.1): Narrative Role / Intent Mismatch Surgeon (swaps misplaced transit/hook clips!)
+                val intentFixed = mutateFixIntentMismatch(baseDoc, allSelects, taboo)
+                if (intentFixed != null) {
+                    candidates.add(Triple("$bPrefix${intentFixed.first}", "處方[敘事角色校正]${intentFixed.second}", intentFixed.third))
+                }
             }
 
             var improved = false
@@ -1444,7 +1462,101 @@ object SelfReviewEngineV7 {
         return null
     }
 
-    /** v14.0 + v16.7 Unified 10-Axis Swap Helper: copies 100% of 10-Axis DNA + updates cropPanX/cropPanEndX from rep! */
+    /** v22.1 Candidate V: Injects human-editor breathing contrast when 4+ consecutive clips have nearly identical duration! */
+    private fun mutateInjectBreathingContrast(
+        doc: TimelineDoc,
+        taboo: Set<String>
+    ): Triple<String, String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 6) return null
+        for (i in 1 until clips.size - 3) {
+            val window = clips.subList(i, i + 4)
+            if (window.any { isHardLocked(it) }) continue
+            val durs = window.map { it.playDurationSec }
+            if ((durs.maxOrNull() ?: 0f) - (durs.minOrNull() ?: 0f) < 0.72f) {
+                val holdLocal = window.indices.maxByOrNull { k ->
+                    val c = window[k]
+                    val headroom = (c.stableOutSec - c.outSec).coerceAtLeast(0f)
+                    val roleBonus = if (c.root6NarrativeRole == "BREATHING_VISTA" || c.root6NarrativeRole == "ESTABLISHER") 0.8f else 0f
+                    headroom + roleBonus + c.aestheticScore * 0.4f
+                } ?: continue
+                val trimLocal = (0..3).firstOrNull { k ->
+                    k != holdLocal && window[k].playDurationSec >= 1.95f &&
+                        (window[k].outSec - 0.35f * window[k].speed) >= max(window[k].coreEndSec, window[k].inSec + 1.15f)
+                } ?: continue
+                val holdIdx = i + holdLocal
+                val trimIdx = i + trimLocal
+                val holdClip = clips[holdIdx]
+                val trimClip = clips[trimIdx]
+                val extendBy = min(0.55f * holdClip.speed, (holdClip.stableOutSec - holdClip.outSec).coerceAtLeast(0f))
+                if (extendBy < 0.25f) continue
+                val key = "breath_${holdClip.clipId}_${trimClip.clipId}"
+                if (key in taboo) continue
+                val mut = clips.toMutableList()
+                mut[holdIdx] = holdClip.copy(outSec = holdClip.outSec + extendBy)
+                mut[trimIdx] = trimClip.copy(outSec = (trimClip.outSec - 0.35f * trimClip.speed).coerceAtLeast(trimClip.coreEndSec))
+                return Triple(key, "拉長#${holdIdx + 1}留白並收緊#${trimIdx + 1}", doc.copy(clips = mut))
+            }
+        }
+        return null
+    }
+
+    /** v22.1 Candidate W: Extends final clip outro hold cleanly when it ends too abruptly and has clean headroom! */
+    private fun mutateExtendOutroHold(
+        doc: TimelineDoc,
+        taboo: Set<String>
+    ): Triple<String, String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 3) return null
+        val last = clips.last()
+        if (isHardLocked(last)) return null
+        val needMore = last.playDurationSec < 2.65f || last.outSec < last.actionHoldEndSec - 0.15f
+        val headroom = (last.stableOutSec - last.outSec).coerceAtLeast(0f)
+        if (!needMore || headroom < 0.30f) return null
+        val targetOut = min(last.stableOutSec, max(last.actionHoldEndSec, last.inSec + 3.2f * last.speed))
+        if (targetOut <= last.outSec + 0.20f) return null
+        val key = "outro_hold_${last.clipId}_${(targetOut * 10).toInt()}"
+        if (key in taboo) return null
+        val mut = clips.toMutableList()
+        mut[mut.lastIndex] = last.copy(outSec = targetOut)
+        return Triple(key, "尾段延展至${String.format(java.util.Locale.US, "%.1f", (targetOut - last.inSec) / last.speed.coerceAtLeast(0.5f))}s餘韻", doc.copy(clips = mut))
+    }
+
+    /** v22.1 Candidate X: Swaps misplaced TRANSIT_CONNECTOR at Opening/Outro with a same-chapter narrative hero! */
+    private fun mutateFixIntentMismatch(
+        doc: TimelineDoc,
+        allSelects: List<SelectClip>,
+        taboo: Set<String>
+    ): Triple<String, String, TimelineDoc>? {
+        val clips = doc.clips
+        if (clips.size < 4 || allSelects.isEmpty()) return null
+        val usedVideoIds = clips.map { it.videoId }.toSet()
+        val targetIdx = listOf(0, clips.lastIndex).firstOrNull { idx ->
+            val c = clips[idx]
+            !isHardLocked(c) && (c.root6NarrativeRole == "TRANSIT_CONNECTOR" || c.root5Intent == "INTENT_TRANSIT_BRIDGE")
+        } ?: return null
+        val old = clips[targetIdx]
+        val rep = allSelects.filter { cand ->
+            !cand.excluded && cand.videoId !in usedVideoIds &&
+                cand.sceneGroupId == old.sceneGroupId &&
+                cand.root6NarrativeRole != "TRANSIT_CONNECTOR" &&
+                cand.root5Intent != "INTENT_TRANSIT_BRIDGE" &&
+                !cand.isAwkwardExpr && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(cand)
+        }.maxByOrNull { cand ->
+            val slotBonus = if (targetIdx == 0 && cand.root6NarrativeRole in setOf("HOOK_MAGNET", "ESTABLISHER")) 0.35f
+            else if (targetIdx == clips.lastIndex && cand.root6NarrativeRole in setOf("CLOSER_ECHO", "BREATHING_VISTA")) 0.35f
+            else 0f
+            cand.highlightScore * 0.55f + cand.aestheticScore * 0.45f + slotBonus
+        } ?: return null
+        val key = "intent_${old.clipId}_${rep.id}"
+        if (key in taboo) return null
+        val mut = clips.toMutableList()
+        mut[targetIdx] = replaceClipWithSelect(old, rep)
+        val slotName = if (targetIdx == 0) "開場" else "結尾"
+        return Triple(key, "${slotName}過場鏡換為敘事主鏡", doc.copy(clips = mut))
+    }
+
+    /** v14.0 + v16.7 + v22.1 Unified 10-Axis + 6D Swap Helper: copies 100% of SelectClip DNA onto TimelineClip! */
     private fun replaceClipWithSelect(old: TimelineClip, rep: SelectClip): TimelineClip = old.copy(
         selectId = rep.id, videoId = rep.videoId, uri = rep.uri, displayName = rep.displayName,
         sourceDurationSec = rep.sourceDurationSec, inSec = rep.inSec, outSec = rep.outSec,
@@ -1454,7 +1566,11 @@ object SelfReviewEngineV7 {
         subjectType = rep.subjectType, aestheticScore = rep.aestheticScore,
         motionScore = rep.motionScore, colorTemp = rep.colorTemp, semanticSig = rep.semanticSig,
         peakSec = rep.peakSec, coreStartSec = rep.coreStartSec, coreEndSec = rep.coreEndSec,
-        actionHoldEndSec = rep.actionHoldEndSec, sceneGroupId = rep.sceneGroupId, dayIndex = rep.dayIndex,
+        actionStartSec = rep.actionStartSec, actionHoldEndSec = rep.actionHoldEndSec,
+        sceneGroupId = rep.sceneGroupId, dayIndex = rep.dayIndex,
+        capturedAtMs = rep.capturedAtMs, panX = rep.panX, endsWithSettle = rep.endsWithSettle,
+        audioSceneTag = rep.audioSceneTag, lufsNormGain = rep.lufsNormGain,
+        detectedSignText = rep.detectedSignText, hasActionPose = rep.hasActionPose,
         clipTopSummary = rep.clipTopSummary, faceExpressionLabel = rep.faceExpressionLabel,
         nimaScore10 = rep.nimaScore10, headYawDeg = rep.headYawDeg,
         subjectTopY = rep.subjectTopY, isBacklitDarkSubject = rep.isBacklitDarkSubject,
@@ -1476,6 +1592,9 @@ object SelfReviewEngineV7 {
         root3Place = rep.root3Place,
         root4Climate = rep.root4Climate,
         root5Intent = rep.root5Intent,
+        secondarySubjectType = rep.secondarySubjectType,
+        root6NarrativeRole = rep.root6NarrativeRole,
+        cameraGrammarTag = rep.cameraGrammarTag,
         cropPanX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusStartX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,
         cropPanEndX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusEndX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,
         exposure = if (rep.isBacklitDarkSubject && rep.envProfile != "SILHOUETTE_ART") 0.08f else 0f,

@@ -429,7 +429,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     autoSaveDraft()
-                    notify("✨ v22.0 六維全能 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
+                    notify("✨ v22.1 六維全能 100% 全片審片完成（${totalSec}s）！${finalVideos.size} 支影片・${finalRawSlices.size} 段精選$regBadge$rescueNote$corruptNote")
                 } else {
                     // User switched to another project mid-analysis: commit strictly to original targetDraftId!
                     kotlinx.coroutines.withContext(Dispatchers.IO) {

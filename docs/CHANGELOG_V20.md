@@ -208,3 +208,21 @@
 ### 3. Strict-Chrono Shot Grammar & Human Feel Index (`ChapterStoryPlanner.kt`, `SelfReviewEngineV7.kt`, `EditorBrain.kt`)
 - **Intra-Chapter Ticket/Sign Bridge Front-Placement** + **Anti-Jump-Cut Interleaver** (separates consecutive identical-scale close-up selfies using same-chapter `DETAIL_INSERT` / scenery while keeping 100% strict Day 1 → Day 2 → Day 3 chronological order).
 - **Human Feel Index** in `SelfReviewEngineV7`: penalizes monotone equal-length pacing (requires both breathing holds `>= 3.0s` and crisp accents `<= 2.0s` in 8+ clip timelines) and abrupt short outros.
+## Wave H — v22.1.0 Classification Root Reform + Wave 1 P0 + Wave 2 Full Module Utilization (versionCode 221, CACHE_SCHEMA_VERSION 221)
+
+### 1. Classification Root Reform (`RootTaxonomyEngine.kt`) — 6 Real-World Field Bugs Eliminated
+- Moved word-boundary tokenizer `lblTokens` / `hasWord()` to the top of `classify5D()` and replaced all substring `.contains()` matches on ML Kit labels, eliminating false matches (`"cat"` in `"vacation"`, `"pet"` in `"carpet"`, `"ice"` in `"rice"`, `"star"` in `"restaurant"`, `"spa"` in `"space"`, `"ski"` in `"skin/skirt"`).
+- Removed bare Chinese characters `"鳥"` (matched `千本鳥居`) and `"馬"` (matched `繪馬`/`馬路`) from `clipHasAnimalConcept`, using explicit animal terms while excluding `招財貓`.
+- Added `clipIsIconicLandmarkOrWater`, `clipIsSouvenirOrDaruma`, and `clipIsExplicitTransit` semantic guards so background passing cars in front of Heian Shrine Torii or Kamogawa never hijack to `TRANSPORT_RIDE`, souvenir/Daruma counters never misclassify as `FOOD_SHOP` or `PROTAGONIST_BACK_TRACK`, and fast indoor/Torii pans never trigger `OUTDOOR_ADVENTURE`.
+- Reordered `deriveSubjectType()` so `NATURE_WATER` precedes `CRAFT_SOUVENIR` / `POV_HAND_OBJECT`, moved `RELIGIOUS_SACRED_SITE` & `OLD_TOWN_COBBLESTONE` ahead of `ALPINE_MOUNTAIN_GLACIER`, and split non-snow hills into `MOUNTAIN_HILL_TRAIL` (`山林步道`).
+
+### 2. Wave 1 (P0) — Golden Core Plateau, Zero Dropped Fields, 3 Self-Review Scalpels & Zero `!!`
+- **0.10s Contiguous Plateau Golden Core (`MediaAnalyzer.kt`)**: Upgraded `coreStartSec`/`coreEndSec` from fixed symmetric offsets to contiguous clean high-appeal `microSamples` plateau expansion around `peakSec`.
+- **`actionStartSec` Propagation (`StudioModels.kt`, `EditorBrain.kt`, `DraftStore.kt`, `SelfReviewEngineV7.kt`)**: Added `actionStartSec` to `TimelineClip` and persisted all 6D fields + `actionStartSec` in `DraftStore`.
+- **Zero Dropped Fields in `SelfReviewEngineV7.replaceClipWithSelect`**: Restored all 11 previously dropped fields (`secondarySubjectType`, `root6NarrativeRole`, `cameraGrammarTag`, `capturedAtMs`, `panX`, `endsWithSettle`, `audioSceneTag`, `lufsNormGain`, `detectedSignText`, `hasActionPose`, `actionStartSec`).
+- **3 New Self-Review Scalpel Mutations (`SelfReviewEngineV7.kt`)**: Added Candidate V (`mutateInjectBreathingContrast`), Candidate W (`mutateExtendOutroHold`), and Candidate X (`mutateFixIntentMismatch`).
+- **Zero `!!` Force-Unwraps**: Replaced all 6 remaining `!!` calls across `AudioMixerStudioEngine.kt`, `FastSequentialFrameDecoder.kt`, and `OnDeviceNeuralSuite.kt` with null-safe early exits/guards.
+
+### 3. Wave 2 (P1) — 100% Module Utilization (`ChapterStoryPlanner.kt`, `BeatCutPlannerV7.kt`)
+- Wired `SelectClip.centerPop`, `SelectClip.isSilentTimelapse`, `SelectClip.secondarySubjectType`, and `MusicItem.moodLabel × SelectClip.moodTone` synergy directly into `ChapterStoryPlanner.seededScore()`.
+- Wired `MusicItem.introEndSec` (`1.18x` breathing intro) and `MusicItem.outroStartSec` (`1.28x` lingering outro) into `BeatCutPlannerV7` DP pacing.

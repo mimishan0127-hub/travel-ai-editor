@@ -655,6 +655,18 @@ object ChapterStoryPlanner {
             // v21.0 Wire MediaAnalyzer visualClutter (Boolean) into editorial ranking (clean low-clutter frames win!)
             if (c.visualClutter) base -= 0.08f
             if (threeSecShieldEnabled && c.highlightScore >= 0.72f && !c.visualClutter) base += 0.05f
+            // v22.1 Wave 2 Full Module Utilization: wire centerPop, isSilentTimelapse, secondarySubjectType, and musicItem.moodLabel × clip.moodTone!
+            if (c.centerPop >= 0.58f) base += 0.05f
+            if (c.isSilentTimelapse) base += 0.06f
+            if (c.secondarySubjectType != null) base += 0.03f
+            val songMood = musicItem?.moodLabel ?: ""
+            if (songMood.isNotBlank() && c.moodTone.isNotBlank()) {
+                val mellowSong = songMood.contains("抒情") || songMood.contains("溫柔") || songMood.contains("治癒")
+                val upbeatSong = songMood.contains("動感") || songMood.contains("輕快") || songMood.contains("節拍")
+                val mellowClip = c.moodTone.contains("靜") || c.moodTone.contains("暖") || c.moodTone.contains("慢") || c.moodTone.contains("微光")
+                val upbeatClip = c.moodTone.contains("活") || c.moodTone.contains("熱") || c.moodTone.contains("歡") || c.moodTone.contains("亮")
+                if ((mellowSong && mellowClip) || (upbeatSong && upbeatClip)) base += 0.06f
+            }
             val grade = stratifiedGrades[c.id] ?: gradeClip(c, projTh)
             val isP = isPersonShot(c)
             val isPrimaryIntent = (peopleBias <= 0.42f && !isP) || (peopleBias >= 0.58f && isP)

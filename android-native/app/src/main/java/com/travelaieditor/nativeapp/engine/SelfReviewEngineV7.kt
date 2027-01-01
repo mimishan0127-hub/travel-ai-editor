@@ -36,7 +36,7 @@ object SelfReviewEngineV7 {
      */
     fun isProtectedGoldenBeatCue(tSec: Float, music: MusicItem?, tolSec: Float = 0.14f): Boolean {
         if (music == null) return false
-        return music.hits.any { kotlin.math.abs(it - tSec) <= tolSec } ||
+        return music.phrasePoints.any { kotlin.math.abs(it - tSec) <= tolSec } ||
             music.dynamicShiftPoints.any { kotlin.math.abs(it - tSec) <= tolSec } ||
             music.pauseStutterPoints.any { kotlin.math.abs(it - tSec) <= tolSec } ||
             music.strongDownbeats.any { kotlin.math.abs(it - tSec) <= tolSec }

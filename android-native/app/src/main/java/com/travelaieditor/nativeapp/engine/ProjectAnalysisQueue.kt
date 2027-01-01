@@ -81,9 +81,11 @@ object ProjectAnalysisQueue {
         return null
     }
 
-    fun updateProgress(projectId: String, done: Int, total: Int, detail: String) = synchronized(lock) {
-        if (running?.projectId != projectId) return
-        publishLocked(done = done, total = total, detail = detail)
+    fun updateProgress(projectId: String, done: Int, total: Int, detail: String) {
+        synchronized(lock) {
+            if (running?.projectId != projectId) return
+            publishLocked(done = done, total = total, detail = detail)
+        }
     }
 
     fun markFinished(projectId: String) = synchronized(lock) {

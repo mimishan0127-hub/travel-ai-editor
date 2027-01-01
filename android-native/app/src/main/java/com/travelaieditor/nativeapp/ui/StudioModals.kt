@@ -1516,21 +1516,10 @@ fun SettingsBoostBottomSheet(
                 )
             }
 
-            // Optional Online Gemini AI Director Boost
+            // v24.0 20-Core Engine Toolbox Card
             StudioCard {
-                Text("🌐 選配：Gemini 雲端導演看圖寫文案", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
-                Text(
-                    "預設 100% 離線運作。若開啟聯網增強並填入免費 Gemini API Key，AI 會實際「看懂」你的旅遊畫面，一鍵產出電影感片頭、三行字卡與可直接發 IG Reels 的療癒文案！",
-                    fontSize = 11.sp,
-                    color = MutedText
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudioPill(
-                        label = "⚡ 純單機離線",
-                        selected = !enabled,
-                        onClick = { enabled = false }
-                Spacer(Modifier.height(10.dp))
-                Text("⚙️ v24.0 二十核心引擎工具箱", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                Text("⚙️ v24.0 二十核心引擎工具箱", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("0.2 秒免重解碼規則重算、URI 健康體檢、儲存清理，以及標準 FCPXML/EDL 開放匯出。", fontSize = 11.sp, color = MutedText)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = onRecomputeRulesV24, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                         Text("⚡ 0.2s 規則重算", fontSize = 10.5.sp, maxLines = 1)
@@ -1554,7 +1543,22 @@ fun SettingsBoostBottomSheet(
                     OutlinedButton(onClick = onExportTelemetryJson, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                         Text("🩺 黑盒診斷報告", fontSize = 10.5.sp, maxLines = 1)
                     }
-                },
+                }
+            }
+
+            // Optional Online Gemini AI Director Boost
+            StudioCard {
+                Text("🌐 選配：Gemini 雲端導演看圖寫文案", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text(
+                    "預設 100% 離線運作。若開啟聯網增強並填入免費 Gemini API Key，AI 會實際「看懂」你的旅遊畫面，一鍵產出電影感片頭、三行字卡與可直接發 IG Reels 的療癒文案！",
+                    fontSize = 11.sp,
+                    color = MutedText
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudioPill(
+                        label = "⚡ 純單機離線",
+                        selected = !enabled,
+                        onClick = { enabled = false },
                         modifier = Modifier.weight(1f)
                     )
                     StudioPill(

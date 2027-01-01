@@ -2038,7 +2038,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Core #4: Same-Space Batch Category Override (1 tap applies to all remaining clips in same station!) */
-    fun batchApplyStationCategory(sceneGroupId: Int, subject: SubjectType, customTag: String) {
+    fun batchApplyStationCategory(sceneGroupId: Int, subject: com.travelaieditor.nativeapp.model.SubjectType, customTag: String) {
         var affected = 0
         _state.update { st ->
             val updated = st.selects.map { sel ->
@@ -2150,7 +2150,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val t0 = System.currentTimeMillis()
-        val reevaluated = ChapterStoryPlanner.applyV24BatchConsensusAndTakeClusters(st.selects)
+        val reevaluated = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.applyV24BatchConsensusAndTakeClusters(st.selects)
         _state.update { it.copy(selects = reevaluated) }
         autoSaveDraft()
         val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)

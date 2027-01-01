@@ -84,10 +84,10 @@ object RootTaxonomyEngine {
         // NEVER overrides a decisive Top-1 ("99% 日本商店街入口鐵牌樓" or "72% 神社雙手合十虔誠參拜")!
         val clipParts = sig.clipTopSummary.split(" · ").filter { it.isNotBlank() }
         val clipTop1Raw = sig.clipTopDescZh.ifBlank { clipParts.firstOrNull().orEmpty() }
-        val top1Pct = Regex("\((\d+)%\)").find(clipParts.getOrNull(0).orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val top1Pct = Regex("""\((\d+)%\)""").find(clipParts.getOrNull(0).orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: (sig.clipTopConfidence * 100f).toInt()
         val top2Part = clipParts.getOrNull(1).orEmpty()
-        val top2Pct = Regex("\((\d+)%\)").find(top2Part)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val top2Pct = Regex("""\((\d+)%\)""").find(top2Part)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
         val clip = if (top2Part.isNotBlank() && top2Pct >= 60 && (top1Pct - top2Pct) <= 12) {
             "$clipTop1Raw · $top2Part"
         } else {

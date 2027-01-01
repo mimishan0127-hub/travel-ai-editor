@@ -667,7 +667,7 @@ object BeatCutPlannerV7 {
         musicList: List<MusicItem>
     ): TimelineDoc {
         if (clipIndex !in doc.clips.indices || deltaBeats == 0) return doc
-        val music = musicList.firstOrNull { it.id == doc.musicId } ?: return doc
+        val music = doc.musicPlan.musicItem ?: musicList.firstOrNull() ?: return doc
         val bpm = music.bpm.coerceIn(65f, 185f)
         val beatSec = 60f / bpm
         val clip = doc.clips[clipIndex]

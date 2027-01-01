@@ -878,8 +878,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * v23.0 Unified Clip DNA Module #9: 1-Click 15s / 30s / 60s Variant Generator from Cache.
      */
-    fun quickGenerateVariant(targetDurationSec: Float) {
-        val clamped = targetDurationSec.coerceIn(15f, 180f)
+    fun quickGenerateVariant(targetDurationSec: Int) {
+        val clamped = targetDurationSec.coerceIn(15, 180)
         _state.update { st ->
             st.copy(timeline = st.timeline.copy(targetDurationSec = clamped))
         }
@@ -891,7 +891,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun nudgeClipByBeat(clipIndex: Int, deltaBeats: Int) {
         val st = _state.value
-        val nudged = BeatCutPlannerV7.nudgeClipCutByBeat(st.timeline, clipIndex, deltaBeats, st.music)
+        val nudged = com.travelaieditor.nativeapp.engine.BeatCutPlannerV7.nudgeClipCutByBeat(st.timeline, clipIndex, deltaBeats, st.musicList)
         if (nudged != st.timeline) {
             updateTimeline { nudged }
             notify(if (deltaBeats > 0) "🥁 已向後微調 +${deltaBeats} 拍" else "🥁 已向前微調 ${deltaBeats} 拍")

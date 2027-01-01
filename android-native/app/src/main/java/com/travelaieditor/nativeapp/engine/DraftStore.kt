@@ -590,7 +590,7 @@ object DraftStore {
             root.put("timeline", tl)
 
             // v12.0 Atomic Temp-File Swap (B7 Fix): never corrupts draft JSON if OS kills app mid-write!
-            val safeId = draftId.replace(Regex("[^a-zA-Z0-9_\-]"), "_")
+            val safeId = draftId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
             val targetFile = File(draftsDir(context), "$safeId.json")
             val tmpFile = File(draftsDir(context), "$safeId.${System.nanoTime()}.tmp")
             tmpFile.writeText(root.toString(), Charsets.UTF_8)

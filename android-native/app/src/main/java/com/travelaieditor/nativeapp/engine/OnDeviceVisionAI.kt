@@ -327,16 +327,10 @@ object OnDeviceVisionAI {
             val h = bitmap.height.toFloat().coerceAtLeast(1f)
             val frameArea = (w * h).coerceAtLeast(1f)
             val img = InputImage.fromBitmap(bitmap, 0)
-            val (faces, objs) = mlMutex.let { mtx ->
-                mtx.lock()
-                try {
-                    val f = runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList())
-                    val o = runCatching { objectDetector.process(img).await() }.getOrDefault(emptyList())
-                    f to o
-                } finally {
-                    mtx.unlock()
-                }
-            }
+            val f = faceMutex.withLock { runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList()) }
+            val o = objectMutex.withLock { runCatching { objectDetector.process(img).await() }.getOrDefault(emptyList()) }
+            val faces = f
+            val objs = o
             // Fast strided blown-highlight & ROI sharpness check (<1ms on 384px)
             val bw = bitmap.width
             val bh = bitmap.height
@@ -464,16 +458,8 @@ object OnDeviceVisionAI {
         return try {
             val w = bitmap.width.toFloat().coerceAtLeast(1f)
             val img = InputImage.fromBitmap(bitmap, 0)
-            val (faces, objs) = mlMutex.let { mtx ->
-                mtx.lock()
-                try {
-                    val f = runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList())
-                    val o = if (f.isEmpty()) runCatching { objectDetector.process(img).await() }.getOrDefault(emptyList()) else emptyList()
-                    f to o
-                } finally {
-                    mtx.unlock()
-                }
-            }
+            val faces = faceMutex.withLock { runCatching { faceDetector.process(img).await() }.getOrDefault(emptyList()) }
+            val objs = if (faces.isEmpty()) objectMutex.withLock { runCatching { objectDetector.process(img).await() }.getOrDefault(emptyList()) } else emptyList()
             val bestFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
             if (bestFace != null) {
                 return (bestFace.boundingBox.exactCenterX() / w).coerceIn(0.10f, 0.90f)
@@ -1058,8 +1044,7 @@ object OnDeviceVisionAI {
             var jpRaw = ""
             var zhRaw = ""
             var krRaw = ""
-            mlMutex.lock()
-            try {
+            ocrMutex.withLock {
                 jpRaw = runCatching { japaneseOcr.process(img).await().text }.getOrNull().orEmpty()
                 zhRaw = runCatching { chineseOcr.process(img).await().text }.getOrNull().orEmpty()
                 val preliminary = pickBestMultilingualSignLine(jpRaw, zhRaw, "")
@@ -1067,8 +1052,6 @@ object OnDeviceVisionAI {
                 if (preliminary.second != "JP") {
                     krRaw = runCatching { koreanOcr.process(img).await().text }.getOrNull().orEmpty()
                 }
-            } finally {
-                mlMutex.unlock()
             }
             pickBestMultilingualSignLine(jpRaw, zhRaw, krRaw).first
         } catch (_: Exception) {

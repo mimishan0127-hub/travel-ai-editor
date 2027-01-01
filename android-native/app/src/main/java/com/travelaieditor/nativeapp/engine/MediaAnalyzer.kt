@@ -1347,7 +1347,7 @@ object MediaAnalyzer {
 
                 // v20.0 Fine-Grained Taxonomy Preservation: keep MobileCLIP2's 192-concept fine subTag (e.g. 🍜麵食湯品, 🍣壽司海鮮, ⛩神社古寺)
                 // instead of crushing it down to RootTaxonomyEngine's 16 coarse tags!
-                val fineClipSubTag = clipZeroShot.topSubTag.takeIf { it.isNotBlank() && !it.startsWith("⚠") && clipZeroShot.topSim >= 0.21f }
+                val fineClipSubTag = clipZeroShot.topSubTag.takeIf { it.isNotBlank() && !it.startsWith("⚠") && clipZeroShot.topConfidence >= 0.21f }
                 val v10SubClusterInit = when {
                     savedOv?.subClusterTag?.isNotBlank() == true -> savedOv.subClusterTag
                     isMemoryLocked -> finalSubjectType.let { "${it.icon} ${it.label}" }

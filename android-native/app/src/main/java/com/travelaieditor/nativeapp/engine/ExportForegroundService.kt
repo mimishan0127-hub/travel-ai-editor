@@ -46,7 +46,7 @@ class ExportForegroundService : Service() {
         super.onDestroy()
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) {
+    override fun onTimeout(startId: Int) {
         // v20.0 Android 15 (API 35) dataSync 6-hour FGS timeout guard
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)

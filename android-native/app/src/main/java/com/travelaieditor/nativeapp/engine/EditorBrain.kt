@@ -5,6 +5,7 @@ import com.travelaieditor.nativeapp.model.BeatCutMode
 import com.travelaieditor.nativeapp.model.ColorTag
 import com.travelaieditor.nativeapp.model.HookStyle
 import com.travelaieditor.nativeapp.model.LightingMood
+import com.travelaieditor.nativeapp.model.MusicItem
 import com.travelaieditor.nativeapp.model.PacingDensity
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.ShotScale

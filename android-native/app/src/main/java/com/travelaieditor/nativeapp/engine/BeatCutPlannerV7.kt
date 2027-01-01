@@ -196,59 +196,63 @@ object BeatCutPlannerV7 {
         // v14.2 Universal Multi-Instrument Mode-Specific Cue Weight Table:
         // Separates Steady Pulse (beat/snare) from Sudden Big Accent (big_hit), Stutter Return,
         // Dual-Window Vocal Belting (vocal_surge), Piano/Guitar Chord Attack (chord_attack), & Flute/String Swell (melodic_swell)!
+        // v21.1 Strength-weighted cue rewards: loud<->soft dynamic shifts, drum fills ("咚咚咚"), and stutter returns dominate weak steady beats!
         fun cueReward(cue: MusicalCutCue): Float {
             val kind = cue.kind
+            val strMul = 0.72f + 0.48f * cue.strength.coerceIn(0f, 1f)
             return when (doc.beatCutMode) {
                 BeatCutMode.SMOOTH -> when {
-                    kind == "user_anchor" -> 8.5f
-                    kind == "stutter_return" -> 7.2f
-                    kind == "vocal_surge" || kind == "vocal_climax" -> 6.8f
-                    kind == "drop" || kind.startsWith("section_") -> 6.4f
-                    kind == "melodic_swell" -> 6.2f
-                    kind == "big_hit" -> 5.8f
+                    kind == "user_anchor" -> 9.5f
+                    kind == "stutter_return" -> 7.8f * strMul
+                    kind == "dynamic_shift" -> 6.8f * strMul
+                    kind == "vocal_surge" || kind == "vocal_climax" -> 7.0f * strMul
+                    kind == "drop" || kind.startsWith("section_") -> 6.8f * strMul
+                    kind == "melodic_swell" -> 6.4f * strMul
+                    kind == "big_hit" -> 6.6f * strMul
                     kind == "phrase" || kind == "vocal_phrase" -> 5.4f
-                    kind == "chord_attack" -> 5.0f
+                    kind == "chord_attack" -> 5.0f * strMul
                     kind == "vocal_gap" -> 4.8f
-                    kind == "dynamic_shift" -> 4.4f
                     kind == "downbeat" -> 3.6f
-                    else -> -2.0f // Smooth mode avoids choppy off-beat steady pulse!
+                    else -> -2.2f // Smooth mode avoids choppy off-beat steady pulse!
                 }
                 BeatCutMode.DRUM_HITS -> when {
-                    kind == "user_anchor" -> 15.0f
-                    kind == "stutter_return" -> 14.5f
-                    kind == "big_hit" -> 13.5f // Sudden crash cymbal + big kick / timpani / chord slam!
-                    kind == "vocal_surge" -> 13.0f // Dual-window soaring vocal belt!
-                    kind == "drop" || kind.startsWith("section_") -> 12.5f
-                    kind == "vocal_climax" || kind == "dynamic_shift" -> 11.5f
-                    kind == "downbeat" || kind == "phrase" -> 9.2f // Clean Bar-1 downbeat / 2-bar phrase!
-                    kind == "chord_attack" -> 8.2f // Piano / acoustic guitar chord attack!
-                    kind == "melodic_swell" -> 7.8f // Flute / violin crescendo peak!
+                    kind == "user_anchor" -> 16.0f
+                    kind == "stutter_return" -> 15.0f * strMul
+                    kind == "big_hit" -> 14.5f * strMul // Sudden crash cymbal + big kick / "咚咚咚" drum fill!
+                    kind == "dynamic_shift" -> 13.6f * strMul // Sudden loud<->soft emotional shift!
+                    kind == "vocal_surge" -> 13.2f * strMul // Dual-window soaring vocal belt!
+                    kind == "drop" || kind.startsWith("section_") -> 12.8f * strMul
+                    kind == "vocal_climax" -> 11.8f * strMul
+                    kind == "downbeat" || kind == "phrase" -> 9.0f // Clean Bar-1 downbeat / 2-bar phrase!
+                    kind == "chord_attack" -> 8.2f * strMul // Piano / acoustic guitar chord attack!
+                    kind == "melodic_swell" -> 7.8f * strMul // Flute / violin crescendo peak!
                     kind == "vocal_gap" || kind == "vocal_phrase" -> 5.8f
-                    kind == "beat" || kind == "snare" -> 0.12f * cue.strength // v17.0 Prefer clean Bar-1 A-downbeats over off-bar B-beats!
+                    kind == "beat" || kind == "snare" -> 0.10f * cue.strength // Prefer unmistakable accents & Bar-1 over every-beat chopping!
                     else -> 0.03f
                 }
                 BeatCutMode.DYNAMIC_STUTTER -> when {
-                    kind == "user_anchor" -> 15.5f
-                    kind == "stutter_return" -> 15.0f
-                    kind == "vocal_surge" -> 14.2f
-                    kind == "big_hit" -> 13.8f
-                    kind == "dynamic_shift" -> 13.2f
-                    kind == "vocal_climax" -> 12.5f
-                    kind == "drop" || kind.startsWith("section_") -> 12.2f
-                    kind == "melodic_swell" -> 9.6f
-                    kind == "chord_attack" -> 8.8f
+                    kind == "user_anchor" -> 16.5f
+                    kind == "stutter_return" -> 15.5f * strMul
+                    kind == "dynamic_shift" -> 14.6f * strMul
+                    kind == "big_hit" -> 14.4f * strMul
+                    kind == "vocal_surge" -> 14.2f * strMul
+                    kind == "vocal_climax" -> 12.5f * strMul
+                    kind == "drop" || kind.startsWith("section_") -> 12.4f * strMul
+                    kind == "melodic_swell" -> 9.6f * strMul
+                    kind == "chord_attack" -> 8.8f * strMul
                     kind == "vocal_gap" -> 8.2f
                     kind == "phrase" || kind == "vocal_phrase" -> 7.8f
                     kind == "downbeat" -> 6.8f
-                    else -> 0.05f // v16.4: NEVER settle for plain B-beats when S-tier pauses/big hits/A-downbeats exist!
+                    else -> 0.04f // NEVER settle for plain B-beats when S-tier pauses/dynamic shifts/big hits exist!
                 }
                 BeatCutMode.RAPID_BURST -> when {
-                    kind == "user_anchor" -> 8.5f
-                    kind == "stutter_return" || kind == "big_hit" -> 7.0f
+                    kind == "user_anchor" -> 9.0f
+                    kind == "stutter_return" || kind == "big_hit" -> 7.4f * strMul
+                    kind == "dynamic_shift" -> 7.0f * strMul
                     kind == "subbeat" -> 6.6f
-                    kind == "vocal_surge" || kind == "drop" -> 6.2f
+                    kind == "vocal_surge" || kind == "drop" -> 6.4f * strMul
                     kind == "downbeat" || kind == "chord_attack" -> 4.8f
-                    kind == "beat" || kind == "snare" -> 3.8f * cue.strength
+                    kind == "beat" || kind == "snare" -> 3.6f * cue.strength
                     kind == "melodic_swell" || kind == "vocal_gap" -> 3.2f
                     else -> 1.8f
                 }
@@ -389,13 +393,16 @@ object BeatCutPlannerV7 {
                 val inRapidBurst = (doc.beatCutMode == BeatCutMode.DRUM_HITS || doc.beatCutMode == BeatCutMode.DYNAMIC_STUTTER || doc.beatCutMode == BeatCutMode.RAPID_BURST) &&
                     (primary?.rapidBursts?.any { songSec in (it.startSec - 0.5f)..(it.startSec + 2.2f) } == true)
                 val nearPreDrop = primary != null && primary.preDropBreathSec > 1f && (primary.preDropBreathSec - songSec) in 0.4f..2.2f
+                // v21.1 Emotion-Driven Human Breathing Curve (replaces mechanical i % 2 odd/even chopping!)
                 val roleBreathMul = when {
-                    isTransitI -> 0.52f // Transit crosswalk/street stays brisk 1.4s-2.0s!
-                    nearPreDrop -> 0.78f // Pre-Drop Tension Hold before Chorus explosion!
-                    inRapidBurst && !isTransitI -> 0.72f // Micro-Montage Burst on rapid drum/strum clusters!
-                    clip.storyRole == "OUTRO" || clip.audioCutFitness == "SOFT_FLOW" -> 1.18f
-                    i % 2 == 1 -> 0.84f
-                    else -> 1.14f
+                    isTransitI -> 0.56f // Transit crosswalk/street stays brisk 1.4s-2.1s
+                    nearPreDrop -> 0.80f // Pre-Drop Tension Hold right before Chorus/Drop explosion
+                    inRapidBurst && !isTransitI -> 0.70f // Brisk accent cuts on rapid drum fills ("咚咚咚")
+                    clip.storyRole == "OUTRO" || clip.audioCutFitness == "SOFT_FLOW" -> 1.24f
+                    musicTension <= 0.38f -> 1.28f // Quiet emotional verse -> hold & breathe like a human editor!
+                    musicTension >= 0.68f -> 0.78f // High-energy chorus -> crisp rhythmic pace
+                    clip.aestheticScore >= 0.72f || clip.shotScale == ShotScale.WIDE -> 1.16f
+                    else -> 0.94f
                 }
                 (baseClipDur * ((sectionMul + tensionMul) * 0.5f) * roleBreathMul).coerceIn(minDurs[i], maxDurs[i])
             }
@@ -419,7 +426,10 @@ object BeatCutPlannerV7 {
                         val d = endT - candCues[p].timeSec
                         if (d > maxDurs[i] + stepTol) break // sorted ascending, older p will only make d larger
                         if (d >= minDurs[i] - stepTol) {
-                            val durErr = abs(d - idealSpan) * 1.15f
+                            // v21.1 Breathing-Friendly Accent Gravity: relax rigid idealSpan penalty when landing DEAD-ON a real musical shift/drum hit!
+                            val isPrimeAccent = candCues[j].tier == CutCueTier.S_CLIMAX ||
+                                candCues[j].kind in setOf("user_anchor", "stutter_return", "big_hit", "dynamic_shift", "drop", "vocal_surge")
+                            val durErr = abs(d - idealSpan) * (if (isPrimeAccent) 0.58f else 1.05f)
                             // 4-Beat Bar-Multiple Phrasing Gravity + Anti-Monotony Breathing Contrast!
                             val bpmVal = primary?.bpm ?: 0f
                             val barGravity = if (bpmVal >= 55f) {
@@ -433,10 +443,15 @@ object BeatCutPlannerV7 {
                                     else -> 0f
                                 }
                             } else 0f
-                            // Enhanced Breathing Rhythm Contrast: reward long<->short alternation, penalize monotone identical-bar chains!
+                            // v21.1 Human-Editor Breathing Contrast: strongly reward long breathing hold -> crisp accent cut (and vice versa)!
                             val prevPrev = parent[i - 1][p]
                             val prevDur = if (prevPrev >= 0) candCues[p].timeSec - candCues[prevPrev].timeSec else idealSpan
-                            val breathBonus = if (abs(d - prevDur) >= 0.50f) 1.05f else -0.70f
+                            val isStrongContrast = (prevDur >= 3.0f && d <= 2.3f) || (prevDur <= 2.2f && d >= 3.2f)
+                            val breathBonus = when {
+                                isStrongContrast -> 1.45f
+                                abs(d - prevDur) >= 0.55f -> 1.05f
+                                else -> -0.65f
+                            }
                             // v16.0 Climax Crown-Lock: reward S/A Crown Hero shots on S-tier drops/big_hit/vocal_surge,
                             // and discourage wasting S-tier climaxes on empty Transit B-roll!
                             val isHighImpactClip = !ChapterStoryPlanner.isTransitBroll(clip) && (

@@ -907,7 +907,7 @@ fun SelectPeekBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🔬 v21.0 通用全主體鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("🔬 v21.1 通用全主體鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                     StudioBadge(
                         text = if (framingOk) "✅ 構圖居中正常" else "⚠️ 邊緣切臉風險",
                         color = if (framingOk) TealAccent else AmberAccent
@@ -1005,7 +1005,7 @@ fun SelectPeekBottomSheet(
                     }
                 } else {
                     Text(
-                        "ℹ️ 舊版快取片段，重新分析即可啟用 v21.0 五大根系標籤",
+                        "ℹ️ 舊版快取片段，重新分析即可啟用 v21.1 五大根系標籤",
                         fontSize = 9.5.sp,
                         color = MutedText
                     )
@@ -1443,7 +1443,7 @@ fun SettingsBoostBottomSheet(
             }
 
             StudioCard {
-                Text("🔬 v21.0 離線 AI 引擎狀態（6 階段・全主體記號軌・13 引擎全協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                Text("🔬 v21.1 離線 AI 引擎狀態（6 階段・全主體記號軌・13 引擎全協同）", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
                 Text("即時驗證每套打包在手機內的離線 AI 模型載入狀態、實際推論次數與耗時。", fontSize = 11.sp, color = MutedText)
                 val telemetry = remember(state.selects.size, state.musicList.size, state.timeline.reviewRounds) {
                     com.travelaieditor.nativeapp.engine.AiRuntimeTelemetry.getAllStatuses()

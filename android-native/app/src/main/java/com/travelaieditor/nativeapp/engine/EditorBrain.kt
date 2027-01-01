@@ -404,7 +404,7 @@ object EditorBrain {
         workingDoc = runEditorPreFlightCheck(workingDoc, musicList, targetSec, learnedOffset)
 
         // ===== STAGE 4-6: 雙腦逐幀看片閉環（0.2s預檢 × 0.1s換片精切 × 0.5s全片審片）衝刺 95+ 分 =====
-        onStage(ReviewStageUpdate(4, 1, "4. v21.0 審片導演 0.5s 全片核對雙腦協作", "目標 95+ 分｜通用主體紅線、0.1s瑕疵切除、0/50/100 敘事與實秒配額..."))
+        onStage(ReviewStageUpdate(4, 1, "4. v21.1 審片導演 0.5s 全片核對雙腦協作", "目標 95+ 分｜通用主體紅線、0.1s瑕疵切除、0/50/100 敘事與實秒配額..."))
         val v9Outcome = SelfReviewEngineV7.runClosedLoopReview(
             initialDoc = workingDoc,
             allSelects = clustered,
@@ -419,7 +419,7 @@ object EditorBrain {
             ReviewStageUpdate(
                 stage = 6,
                 round = v9Outcome.rounds,
-                title = "6. v21.0 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
+                title = "6. v21.1 審片導演蓋章完畢（${v9Outcome.score} / 100 分）",
                 detail = "${plan.directorSummary}｜卡點誤差 ${diag.avgCutErrorMs}ms · 動作完整 ${diag.actionIntactPct}%",
                 score = v9Outcome.score,
                 loopedBack = false
@@ -427,7 +427,7 @@ object EditorBrain {
         )
 
         val v9Summary = "卡點誤差${diag.avgCutErrorMs}ms·S級${diag.sTierHitRatePct}%·動作完整${diag.actionIntactPct}%·色彩流${diag.colorMoodFlowPct}%"
-        val finalReport = "🧠 v21.0 通用全主體×零漂移對拍 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
+        val finalReport = "🧠 v21.1 通用全主體×零漂移對拍 ${v9Outcome.score}/100分（${v9Outcome.rounds}/20輪）｜$v9Summary"
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,

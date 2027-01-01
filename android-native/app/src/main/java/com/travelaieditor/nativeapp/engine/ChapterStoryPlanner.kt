@@ -932,7 +932,45 @@ object ChapterStoryPlanner {
                 }.filter { it.isNotEmpty() }.toMutableList()
 
                 val stitched = if (strictChronoGuard) {
-                    chapterBlocks.flatten().toMutableList()
+                    // v21.1 Strict-Chrono Polish (95% user workflow): 100% Day 1 -> Day 2 -> Day 3 order, ZERO cross-chapter teleportation!
+                    // 1) Inside Chapter 0 only, ensure the opening shot isn't a weak transit/filler if a cleaner hero shot exists in Chapter 0.
+                    if (chapterBlocks.isNotEmpty() && chapterBlocks[0].size >= 2) {
+                        val ch0 = chapterBlocks[0].toMutableList()
+                        val firstWeak = isTransitBroll(ch0[0], projTh.nimaP50) || seededScore(ch0[0]) < 0.54f
+                        if (firstWeak && !ch0[0].mustInclude) {
+                            val bestCh0Idx = (1 until ch0.size)
+                                .filter { !isTransitBroll(ch0[it], projTh.nimaP50) }
+                                .maxByOrNull { seededScore(ch0[it]) + if (ch0[it].shotScale == ShotScale.WIDE) 0.12f else 0f }
+                            if (bestCh0Idx != null && seededScore(ch0[bestCh0Idx]) >= seededScore(ch0[0]) + 0.10f) {
+                                val hero0 = ch0.removeAt(bestCh0Idx)
+                                ch0.add(0, hero0)
+                                chapterBlocks[0] = ch0
+                            }
+                        }
+                    }
+                    val flatChrono = chapterBlocks.flatten().toMutableList()
+                    // 2) Intra-Chapter Chorus/Drop Climax Lock: align the song's biggest Drop/Chorus slot with the strongest clip INSIDE that same chapter (±2 slots)!
+                    if (flatChrono.size >= 5 && chorusRelSec != null) {
+                        val climaxIdx = ((flatChrono.size * chorusCenterFrac).roundToInt()).coerceIn(1, flatChrono.lastIndex - 1)
+                        val anchorCh = flatChrono[climaxIdx].sceneGroupId
+                        val curScore = seededScore(flatChrono[climaxIdx])
+                        val lo = max(1, climaxIdx - 2)
+                        val hi = min(flatChrono.lastIndex - 1, climaxIdx + 2)
+                        val bestLocal = (lo..hi)
+                            .filter { idx ->
+                                idx != climaxIdx &&
+                                    flatChrono[idx].sceneGroupId == anchorCh &&
+                                    !isTransitBroll(flatChrono[idx], projTh.nimaP50) &&
+                                    !flatChrono[climaxIdx].mustInclude
+                            }
+                            .maxByOrNull { seededScore(flatChrono[it]) + flatChrono[it].emotionalEnergy * 0.25f }
+                        if (bestLocal != null && seededScore(flatChrono[bestLocal]) >= curScore + 0.08f) {
+                            val tmp = flatChrono[climaxIdx]
+                            flatChrono[climaxIdx] = flatChrono[bestLocal]
+                            flatChrono[bestLocal] = tmp
+                        }
+                    }
+                    flatChrono
                 } else {
                     val nightBlocks = mutableListOf<List<SelectClip>>()
                     val nonNightBlocks = mutableListOf<List<SelectClip>>()

@@ -360,7 +360,7 @@ object MusicAnalyzerV7 {
                     val sharpIdx = (max(0, returnIdx - 6)..min(n - 1, returnIdx + 6)).maxByOrNull { onsetStrength[it] + fullBandImpact[it] * 0.5f } ?: returnIdx
                     val retTime = round2(frames[sharpIdx].timeSec)
                     val retMag = ((normLufs[sharpIdx] - dipMinVal) * 0.65f + fullBandImpact[sharpIdx] * 0.45f + onsetStrength[sharpIdx] * 0.30f).coerceIn(0.70f, 1.0f)
-                    if (stutterReturnScored.isEmpty() || retTime - stutterReturnScored.last().first >= 4.5f) {
+                    if (stutterReturnScored.isEmpty() || retTime - stutterReturnScored.last().first >= 2.8f) {
                         pauseStutterPoints.add(retTime)
                         stutterReturnScored.add(retTime to retMag)
                         if (retTime - dipTime >= 0.35f) {
@@ -382,16 +382,17 @@ object MusicAnalyzerV7 {
             val before = avgSlice(normLufs, dScan - 40, dScan - 4) // 0.8s window before
             val after = avgSlice(normLufs, dScan + 4, dScan + 40)  // 0.8s window after
             val delta = abs(after - before)
-            if (delta >= 0.24f) {
+            // v21.1 Human-audible sudden loud<->soft volume shift (lowered from 0.24f to 0.17f, 2.0s cooldown)
+            if (delta >= 0.17f) {
                 val refined = (max(2, dScan - 12)..min(n - 3, dScan + 12)).maxByOrNull { k ->
-                    abs(normLufs[k + 2] - normLufs[k - 2]) + onsetStrength[k] * 0.4f
+                    abs(normLufs[k + 2] - normLufs[k - 2]) + onsetStrength[k] * 0.45f
                 } ?: dScan
                 val tSec = round2(frames[refined].timeSec)
-                val mag = (delta * 1.45f + fullBandImpact[refined] * 0.30f).coerceIn(0.65f, 1.0f)
-                if (dynamicShiftScored.isEmpty() || tSec - dynamicShiftScored.last().first >= 2.5f) {
+                val mag = (delta * 1.65f + fullBandImpact[refined] * 0.32f).coerceIn(0.68f, 1.0f)
+                if (dynamicShiftScored.isEmpty() || tSec - dynamicShiftScored.last().first >= 2.0f) {
                     dynamicShiftScored.add(tSec to mag)
                 }
-                dScan = refined + 80
+                dScan = refined + 64
                 continue
             }
             dScan += 4
@@ -414,19 +415,28 @@ object MusicAnalyzerV7 {
             val isLocalPeak = curImp >= fullBandImpact[i - 1] && curImp >= fullBandImpact[i + 1] &&
                 curImp >= fullBandImpact[i - 2] && curImp >= fullBandImpact[i + 2]
             // Standard contrast big-hit (verse -> chorus / quiet -> loud explosion)
-            val stdBigHit = curImp >= 0.34f && curImp >= baseImpact * 1.90f && isLocalPeak
+            // v21.1 Lowered contrast threshold (1.62x) + dedicated percussion fill ("咚咚咚") detector with 0.95s cooldown!
+            val stdBigHit = curImp >= 0.30f && curImp >= baseImpact * 1.62f && isLocalPeak
+            val kickNormI = kickFlux[i] / maxKick
+            val snareNormI = snareFlux[i] / maxSnare
+            val drumPulseI = kickNormI * 0.56f + snareNormI * 0.44f
+            val localDrumBase = (avgSlice(kickFlux, max(0, i - 35), min(n - 1, i + 35)) / maxKick) * 0.56f +
+                (avgSlice(snareFlux, max(0, i - 35), min(n - 1, i + 35)) / maxSnare) * 0.44f
+            val percussionFillHit = !stdBigHit && isLocalPeak &&
+                (kickNormI >= 0.42f || snareNormI >= 0.46f) &&
+                drumPulseI >= max(0.36f, localDrumBase * 1.50f)
             // v14.3 Loud-Wall Accent Detector: inside continuously loud final choruses / outros (normLufs >= 0.62),
-            // detects crash cymbals + strong kick accents (> 1.46x local high/low burst) so the 2nd half NEVER loses punch!
-            val loudWallHit = if (!stdBigHit && normLufs[i] >= 0.62f && isLocalPeak) {
-                val crashBurst = (snareFlux[i] / maxSnare) * 0.55f + (kickFlux[i] / maxKick) * 0.45f
+            // detects crash cymbals + strong kick accents (> 1.42x local high/low burst) so the 2nd half NEVER loses punch!
+            val loudWallHit = if (!stdBigHit && !percussionFillHit && normLufs[i] >= 0.62f && isLocalPeak) {
+                val crashBurst = snareNormI * 0.55f + kickNormI * 0.45f
                 val localOnsetBase = avgSlice(onsetStrength, max(0, i - 35), min(n - 1, i + 35)).coerceAtLeast(0.08f)
-                crashBurst >= 0.46f && onsetStrength[i] >= localOnsetBase * 1.46f
+                crashBurst >= 0.44f && onsetStrength[i] >= localOnsetBase * 1.42f
             } else false
-            if ((stdBigHit || loudWallHit) && tSec - lastBigHitT >= 1.4f) {
-                val ratioScore = if (stdBigHit) {
-                    ((curImp / baseImpact - 1.45f) * 0.25f + curImp * 0.72f).coerceIn(0.68f, 1.0f)
-                } else {
-                    (0.76f + onsetStrength[i] * 0.22f).coerceIn(0.76f, 0.98f)
+            if ((stdBigHit || percussionFillHit || loudWallHit) && tSec - lastBigHitT >= 0.95f) {
+                val ratioScore = when {
+                    stdBigHit -> ((curImp / baseImpact - 1.35f) * 0.28f + curImp * 0.72f).coerceIn(0.72f, 1.0f)
+                    percussionFillHit -> (0.74f + drumPulseI * 0.24f).coerceIn(0.74f, 0.98f)
+                    else -> (0.76f + onsetStrength[i] * 0.22f).coerceIn(0.76f, 0.98f)
                 }
                 bigHitScored.add(tSec to ratioScore)
                 lastBigHitT = tSec

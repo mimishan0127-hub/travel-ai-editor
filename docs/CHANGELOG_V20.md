@@ -155,3 +155,33 @@
   - Wired previously unwired UI toggle `TimelineDoc.threeSecShieldEnabled` (`⚡前3秒吸睛護盾`) into `ChapterStoryPlanner.planNarrative(...)`.
   - Wired `SelectClip.visualClutter` into editorial scoring (rewarding clean low-clutter frames and penalizing messy backgrounds).
   - Wired `SelectClip.isWhipPan` into `EditorBrain` transition (`whip_left`/`whip_right`) and speed-ramp (`whip_in_out`) assignment.
+
+
+---
+
+## Wave F — v21.1.0 (Human-Breathing Musicality + Strict-Chrono Polish + Real-World Screenshot Micro-Fixes)
+**Version**: `versionCode = 211`, `versionName = "21.1.0"`, `CACHE_SCHEMA_VERSION = 211`
+
+### 1. Human-Editor Musicality & Unmistakable Dynamic/Percussion Hard-Cuts
+- **`MusicAnalyzerV7.kt`**:
+  - Tightened `pauseStutterPoints` cooldown (`4.5f` → `2.8f`) to catch closer emotional breath-dips & stutter-returns in 1-minute edits.
+  - Lowered `dynamicShiftScored` sudden loud↔soft LUFS threshold (`0.24f` → `0.17f`, cooldown `2.5f` → `2.0f`) so human-audible volume shifts are consistently promoted to `dynamic_shift` cues.
+  - Lowered `stdBigHit` contrast (`1.90x` → `1.62x`, `curImp >= 0.30f`), added a dedicated `percussionFillHit` ("咚咚咚" kick/tom/snare burst) branch (`kickNorm >= 0.42f || snareNorm >= 0.46f`, `drumPulse >= 1.50x` local baseline), and lowered `bigHit` cooldown (`1.4f` → `0.95f`).
+- **`BeatCutPlannerV7.kt`**:
+  - Added strength-weighted `cueReward(cue)` (`strMul = 0.72f + 0.48f * cue.strength`) and boosted `dynamic_shift` + `big_hit` rewards across `SMOOTH`, `DRUM_HITS`, `DYNAMIC_STUTTER`, and `RAPID_BURST` so unmistakable accents dominate steady beats.
+  - Replaced mechanical `i % 2` alternating `roleBreathMul` with an **Emotion-Driven Breathing Curve** (quiet verse `musicTension <= 0.38f` → `1.28f` linger/breathe; high-energy chorus `>= 0.68f` → `0.78f`; rapid drum fill → `0.70f`).
+  - Relaxed `durErr` multiplier (`1.15f` → `0.58f`) whenever a cut lands dead-on a prime musical accent (`S_CLIMAX`, `user_anchor`, `stutter_return`, `big_hit`, `dynamic_shift`, `drop`, `vocal_surge`), allowing shots to breathe naturally until the exact musical hit.
+  - Upgraded `breathBonus` (`+1.45f`) for strong human-rhythm contrast (long breathing shot `>= 3.0s` → crisp accent `<= 2.3s`, or vice versa).
+
+### 2. Strict Chronological (`highlightOrderBias <= 0.45f`) 1-Minute Polish
+- **`ChapterStoryPlanner.kt`**:
+  - Preserves **100% strict Day 1 → Day 2 → Day 3 chronological order (zero cross-chapter teleportation)**.
+  - **Chapter 0 Opening Hero Polish**: Promotes a clean hero/wide establishing clip inside Chapter 0 if index `0` is a weak transit/filler clip.
+  - **Intra-Chapter Chorus/Drop Climax Lock**: Aligns the song's primary Chorus/Drop slot with the highest-impact non-transit clip within `±2` slots **inside the same chapter**.
+
+### 3. Real-World OPPO Find X8 Screenshot Micro-Bug Fixes
+- **`RootTaxonomyEngine.kt`**:
+  - Added missing `"URBAN_GENERAL_STREET" -> "城市街景"` mapping in `labelZh()`.
+  - Added scenic/landmark veto on `hasAnimalLbl` / `hasMarineLbl` so night river reflections (`河畔步道`, e.g. Kyoto Kamogawa) are never mislabeled `🐾動物萌寵`.
+  - Added street-archway/landmark veto on generic ML Kit `isFoodStreet` so shopping-street entrances (`日本商店街入口`, e.g. Osaka Tsutenkaku) are never mislabeled `🍜美食特寫`.
+  - Added walking-vlog hair-graze exemption (`headCutLimit = 0.72f` when protagonist/couple face is intact and expression is natural) so clean couple walking shots aren't falsely killed as `⛔修邊後仍嚴重切頭/半臉紅線淘汰`.

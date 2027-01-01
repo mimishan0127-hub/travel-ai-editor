@@ -89,11 +89,16 @@ object RootTaxonomyEngine {
         val realFgFaceCount = if (isFakeStatueOrScreenFace) 0 else sig.foregroundFaceCount
 
         // === ROOT 1: Protected Entity / Who (12 Global Branches) ===
-        val hasAnimalLbl = lbls.any {
+        // v21.1 Scenic/Landmark Veto against noisy ML Kit animal/bird false positives on night river reflections (e.g. Kyoto Kamogawa)!
+        val clipHasAnimalConcept = clip.contains("貓") || clip.contains("狗") || clip.contains("鹿") || clip.contains("鳥") ||
+            clip.contains("動物") || clip.contains("水族") || clip.contains("魚") || clip.contains("海豚") || clip.contains("寵物") || clip.contains("馬")
+        val clipIsStrongScenicOrStreet = clip.contains("河畔") || clip.contains("步道") || clip.contains("夜景") ||
+            clip.contains("鳥居") || clip.contains("神社") || clip.contains("商店街") || clip.contains("建築") || clip.contains("街道") || clip.contains("運河")
+        val hasAnimalLbl = !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) && lbls.any {
             it.contains("cat") || it.contains("dog") || it.contains("deer") || it.contains("bird") ||
                 it.contains("animal") || it.contains("horse") || it.contains("wildlife") || it.contains("pet")
         }
-        val hasMarineLbl = isUnderwater || lbls.any { it.contains("dolphin") || it.contains("turtle") || it.contains("whale") }
+        val hasMarineLbl = !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) && (isUnderwater || lbls.any { it.contains("dolphin") || it.contains("turtle") || it.contains("whale") })
         val hasCrowdLbl = lbls.any { it.contains("crowd") || it.contains("audience") || it.contains("festival") || it.contains("parade") }
         val hasPerformerLbl = lbls.any { it.contains("musician") || it.contains("dance") || it.contains("chef") || it.contains("concert") || it.contains("stage") }
         val hasMlHuman = !isFakeStatueOrScreenFace && lbls.any {
@@ -124,7 +129,13 @@ object RootTaxonomyEngine {
         val isFoodSeafood = hasWord("sushi") || hasWord("seafood") || hasWord("sashimi") || hasWord("crab") || clip.contains("海鮮") || clip.contains("壽司")
         val isFoodBakeryPasta = hasWord("bread") || hasWord("pasta") || hasWord("pizza") || hasWord("burger") || hasWord("brunch") || hasWord("sandwich") || hasWord("pastry") || clip.contains("麵包") || clip.contains("早午餐") || clip.contains("義大利麵")
         val isFoodDessertDrink = hasWord("dessert") || hasWord("cake") || hasWord("ice cream") || hasWord("coffee") || hasWord("tea") || hasWord("drink") || hasWord("beverage") || clip.contains("咖啡") || clip.contains("甜點") || clip.contains("抹茶") || clip.contains("和菓子") || clip.contains("聖代") || clip.contains("霜淇淋") || clip.contains("珍珠奶茶")
-        val isFoodStreet = hasWord("snack") || hasWord("food") || hasWord("dish") || hasWord("cuisine") || hasWord("meal") || clip.contains("美食") || clip.contains("小吃") || clip.contains("章魚燒")
+        // v21.1 Archway/Landmark Veto: prevent shopping-street entrances/landmarks (e.g. Tsutenkaku archway) from being mislabeled as Food close-ups!
+        val clipHasFoodConcept = clip.contains("美食") || clip.contains("小吃") || clip.contains("章魚燒") || clip.contains("拉麵") ||
+            clip.contains("燒肉") || clip.contains("壽司") || clip.contains("甜點") || clip.contains("咖啡") || clip.contains("料理") || clip.contains("餐")
+        val clipIsStreetArchwayOrLandmark = clip.contains("商店街入口") || clip.contains("商店街與拱廊") || clip.contains("通天閣") ||
+            clip.contains("鳥居") || clip.contains("神社") || clip.contains("天守閣") || clip.contains("老街")
+        val isFoodStreet = clip.contains("美食") || clip.contains("小吃") || clip.contains("章魚燒") ||
+            (!(clipIsStreetArchwayOrLandmark && !clipHasFoodConcept) && (hasWord("snack") || hasWord("food") || hasWord("dish") || hasWord("cuisine") || hasWord("meal")))
         val isToast = clip.contains("乾杯") || clip.contains("舉杯") || (hasWord("wine") && sig.hasHandAction)
         val isRail = hasWord("train") || hasWord("railway") || hasWord("subway") || hasWord("tram") || hasWord("locomotive") || clip.contains("電車") || clip.contains("鐵道")
         val isRoadVehicle = hasWord("car") || hasWord("vehicle") || hasWord("bus") || hasWord("windshield") || hasWord("bicycle") || hasWord("motorcycle")
@@ -209,9 +220,14 @@ object RootTaxonomyEngine {
         }
 
         // === Post-Trim Hard Redline Gate (Evaluated STRICTLY AFTER Stage 4 Trim!) ===
-        val isSevereFraming = sig.headCutRatioPostTrim >= 0.40f ||
-            sig.faceCroppedRatioPostTrim >= 0.40f ||
-            sig.halfFaceCutRatioPostTrim >= 0.25f
+        // v21.1 Walking-Vlog Hair-Graze Exemption: if a protagonist/couple face is intact (not face-cropped or half-face-cut)
+        // and expression is natural, require >= 0.72f head-top cut before hard-rejecting (prevents killing clean couple walking shots)!
+        val isIntactVlogProtagonist = root1.startsWith("PROTAGONIST") && !sig.isAwkwardExpr &&
+            sig.faceCroppedRatioPostTrim < 0.42f && sig.halfFaceCutRatioPostTrim < 0.28f
+        val headCutLimit = if (isIntactVlogProtagonist) 0.72f else 0.45f
+        val isSevereFraming = sig.headCutRatioPostTrim >= headCutLimit ||
+            sig.faceCroppedRatioPostTrim >= 0.42f ||
+            sig.halfFaceCutRatioPostTrim >= 0.28f
         val isSevereBlown = sig.blownHighlightPct >= 0.55f && !isFireworksOrStage
         val isHardReject = isSevereFraming || isSevereBlown
 
@@ -339,6 +355,7 @@ object RootTaxonomyEngine {
         "OCEAN_ISLAND_COAST" -> "海岸海島"
         "GALLERY_INDOOR_CULTURE" -> "展館室內"
         "RESORT_STAY_INTERIOR" -> "旅宿空間"
+        "URBAN_GENERAL_STREET" -> "城市街景"
         // Root 4
         "CLEAR_TROPICAL_BRIGHT" -> "豔陽晴日"
         "CRISP_ALPINE_DAYLIGHT" -> "清透日光"

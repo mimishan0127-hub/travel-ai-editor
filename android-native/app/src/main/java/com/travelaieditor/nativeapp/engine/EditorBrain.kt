@@ -436,8 +436,7 @@ object EditorBrain {
         return v9Outcome.timeline.copy(
             reviewScore = v9Outcome.score,
             reviewRounds = v9Outcome.rounds,
-            directorNote = if (humanSoulNote.isNotBlank()) "$humanSoulNote
-${plan.directorSummary}" else plan.directorSummary,
+            directorNote = if (humanSoulNote.isNotBlank()) "$humanSoulNote | ${plan.directorSummary}" else plan.directorSummary,
             ratioReport = finalReport,
             reviewAuditLog = v9Outcome.auditLog.takeLast(16),
             diagnosticReport = diag

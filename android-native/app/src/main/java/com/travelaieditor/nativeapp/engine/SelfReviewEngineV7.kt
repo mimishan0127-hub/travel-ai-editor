@@ -801,7 +801,7 @@ object SelfReviewEngineV7 {
     fun buildHumanDirectorNote(doc: TimelineDoc, diag: DiagnosticReport): String {
         val clips = doc.clips.filter { it.clipKind == ClipKind.VIDEO }
         if (clips.isEmpty()) return ""
-        val openName = clips.first().subClusterTag.ifBlank { clips.first().subjectType.name }
+        val openName = clips.first().clipTopSummary.substringBefore("·").trim().ifBlank { clips.first().displayName.take(12) }
         val heroCount = clips.count { it.emotionalEnergy >= 0.72f || it.matchedCueTier.startsWith("S_CLIMAX") }
         val avgSec = "%.1f".format(doc.totalPlaySec / clips.size.coerceAtLeast(1))
         val soulMode = when (doc.variationSeed % 3) {

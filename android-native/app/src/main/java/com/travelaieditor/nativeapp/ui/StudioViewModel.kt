@@ -17,6 +17,10 @@ import com.travelaieditor.nativeapp.engine.MediaAnalyzer
 import com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite
 import com.travelaieditor.nativeapp.engine.VideoExporter
 import com.travelaieditor.nativeapp.model.AspectRatioMode
+import com.travelaieditor.nativeapp.model.BeatCutMode
+import com.travelaieditor.nativeapp.model.HookStyle
+import com.travelaieditor.nativeapp.model.PacingDensity
+import com.travelaieditor.nativeapp.model.TransitionStrategy
 import com.travelaieditor.nativeapp.model.ContentTheme
 import com.travelaieditor.nativeapp.model.MusicItem
 import com.travelaieditor.nativeapp.model.SelectClip

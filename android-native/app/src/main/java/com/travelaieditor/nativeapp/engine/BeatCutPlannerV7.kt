@@ -90,7 +90,19 @@ object BeatCutPlannerV7 {
                     sourceCues.filter { it.timeSec in seg.startSec..seg.endSec }.forEach { cue ->
                         val rel = cursor + (cue.timeSec - seg.startSec)
                         if (rel in 0.45f..(targetSec + 4f)) {
-                            raw.add(cue.copy(timeSec = round2(rel)))
+                            // v21.0 Wire MusicAnalyzerV7 drumCurve & pitchTensionCurve into cue strength!
+                            val durSafe = item.durationSec.coerceAtLeast(1f)
+                            val frac = (cue.timeSec / durSafe).coerceIn(0f, 1f)
+                            val drumBoost = if (item.drumCurve.isNotEmpty()) {
+                                val di = (frac * item.drumCurve.lastIndex).roundToInt().coerceIn(0, item.drumCurve.lastIndex)
+                                (item.drumCurve[di].coerceIn(0f, 1f) - 0.45f).coerceAtLeast(0f) * 0.28f
+                            } else 0f
+                            val pitchBoost = if (item.pitchTensionCurve.isNotEmpty()) {
+                                val pi = (frac * item.pitchTensionCurve.lastIndex).roundToInt().coerceIn(0, item.pitchTensionCurve.lastIndex)
+                                (item.pitchTensionCurve[pi].coerceIn(0f, 1f) - 0.55f).coerceAtLeast(0f) * 0.20f
+                            } else 0f
+                            val boostedStrength = (cue.strength + drumBoost + pitchBoost).coerceAtMost(1.35f)
+                            raw.add(cue.copy(timeSec = round2(rel), strength = boostedStrength))
                         }
                     }
                     // v20.0 CRITICAL FIX: Project user-tapped anchors into multi-segment / Auto-Remix timelines too!

@@ -139,3 +139,19 @@
 - **`engine/AudioMixerStudioEngine.kt`**: Cleaned up orphaned `IS_PENDING = 1` MediaStore entries if MP3 write fails.
 - **`ui/NativeMediaPickerSheet.kt`**: Recycled `thumbCache` Bitmaps on `DisposableEffect` dispose to eliminate gallery-scroll OOM and split `mediaPlayer?.stop()` / `mediaPlayer?.release()` into independent `runCatching` blocks.
 - **`MainActivity.kt`, `engine/BeatCutPlannerV7.kt`, `engine/EditorBrain.kt`, `ui/StudioInspector.kt`, `ui/AudioStudioBottomSheet.kt`, `ui/StudioModals.kt`**: Eliminated 9 runtime `IllegalArgumentException` empty-range `coerceIn` crash sites (including text overlay zoom-drag, `startPct > 0.95f` music bar, short `<5s` audio clips, and short video trims) and upgraded manual beat-snap trim rounding in `StudioModals.kt` from 100ms truncation to 1ms exact precision (`roundToInt() / 1000f`).
+
+---
+
+## Wave E (v21.0 Final) — Full Module Utilization, UI Polish & Version Bump (38 Files Total)
+
+- **`android-native/app/build.gradle.kts`, `MainActivity.kt`, `EditorBrain.kt`, `StudioModals.kt`, `StudioViewModel.kt`**: Bumped app version to **`21.0.0` (`versionCode = 210`)** and updated all visible in-app headers, AI Director stage titles, forensics panels, and analysis toasts from `v19.0`/`v19.1` to **`v21.0`**.
+- **`engine/AnalysisCacheStore.kt`**: Bumped `CACHE_SCHEMA_VERSION` from `191` to **`210`** so v21.0 Silero VAD, YAMNet 22.05kHz resampling, word-boundary taxonomy, MobileCLIP2 fine tags, and stereo L+R music analysis never get shadowed by stale v19.1 caches.
+- **`engine/BeatCutPlannerV7.kt`**: Wired `MusicItem.drumCurve` (percussion hit energy) and `MusicItem.pitchTensionCurve` (vocal/melody climax tension) into `buildTimelineCues()` cue strength scoring.
+- **`MainActivity.kt`**:
+  - Fixed `"⚡ 近72h連拍"` pill label clipping on OPPO Find X8 → `"⚡ 近72h"`.
+  - Unified manual clip-trim beat-snap cues (`ClipTrimBottomSheet`) to use `VideoExporter.effectiveExportDurationSec` + `BeatCutPlannerV7.buildTimelineCues(doc, state.musicList, ...)` so manual beat-snapping works accurately across multi-segment BGM, speed ramps, drum hits, pitch peaks, and `userAnchors`.
+  - Fixed export summary card to show multi-segment BGM count when `doc.musicPlan.segments` is active.
+- **`engine/EditorBrain.kt` & `engine/ChapterStoryPlanner.kt`**:
+  - Wired previously unwired UI toggle `TimelineDoc.threeSecShieldEnabled` (`⚡前3秒吸睛護盾`) into `ChapterStoryPlanner.planNarrative(...)`.
+  - Wired `SelectClip.visualClutter` into editorial scoring (rewarding clean low-clutter frames and penalizing messy backgrounds).
+  - Wired `SelectClip.isWhipPan` into `EditorBrain` transition (`whip_left`/`whip_right`) and speed-ramp (`whip_in_out`) assignment.

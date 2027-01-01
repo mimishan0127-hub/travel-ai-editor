@@ -59,3 +59,16 @@
 1. **Before editing beat-sync or export duration logic**: Always route duration math through `VideoExporter.effectiveExportDurationSec(clip, doc, safeMode = false)`. Never mix raw `(outSec - inSec) / speed` with `effectiveExportDurationSec` in the same timeline pass.
 2. **Before editing `MediaAnalyzer` or `RootTaxonomyEngine`**: Verify any new scene keywords against `android-native/app/src/main/assets/models/clip_concepts.tsv` (192 lines) and always use `hasWord` / `hasBoundWord` instead of raw `.contains(...)`.
 3. **CI/CD Build Pipeline**: Pushing to `main` automatically triggers `.github/workflows/build-android-apk.yml` (verified green on Run #1, ~4m30s, producing `travel-ai-editor-debug-apk`).
+
+---
+
+## 5. v21.0 Final Additions (5-Round Carpet-Scan & Full Module Wiring)
+
+- **Version & Cache Schema**: `versionCode = 210`, `versionName = "21.0.0"`, `AnalysisCacheStore.CACHE_SCHEMA_VERSION = 210`, UI header `Travel AI Studio v21.0`.
+- **Previously Unwired Signals Now Live**:
+  - `MusicItem.drumCurve` & `MusicItem.pitchTensionCurve` → wired into `BeatCutPlannerV7.buildTimelineCues()` cue strength.
+  - `TimelineDoc.threeSecShieldEnabled` (`⚡前3秒吸睛護盾`) → wired from `StudioInspector` → `EditorBrain` → `ChapterStoryPlanner.planNarrative()`.
+  - `SelectClip.visualClutter` → wired into `ChapterStoryPlanner.seededScore()`.
+  - `SelectClip.isWhipPan` → wired into `EditorBrain` `whip_left`/`whip_right` transitions & `whip_in_out` speed ramps.
+  - `TimelineDoc.tripRegionOverride` & `MusicItem.musicGenreHint` → persisted/restored in `DraftStore`.
+- **Manual Trim Beat-Snap Unified Truth**: `MainActivity.kt` `ClipTrimBottomSheet` now computes `clipStartInTl` via `VideoExporter.effectiveExportDurationSec` and obtains cues via `BeatCutPlannerV7.buildTimelineCues(doc, state.musicList, ...)` with 1ms `roundToInt() / 1000f` precision in `StudioModals.kt`.

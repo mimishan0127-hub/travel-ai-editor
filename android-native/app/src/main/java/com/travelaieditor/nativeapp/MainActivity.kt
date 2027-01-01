@@ -389,7 +389,7 @@ fun TravelAIStudioNativeApp(vm: StudioViewModel = viewModel()) {
                         Text("✦", color = Color(0xFF061318), fontWeight = FontWeight.Black, fontSize = 16.sp)
                     }
                     Column {
-                        Text("Travel AI Studio v19.1", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
+                        Text("Travel AI Studio v21.0", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, color = TextPrimary)
                         Text(
                             state.timeline.projectName.ifBlank { "旅剪大腦 Pro" },
                             fontSize = 10.sp,
@@ -831,7 +831,7 @@ private fun ImportSubScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 StudioPill(
-                    label = "⚡ 近72h連拍",
+                    label = "⚡ 近72h",
                     selected = false,
                     onClick = onImportRecentTrip,
                     accentColor = AmberAccent,
@@ -1842,21 +1842,24 @@ private fun DirectorTimelineScreen(
     if (editingIdx != null && editingIdx in doc.clips.indices) {
         val editingClip = doc.clips[editingIdx]
         val alts = vm.getSameSceneAlternates(editingClip)
-        val clipStartInTl = remember(doc.clips, editingIdx) {
-            doc.clips.take(editingIdx).sumOf { it.playDurationSec.toDouble() }.toFloat()
+        val clipStartInTl = remember(doc, editingIdx) {
+            doc.clips.take(editingIdx).sumOf {
+                com.travelaieditor.nativeapp.engine.VideoExporter.effectiveExportDurationSec(it, doc, safeMode = false).toDouble()
+            }.toFloat()
         }
-        val beatCues = remember(doc.musicPlan) {
-            val m = doc.musicPlan.musicItem ?: return@remember emptyList<Pair<Float, String>>()
-            val off = doc.musicPlan.startOffsetSec
-            val out = mutableListOf<Pair<Float, String>>()
-            doc.musicPlan.userAnchors.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "📍錨點") }
-            m.pauseStutterPoints.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "🎯頓點") }
-            m.dynamicShiftPoints.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "📈轉折") }
-            m.strongDownbeats.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "🥁重拍") }
-            if (out.size < 8) {
-                m.beats.forEach { t -> if (t - off > 0.5f) out.add((t - off) to "🎵節拍") }
+        val beatCues = remember(doc.musicPlan, state.musicList, doc.targetDurationSec, doc.totalPlaySec) {
+            val spanSec = kotlin.math.max(doc.totalPlaySec, doc.targetDurationSec.toFloat()) + 10f
+            val unified = com.travelaieditor.nativeapp.engine.BeatCutPlannerV7.buildTimelineCues(doc, state.musicList, spanSec)
+            unified.map { c ->
+                val lbl = when (c.kind) {
+                    "user_anchor" -> "📍錨點"
+                    "pause_stutter", "stutter_return" -> "🎯頓點"
+                    "dynamic_shift", "drop_impact", "section_splice" -> "📈轉折"
+                    "downbeat", "strong_downbeat" -> "🥁重拍"
+                    else -> "🎵節拍"
+                }
+                c.timeSec to lbl
             }
-            out.sortedBy { it.first }
         }
         ClipTrimBottomSheet(
             clip = editingClip,
@@ -2540,7 +2543,7 @@ private fun ExportStudioScreen(
             ) {
                 Text("• 畫面比例：${doc.aspectRatio.label}", fontSize = 12.sp, color = TextPrimary)
                 Text("• 電影濾鏡：${StudioCatalogs.lutById(doc.lutId).name}（強度 ${(doc.lutIntensity * 100).toInt()}%）", fontSize = 12.sp, color = TextPrimary)
-                Text("• 聲音設定：${if (doc.muteAllOriginalAudio) "🔇 全片關閉原片聲音（純配樂）" else "🔊 保留原片音軌"} · ${doc.musicPlan.musicItem?.displayName ?: "無背景配樂"}", fontSize = 12.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("• 聲音設定：${if (doc.muteAllOriginalAudio) "🔇 全片關閉原片聲音（純配樂）" else "🔊 保留原片音軌"} · ${if (doc.musicPlan.segments.isNotEmpty()) "🔗 ${doc.musicPlan.segments.size} 段串接配樂" else doc.musicPlan.musicItem?.displayName ?: "無背景配樂"}", fontSize = 12.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("• 字卡圖層：${doc.overlays.count { it.enabled }} 層常駐字卡", fontSize = 12.sp, color = TextPrimary)
             }
             StudioGradientButton(

@@ -589,7 +589,8 @@ object ChapterStoryPlanner {
         targetAspectRatio: com.travelaieditor.nativeapp.model.AspectRatioMode = com.travelaieditor.nativeapp.model.AspectRatioMode.PORTRAIT_9_16,
         musicItem: com.travelaieditor.nativeapp.model.MusicItem? = null,
         musicStartOffsetSec: Float = 0f,
-        targetDurationSec: Float = 30f
+        targetDurationSec: Float = 30f,
+        threeSecShieldEnabled: Boolean = true
     ): NarrativePlan {
         val usable = clusteredSelects.filter { !it.excluded && it.subjectType != SubjectType.NO_SUBJECT_DEFECT }
         if (usable.isEmpty()) return NarrativePlan(emptyList(), emptyList(), 0, "無可用素材")
@@ -651,6 +652,9 @@ object ChapterStoryPlanner {
         val stratifiedGrades = computeStratifiedGrades(usable)
         fun seededScore(c: SelectClip): Float {
             var base = editorialScore(c, theme, nimaP75)
+            // v21.0 Wire MediaAnalyzer visualClutter into editorial ranking (clean low-clutter frames win!)
+            if (c.visualClutter > 0.55f) base -= (c.visualClutter - 0.55f) * 0.22f
+            if (threeSecShieldEnabled && c.highlightScore >= 0.72f && c.visualClutter < 0.40f) base += 0.05f
             val grade = stratifiedGrades[c.id] ?: gradeClip(c, projTh)
             val isP = isPersonShot(c)
             val isPrimaryIntent = (peopleBias <= 0.42f && !isP) || (peopleBias >= 0.58f && isP)

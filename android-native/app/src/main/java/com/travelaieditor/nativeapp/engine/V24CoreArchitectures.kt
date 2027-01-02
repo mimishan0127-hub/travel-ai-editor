@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.os.StatFs
-import android.provider.OpenableColumns
 import android.util.LruCache
 import com.travelaieditor.nativeapp.model.SelectClip
 import com.travelaieditor.nativeapp.model.SubjectType
@@ -17,7 +16,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -414,6 +412,8 @@ object ClipVectorIndex {
                 append(clip.root2Activity).append(' ')
                 append(clip.root3Place).append(' ')
                 append(clip.root4Climate).append(' ')
+                append(clip.cognitiveBranchLabel).append(' ')
+                append(clip.cognitiveReason).append(' ')
                 append(clip.detectedSignText)
             }.lowercase(Locale.US)
             val hits = terms.count { haystack.contains(it) }
@@ -432,11 +432,18 @@ object ClipVectorIndex {
         val targetGroup = sourceSelect?.sceneGroupId ?: -1
         val targetDay = sourceSelect?.dayIndex ?: -1
         return allSelects
-            .filter { it.id != currentClip.selectId && !it.excluded && it.id !in usedSelectIds }
+            .filter {
+                it.id != currentClip.selectId &&
+                    !it.excluded &&
+                    it.id !in usedSelectIds &&
+                    it.narrativeRole != "物理隔離" &&
+                    it.subjectType != SubjectType.NO_SUBJECT_DEFECT
+            }
             .sortedByDescending { cand ->
                 var score = cand.aestheticScore * 10f + cand.emotionalEnergy * 5f
                 if (targetGroup >= 0 && cand.sceneGroupId == targetGroup) score += 25f
                 if (targetDay >= 0 && cand.dayIndex == targetDay) score += 10f
+                if (currentClip.cognitiveTrunkId.isNotBlank() && cand.cognitiveTrunkId == currentClip.cognitiveTrunkId) score += 8f
                 if (cand.subjectType == currentClip.subjectType) score += 6f
                 if (cand.shotScale != currentClip.shotScale) score += 3f // encourage fresh framing
                 score
@@ -582,34 +589,6 @@ object DecisionTelemetryEngine {
             })
         }
         return root.toString(2)
-    }
-}
-
-// ============================================================================
-// CORE #17: Incremental Content Fingerprint (size + head64KB + tail64KB)
-// ============================================================================
-object IncrementalDeltaSync {
-    fun computeFastFingerprint(context: Context, uri: Uri): String {
-        return try {
-            var size = 0L
-            var name = uri.lastPathSegment ?: "clip"
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE, OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    size = c.getLong(0)
-                    name = c.getString(1) ?: name
-                }
-            }
-            val md = MessageDigest.getInstance("SHA-256")
-            md.update("$size|$name".toByteArray(Charsets.UTF_8))
-            context.contentResolver.openInputStream(uri)?.use { ins ->
-                val buf = ByteArray(16 * 1024)
-                val read = ins.read(buf)
-                if (read > 0) md.update(buf, 0, read)
-            }
-            md.digest().take(8).joinToString("") { "%02x".format(it) }
-        } catch (_: Exception) {
-            uri.toString().hashCode().toString(16)
-        }
     }
 }
 

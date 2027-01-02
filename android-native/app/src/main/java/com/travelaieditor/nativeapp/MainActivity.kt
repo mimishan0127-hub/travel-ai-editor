@@ -171,6 +171,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            com.travelaieditor.nativeapp.engine.ThumbnailCacheEngine.trimMemory()
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
@@ -1082,6 +1089,8 @@ private fun SelectsSubScreen(
     var highScoreOnly by remember { mutableStateOf(false) }
     var gradeFilter by remember { mutableStateOf<com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.EditorialGrade?>(null) }
     var hideExcluded by remember { mutableStateOf(false) }
+    var confirmOnly by remember { mutableStateOf(false) }
+    val confirmNeedCount = remember(state.selects) { state.selects.count { it.needsUserConfirm && !it.excluded } }
     var sortByScore by remember { mutableStateOf(false) }
     var peekSelectId by remember { mutableStateOf<String?>(null) }
 
@@ -1101,7 +1110,7 @@ private fun SelectsSubScreen(
     val gradeMap = remember(state.selects) {
         com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.computeStratifiedGrades(state.selects)
     }
-    val filtered = remember(state.selects, gradeMap, colorFilter, aiQuickFilter, dynamicClusterFilter, dayFilter, highScoreOnly, gradeFilter, hideExcluded, sortByScore) {
+    val filtered = remember(state.selects, gradeMap, colorFilter, aiQuickFilter, dynamicClusterFilter, dayFilter, highScoreOnly, gradeFilter, hideExcluded, confirmOnly, sortByScore) {
         state.selects
             .filter { colorFilter == null || it.colorTag == colorFilter }
             .filter { dynamicClusterFilter == "all" || it.subClusterTag == dynamicClusterFilter }
@@ -1130,6 +1139,7 @@ private fun SelectsSubScreen(
                 }
             }
             .filter { !hideExcluded || !it.excluded }
+            .filter { !confirmOnly || it.needsUserConfirm }
             .let { list ->
                 if (sortByScore) list.sortedWith(
                     compareBy<SelectClip> { gradeMap[it.id]?.tierRank ?: 3 }
@@ -1145,7 +1155,8 @@ private fun SelectsSubScreen(
         (if (dayFilter != 0) 1 else 0) +
         (if (gradeFilter != null) 1 else 0) +
         (if (highScoreOnly) 1 else 0) +
-        (if (hideExcluded) 1 else 0)
+        (if (hideExcluded) 1 else 0) +
+        (if (confirmOnly) 1 else 0)
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -1164,6 +1175,14 @@ private fun SelectsSubScreen(
                     onClick = { filtersExpanded = !filtersExpanded },
                     accentColor = TealAccent
                 )
+                if (confirmNeedCount > 0) {
+                    StudioPill(
+                        label = "❓ 建議確認 ($confirmNeedCount)",
+                        selected = confirmOnly,
+                        onClick = { confirmOnly = !confirmOnly },
+                        accentColor = AmberAccent
+                    )
+                }
                 if (activeFilterCount > 0) {
                     StudioPill(
                         label = "✕ 清除",
@@ -1176,6 +1195,7 @@ private fun SelectsSubScreen(
                             gradeFilter = null
                             highScoreOnly = false
                             hideExcluded = false
+                            confirmOnly = false
                         },
                         accentColor = DangerRed
                     )

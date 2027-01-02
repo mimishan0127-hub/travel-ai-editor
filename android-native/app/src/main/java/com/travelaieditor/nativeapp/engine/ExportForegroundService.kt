@@ -173,19 +173,6 @@ class ExportForegroundService : Service() {
             } catch (_: Exception) {}
         }
 
-        fun notifyAnalysisProgress(context: Context, done: Int, total: Int) {
-            try {
-                val pct = if (total > 0) ((done * 100) / total).coerceIn(1, 99) else 0
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                val notif = createNotification(
-                    context,
-                    "🧠 AI 背景分析中 ($done / $total · $pct%)",
-                    "10 引擎背景運算中，可安心鎖屏或切至其他 App",
-                    pct
-                )
-                nm.notify(NOTIF_ID, notif)
-            } catch (_: Exception) {}
-        }
 
         fun notifyQueueProgress(
             context: Context,

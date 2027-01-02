@@ -318,6 +318,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     async(Dispatchers.Default) {
                         sem.acquire()
                         try {
+                            if (com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.isCancelled(targetDraftId)) return@async null
+                            com.travelaieditor.nativeapp.engine.ThermalAwareScheduler.maybeCooldown()
                             val p = MediaAnalyzer.stage1ScanVideoProfile(ctx, uri, forceRecompute = forceRecompute)
                             val d = s1Done.incrementAndGet()
                             val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)
@@ -1150,10 +1152,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun getSameSceneAlternates(clip: TimelineClip): List<SelectClip> {
-        if (clip.sceneGroupId <= 0) return emptyList()
-        return _state.value.selects.filter {
-            !it.excluded && it.sceneGroupId == clip.sceneGroupId && it.id != clip.selectId
-        }
+        val st = _state.value
+        val usedIds = st.timeline.clips.map { it.selectId }.toSet()
+        val smartAlts = com.travelaieditor.nativeapp.engine.ClipVectorIndex.findSwapAlternatives(
+            currentClip = clip,
+            allSelects = st.selects,
+            usedSelectIds = usedIds,
+            limit = 8
+        )
+        if (clip.sceneGroupId <= 0) return smartAlts
+        val sameScene = smartAlts.filter { it.sceneGroupId == clip.sceneGroupId }
+        return if (sameScene.isNotEmpty()) sameScene else smartAlts
     }
 
     fun swapClipWithAlternate(clipIdx: Int) {
@@ -1191,6 +1200,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             hasSpeech = chosen.hasSpeech,
             personRole = chosen.personRole,
             subjectType = chosen.subjectType,
+            cognitiveTrunkId = chosen.cognitiveTrunkId,
+            narrativeRole = chosen.narrativeRole,
             subjectClarity = chosen.subjectClarity,
             aestheticScore = chosen.aestheticScore,
             detectedSignText = chosen.detectedSignText,
@@ -1745,10 +1756,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** v7.0 L1 Zero-Friction Cut-Timing Learning + Hard-Lock Protection */
-    fun recordManualCutTimingFeedback(deltaSec: Float) {
-        AestheticMemory.recordCutTimingOffset(getApplication(), deltaSec)
-    }
 
     /** v7.0 Restore previous AestheticMemory snapshot in 1 tap */
     fun restoreLastMemorySnapshot() {
@@ -2153,43 +2160,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         notify("${intent.icon} 已切換意圖模式：${intent.labelZh}（按一鍵導演立即重排）")
     }
 
-    /** Core #8 + #12: Swap Timeline Clip with Same-Station Backup Alternative in 1 Tap */
-    fun swapTimelineClipAlternative(timelineIdx: Int, alt: SelectClip) {
-        val clips = _state.value.timeline.clips
-        val old = clips.getOrNull(timelineIdx) ?: return
-        val slotDur = (old.outSec - old.inSec).coerceAtLeast(0.8f)
-        val slice = com.travelaieditor.nativeapp.engine.TimecodeContract.clampSlice(
-            inSec = alt.inSec,
-            outSec = (alt.inSec + slotDur).coerceAtMost(alt.sourceDurationSec),
-            durationSec = alt.sourceDurationSec
-        )
-        val replacement = old.copy(
-            selectId = alt.id,
-            videoId = alt.videoId,
-            uri = alt.uri,
-            displayName = alt.displayName,
-            sourceDurationSec = alt.sourceDurationSec,
-            inSec = slice.inSec,
-            outSec = slice.outSec,
-            subjectType = alt.subjectType,
-            shotScale = alt.shotScale,
-            aestheticScore = alt.aestheticScore,
-            emotionalEnergy = alt.emotionalEnergy,
-            nimaScore10 = alt.nimaScore10,
-            clipTopSummary = alt.clipTopSummary,
-            sceneGroupId = alt.sceneGroupId,
-            dayIndex = alt.dayIndex,
-            thumbnail = alt.thumbnail,
-            locked = true,
-            lockLevel = com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER
-        )
-        updateTimeline { cur ->
-            val mut = cur.clips.toMutableList()
-            mut[timelineIdx] = replacement
-            cur.copy(clips = mut)
-        }
-        notify("🔁 已原地替換為同場備胎：${alt.displayName}（不打亂踩拍結構）")
-    }
 
     fun setClipSearchQuery(query: String) {
         _state.update { it.copy(clipSearchQuery = query) }
@@ -2203,11 +2173,75 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val t0 = System.currentTimeMillis()
-        val reevaluated = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.applyV24BatchConsensusAndTakeClusters(st.selects)
+        // v25.0 Full 24-Layer Cognitive Re-Adjudication (0.2s zero-decode re-classification on cached sensor features!)
+        val cogReevaluated = st.selects.mapIndexed { idx, s ->
+            if (s.isMemoryLocked) return@mapIndexed s
+            val prev = st.selects.getOrNull(idx - 1)
+            val gpsSpeedKmh = if (prev != null && s.gpsLat != null && s.gpsLng != null && prev.gpsLat != null && prev.gpsLng != null) {
+                val dtSec = kotlin.math.abs(s.capturedAtMs - prev.capturedAtMs) / 1000.0
+                if (dtSec in 3.0..600.0) {
+                    val dLat = Math.toRadians(s.gpsLat - prev.gpsLat)
+                    val dLng = Math.toRadians(s.gpsLng - prev.gpsLng)
+                    val a = kotlin.math.sin(dLat / 2) * kotlin.math.sin(dLat / 2) +
+                        kotlin.math.cos(Math.toRadians(prev.gpsLat)) * kotlin.math.cos(Math.toRadians(s.gpsLat)) *
+                        kotlin.math.sin(dLng / 2) * kotlin.math.sin(dLng / 2)
+                    val distKm = 6371.0 * 2.0 * kotlin.math.atan2(kotlin.math.sqrt(a), kotlin.math.sqrt((1.0 - a).coerceAtLeast(0.0)))
+                    ((distKm / dtSec) * 3600.0).toFloat().coerceIn(0f, 300f)
+                } else 0f
+            } else 0f
+            val solarDeg = if (s.gpsLat != null && s.gpsLng != null) {
+                com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.computeSolarElevationDeg(s.capturedAtMs, s.gpsLat, s.gpsLng)
+            } else 30f
+            val isIndoorPlace = s.root3Place in setOf("DINING_CAFE_AMBIENCE", "RESORT_STAY_INTERIOR", "GALLERY_INDOOR_CULTURE", "GENERAL_INDOOR_SPACE")
+            val isArtClip = s.clipTopSummary.contains("美術館") || s.clipTopSummary.contains("展覽") || s.root3Place == "GALLERY_INDOOR_CULTURE"
+            val ev = com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.SensoryEvidence(
+                clipTopSummary = s.clipTopSummary,
+                clipTopDesc = s.clipTopSummary.substringBefore("("),
+                clipTopSubjectName = s.subjectType.name,
+                clipTopConf = s.subjectClarity,
+                clip64 = s.semanticSig,
+                labels = s.rawLabels,
+                ocrText = s.detectedSignText,
+                yamnetTopHint = s.audioSceneTag,
+                speechRatio = if (s.hasSpeech) 0.50f else 0f,
+                faceAreaRatio = s.faceAreaRatio,
+                foregroundFaceCount = s.foregroundFaceCount,
+                hasBackViewPose = s.hasBackViewPose,
+                hasHandInteraction = s.hasActionPose,
+                shotScale = s.shotScale,
+                luma = s.visualLuminance,
+                sharpness = if (s.fastPanBlur) 12f else 55f,
+                shakeScore = if (s.fastPanBlur) 0.72f else s.motionScore.coerceIn(0f, 0.7f),
+                depthFlatnessAroundSubject = if (isArtClip) 0.95f else 0.45f,
+                topSkyRatio = if (s.shotScale == com.travelaieditor.nativeapp.model.ShotScale.WIDE && !isIndoorPlace && !isArtClip) 0.28f else 0.04f,
+                topThirdDepth = if (isIndoorPlace) 0.35f else 0.92f,
+                internalMotionDelta = if (isArtClip) 0.01f else s.motionScore.coerceAtLeast(0.15f),
+                gpsSpeedKmh = gpsSpeedKmh,
+                solarElevationDeg = solarDeg,
+                isSlowMo = s.captureFps >= 58f
+            )
+            val v = com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.adjudicateClip(ev)
+            val newSub = if (v.isHygieneQuarantined) com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT else v.canonicalSubject
+            val newTag = if (v.primaryBranch.isNotBlank()) "${v.primaryTrunk.icon} ${v.primaryBranch}" else "${v.primaryTrunk.icon} ${v.primaryTrunk.labelZh}"
+            s.copy(
+                subjectType = newSub,
+                secondarySubject = v.secondaryTrunk?.canonicalSubject ?: s.secondarySubject,
+                subClusterTag = newTag,
+                cognitiveTrunkId = v.primaryTrunk.id,
+                cognitiveBranchLabel = v.primaryBranch,
+                secondaryTrunkLabel = v.secondaryTrunk?.labelZh ?: "",
+                cognitiveReason = v.cognitiveReason,
+                needsUserConfirm = v.needsUserConfirm,
+                narrativeRole = v.narrativeRole,
+                root1Entity = if (v.primaryTrunk == com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.PhysicalTrunk.ART_EXHIBITION) "NON_HUMAN_PURE" else s.root1Entity
+            )
+        }
+        val reevaluated = com.travelaieditor.nativeapp.engine.ChapterStoryPlanner.applyV24BatchConsensusAndTakeClusters(cogReevaluated)
+        val confirmCnt = reevaluated.count { it.needsUserConfirm }
         _state.update { it.copy(selects = reevaluated) }
         autoSaveDraft()
         val ms = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-        notify("⚡ v24.0 規則層重算完成（${ms}ms，免重解碼影片），已更新 ${reevaluated.size} 段分類與連拍聚類")
+        notify("⚡ v25.0 二十四層認知重算完成（${ms}ms），已更新 ${reevaluated.size} 段（建議確認：$confirmCnt 段）")
     }
 
     /** Core #9: Android 15 URI Health Audit */
@@ -2229,6 +2263,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun runStorageCleanup(clearThumbs: Boolean) {
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            com.travelaieditor.nativeapp.engine.ThumbnailCacheEngine.trimMemory()
             val rep = com.travelaieditor.nativeapp.engine.StorageQuotaGC.runGc(ctx, clearThumbs)
             val txt = "快取 ${"%.1f".format(rep.cacheMb)}MB · 縮圖 ${"%.1f".format(rep.thumbMb)}MB · 可用 ${rep.freeDeviceMb}MB"
             _state.update { it.copy(storageSummaryText = txt) }
@@ -2270,11 +2305,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ctx = getApplication<Application>()
         val st = _state.value
         viewModelScope.launch(Dispatchers.IO) {
-            val json = com.travelaieditor.nativeapp.engine.DecisionTelemetryEngine.exportDiagnosticJson(
+            val sysJson = com.travelaieditor.nativeapp.engine.DecisionTelemetryEngine.exportDiagnosticJson(
                 st.timeline.projectName, st.selects.size, st.timeline.clips.size
             )
-            val f = com.travelaieditor.nativeapp.engine.PortableProjectExporter.writeExportFile(ctx, "v24_diagnostic_${System.currentTimeMillis()}.json", json)
-            notify("🩺 已匯出脫敏黑盒子診斷報告：${f.name}")
+            val cogJson = com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.exportDiagnosticReportJson(st.selects)
+            val combined = "{\n  \"systemTelemetry\": $sysJson,\n  \"cognitiveBrainV25\": $cogJson\n}"
+            val f = com.travelaieditor.nativeapp.engine.PortableProjectExporter.writeExportFile(ctx, "v25_cognitive_diagnostic_${System.currentTimeMillis()}.json", combined)
+            notify("🩺 已匯出 v25 認知混淆矩陣與黑盒診斷報告：${f.name}")
         }
     }
 }

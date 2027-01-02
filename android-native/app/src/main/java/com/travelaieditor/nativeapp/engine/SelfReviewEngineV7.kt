@@ -1089,7 +1089,7 @@ object SelfReviewEngineV7 {
         if (clips.size < 4 || doc.peopleFocusBias >= 0.85f) return null
         val usedVideoIds = clips.map { it.videoId }.toSet()
         val unusedScenery = allSelects
-            .filter { !it.excluded && !it.isTruePersonShot() && it.videoId !in usedVideoIds && !it.isAwkwardExpr && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) }
+            .filter { !it.excluded && it.narrativeRole != "物理隔離" && it.subjectType != SubjectType.NO_SUBJECT_DEFECT && !it.isTruePersonShot() && it.videoId !in usedVideoIds && !it.isAwkwardExpr && !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) }
             .sortedByDescending { it.highlightScore * 0.6f + it.aestheticScore * 0.4f }
 
         for (i in 1 until clips.size) {
@@ -1211,7 +1211,7 @@ object SelfReviewEngineV7 {
         // 1. Try unused scenic closer in the SAME final chapter
         val benchCloser = allSelects
             .filter {
-                !it.excluded && it.videoId !in usedVids && !it.isTruePersonShot() &&
+                !it.excluded && it.narrativeRole != "物理隔離" && it.subjectType != SubjectType.NO_SUBJECT_DEFECT && it.videoId !in usedVids && !it.isTruePersonShot() &&
                     !it.isAwkwardExpr && !ChapterStoryPlanner.isTransitBroll(it) &&
                     !ChapterStoryPlanner.isSevereFaceOrHeadCrop(it) &&
                     it.dayIndex == last.dayIndex && it.sceneGroupId == last.sceneGroupId &&
@@ -1646,6 +1646,8 @@ object SelfReviewEngineV7 {
         root5Intent = rep.root5Intent,
         secondarySubjectType = rep.secondarySubjectType,
         root6NarrativeRole = rep.root6NarrativeRole,
+        cognitiveTrunkId = rep.cognitiveTrunkId,
+        narrativeRole = rep.narrativeRole,
         cameraGrammarTag = rep.cameraGrammarTag,
         cropPanX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusStartX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,
         cropPanEndX = if (old.cropPanX != 0f || old.cropPanEndX != 0f) ((0.5f - rep.focusEndX) * 0.65f).coerceIn(-0.35f, 0.35f) else 0f,

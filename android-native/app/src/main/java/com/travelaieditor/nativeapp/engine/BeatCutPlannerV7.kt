@@ -34,17 +34,27 @@ object BeatCutPlannerV7 {
      * v24.1 Music-Driven Breathing Multiplier: reads MusicAnalyzerV7's lufsCurve & tempoDensityCurve
      * so quiet/sparse verses naturally breathe longer (1.18x) while loud/dense chorus drops tighten (0.84x).
      */
-    fun computeMusicBreathingMultiplier(music: MusicItem?, tSec: Float): Float {
-        if (music == null || music.durationSec <= 1f) return 1.0f
-        val norm = (tSec / music.durationSec).coerceIn(0f, 0.999f)
-        val lufs = if (music.lufsCurve.isNotEmpty()) {
-            music.lufsCurve[(norm * music.lufsCurve.size).toInt().coerceIn(0, music.lufsCurve.lastIndex)]
-        } else 0.5f
-        val density = if (music.tempoDensityCurve.isNotEmpty()) {
-            music.tempoDensityCurve[(norm * music.tempoDensityCurve.size).toInt().coerceIn(0, music.tempoDensityCurve.lastIndex)]
-        } else 0.5f
-        val intensity = (lufs * 0.55f + density * 0.45f).coerceIn(0f, 1f)
-        return (1.20f - intensity * 0.36f).coerceIn(0.82f, 1.22f)
+    fun computeMusicBreathingMultiplier(music: MusicItem?, tSec: Float, cognitiveTrunkId: String = "", narrativeRole: String = ""): Float {
+        val baseMul = if (music == null || music.durationSec <= 1f) 1.0f else {
+            val norm = (tSec / music.durationSec).coerceIn(0f, 0.999f)
+            val lufs = if (music.lufsCurve.isNotEmpty()) {
+                music.lufsCurve[(norm * music.lufsCurve.size).toInt().coerceIn(0, music.lufsCurve.lastIndex)]
+            } else 0.5f
+            val density = if (music.tempoDensityCurve.isNotEmpty()) {
+                music.tempoDensityCurve[(norm * music.tempoDensityCurve.size).toInt().coerceIn(0, music.tempoDensityCurve.lastIndex)]
+            } else 0.5f
+            val intensity = (lufs * 0.55f + density * 0.45f).coerceIn(0f, 1f)
+            (1.20f - intensity * 0.36f).coerceIn(0.82f, 1.22f)
+        }
+        // v25.0 Director Trunk-to-Music Pacing Alignment (Breathing vistas vs tight action/bridge cuts)
+        val trunkMul = when {
+            narrativeRole == "轉場橋樑" || cognitiveTrunkId == "TRUNK_10_TRANSIT_JOURNEY" -> 0.82f
+            narrativeRole == "視覺揭曉" -> 1.12f
+            cognitiveTrunkId in setOf("TRUNK_02_LAND_NATURE", "TRUNK_03_WATER_OCEAN", "TRUNK_07_ART_EXHIBITION", "TRUNK_06_INTERIOR_STAY") -> 1.10f
+            cognitiveTrunkId in setOf("TRUNK_08_EVENTS_STAGE", "TRUNK_09_SPORTS_ADVENTURE") -> 0.90f
+            else -> 1.0f
+        }
+        return (baseMul * trunkMul).coerceIn(0.75f, 1.32f)
     }
 
     /** v24.1 Action-Completion Tail Guard using strict microsecond TimecodeContract. */
@@ -441,7 +451,8 @@ object BeatCutPlannerV7 {
                     clip.aestheticScore >= 0.72f || clip.shotScale == ShotScale.WIDE -> 1.16f
                     else -> 0.94f
                 }
-                (baseClipDur * ((sectionMul + tensionMul) * 0.5f) * roleBreathMul).coerceIn(minDurs[i], maxDurs[i])
+                val v25MusicBreath = computeMusicBreathingMultiplier(primary, songSec, clip.cognitiveTrunkId, clip.narrativeRole)
+                (baseClipDur * ((sectionMul + tensionMul + v25MusicBreath) / 3f) * roleBreathMul).coerceIn(minDurs[i], maxDurs[i])
             }
 
             // Hard-locked clips keep their exact fixed duration in reconstruction; allow DP to bridge to nearest cue!
@@ -638,6 +649,23 @@ object BeatCutPlannerV7 {
                         newIn = firstClean.tSec.coerceIn(safeLo, max(safeLo, safeHi - desiredRawSpan))
                         newOut = (newIn + desiredRawSpan).coerceAtMost(safeHi)
                     }
+                }
+            }
+
+            // v25.0 Duration-Preserving Action-Peak Tail Guard:
+            // Uses microsecond TimecodeContract via guardClipOutWithActionWindow() so jumps/laughs/pours
+            // aren't chopped mid-action, while shifting BOTH newIn & newOut together to preserve beat-lock!
+            if (c.peakSec > newIn && newOut < c.peakSec + 0.25f) {
+                val guardedOut = guardClipOutWithActionWindow(
+                    proposedOutSec = newOut,
+                    peakSec = c.peakSec,
+                    minOutSec = (newIn + 0.5f).coerceAtMost(safeHi),
+                    maxOutSec = safeHi
+                )
+                val shift = (guardedOut - newOut).coerceAtLeast(0f)
+                if (shift > 0.005f && newOut + shift <= safeHi + 0.005f) {
+                    newOut = (newOut + shift).coerceAtMost(safeHi)
+                    newIn = (newOut - desiredRawSpan).coerceAtLeast(safeLo)
                 }
             }
 

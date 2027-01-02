@@ -530,6 +530,9 @@ data class TimelineClip(
     val secondarySubjectType: SubjectType? = null,
     val root6NarrativeRole: String = "",
     val cameraGrammarTag: String = "",
+    // v25.0 24-Layer Cognitive Reasoning Brain passthrough
+    val cognitiveTrunkId: String = "",
+    val narrativeRole: String = "",
     val thumbnail: Bitmap? = null
 ) {
     val rawDurationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
@@ -538,7 +541,7 @@ data class TimelineClip(
 
     fun isTruePersonShot(): Boolean {
         if (clipKind != ClipKind.VIDEO) return false
-        if (root1Entity == "NON_HUMAN_PURE") return false
+        if (root1Entity == "NON_HUMAN_PURE" || cognitiveTrunkId == "TRUNK_07_ART_EXHIBITION") return false
         if (root1Entity.startsWith("PROTAGONIST") || root1Entity == "COMPANION_CANDID" || root1Entity == "SILHOUETTE_HUMAN") return true
         if (isGroupHero) return true
         if (subjectType == SubjectType.PEOPLE_INTERACTION) return true

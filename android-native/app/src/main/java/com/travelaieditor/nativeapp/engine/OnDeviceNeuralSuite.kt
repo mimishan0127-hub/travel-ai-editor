@@ -408,58 +408,6 @@ object OnDeviceNeuralSuite {
         }
     }
 
-    /** Computes neural voice/lyric probability (0..1) on a 512-sample (32ms @ 16kHz) audio window! */
-    fun estimateSpeechProbVad(context: Context, pcm16k512: FloatArray): Float? {
-        if (pcm16k512.size < 512) return null
-        val t0 = System.currentTimeMillis()
-        val session = getSileroSession(context) ?: return null
-        val env = ortEnv ?: return null
-        return try {
-            val inputNames = session.inputNames
-            val inTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(pcm16k512, 0, 512), longArrayOf(1, 512))
-            val srTensor = OnnxTensor.createTensor(env, java.nio.LongBuffer.wrap(longArrayOf(16000L)), longArrayOf(1))
-            val inputs = mutableMapOf<String, OnnxTensor>()
-            inputs["input"] = inTensor
-            if ("sr" in inputNames) inputs["sr"] = srTensor
-            var stateTensor: OnnxTensor? = null
-            var hTensor: OnnxTensor? = null
-            var cTensor: OnnxTensor? = null
-            if ("state" in inputNames) {
-                // Silero VAD v5 signature: state [2, 1, 128]
-                stateTensor = OnnxTensor.createTensor(env, FloatBuffer.allocate(2 * 1 * 128), longArrayOf(2, 1, 128))
-                inputs["state"] = stateTensor
-            } else if ("h" in inputNames && "c" in inputNames) {
-                // Silero VAD v4 signature: h/c [2, 1, 64]
-                hTensor = OnnxTensor.createTensor(env, FloatBuffer.allocate(2 * 1 * 64), longArrayOf(2, 1, 64))
-                cTensor = OnnxTensor.createTensor(env, FloatBuffer.allocate(2 * 1 * 64), longArrayOf(2, 1, 64))
-                inputs["h"] = hTensor
-                inputs["c"] = cTensor
-            }
-            val prob = try {
-                synchronized(session) {
-                    session.run(inputs).use { out ->
-                        val rawOut = out[0].value
-                        when (rawOut) {
-                            is Array<*> -> (rawOut[0] as? FloatArray)?.firstOrNull() ?: 0f
-                            is FloatArray -> rawOut.firstOrNull() ?: 0f
-                            else -> 0f
-                        }
-                    }
-                }.coerceIn(0f, 1f)
-            } finally {
-                runCatching { inTensor.close() }
-                runCatching { srTensor.close() }
-                runCatching { stateTensor?.close() }
-                runCatching { hTensor?.close() }
-                runCatching { cTensor?.close() }
-            }
-            AiRuntimeTelemetry.recordSuccess("silero_vad", System.currentTimeMillis() - t0, "人聲機率 ${(prob * 100).toInt()}%")
-            prob
-        } catch (e: Exception) {
-            AiRuntimeTelemetry.recordFallback("silero_vad", e.message ?: "fallback")
-            null
-        }
-    }
 
     /**
      * v20.0 Stateful Continuous Silero VAD Scanner:
@@ -935,8 +883,6 @@ object OnDeviceNeuralSuite {
         return emb
     }
 
-    fun classifyZeroShotClip(context: Context, bmp: Bitmap): ClipZeroShotResult =
-        classifyZeroShotClipMultiFrame(context, listOf(bmp), geoPriorHint = "", hasFace = true, lockedRegionCode = "AUTO")
 
     /**
      * v18.0 Region-Aware & Face-Aware 20-Frame Multi-Temporal + Dual-View Center-50% Crop MobileCLIP2 Consensus:
@@ -1387,6 +1333,18 @@ object OnDeviceNeuralSuite {
         (hasFace || isOpenLandmarkOrStreet) && (descZh.contains("路人") || descZh.contains("黑外套") || descZh.contains("背影擋"))
 
     /** Phase-Serialized Memory Cleanup: releases native model sessions immediately after batch completes (Zero OOM!). */
+    /** v25.0 Layer 22: Reports active visual-language backbone (Hot-Swapped SigLIP2/MobileCLIP2 or Built-in Dual Backbone). */
+    fun activeClipBackboneName(context: Context): String {
+        val dir = java.io.File(context.filesDir, "models")
+        if (java.io.File(dir, "siglip2_base_vision.onnx").exists() && java.io.File(dir, "clip_concepts_flagship.bin").exists()) {
+            return "SigLIP2-Base 旗艦底座 (Hot-Swap)"
+        }
+        if (java.io.File(dir, "mobileclip_s2_vision.onnx").exists() && java.io.File(dir, "clip_concepts_flagship.bin").exists()) {
+            return "MobileCLIP2-S2 旗艦底座 (Hot-Swap)"
+        }
+        return "MobileCLIP-S0 + MobileNetV3-Large 雙骨幹 (ONNX 1.23 · 24層認知大腦)"
+    }
+
     @Synchronized
     fun releaseAll(force: Boolean = false) {
         if (!ModelLifecycleManager.canSafelyReleaseModels(force)) {

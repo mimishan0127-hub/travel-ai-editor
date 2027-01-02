@@ -55,8 +55,6 @@ data class LoadedDraft(
  * Stores projects as compact JSON files in app-private storage (filesDir/drafts/).
  */
 object DraftStore {
-    private val draftLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
-    private fun lockFor(draftId: String): Any = draftLocks.computeIfAbsent(draftId) { Any() }
 
     private fun draftsDir(context: Context): File {
         val dir = File(context.filesDir, "drafts")
@@ -393,6 +391,12 @@ object DraftStore {
                     put("secondarySubjectType", s.secondarySubjectType?.name ?: "")
                     put("root6NarrativeRole", s.root6NarrativeRole)
                     put("cameraGrammarTag", s.cameraGrammarTag)
+                    put("cognitiveTrunkId", s.cognitiveTrunkId)
+                    put("cognitiveBranchLabel", s.cognitiveBranchLabel)
+                    put("secondaryTrunkLabel", s.secondaryTrunkLabel)
+                    put("cognitiveReason", s.cognitiveReason)
+                    put("needsUserConfirm", s.needsUserConfirm)
+                    put("narrativeRole", s.narrativeRole)
                     put("trimmedHeadBadSec", s.trimmedHeadBadSec.toDouble())
                     put("trimmedTailBadSec", s.trimmedTailBadSec.toDouble())
                     put("clipAestheticDelta", s.clipAestheticDelta.toDouble())
@@ -602,6 +606,8 @@ object DraftStore {
                         put("secondarySubjectType", c.secondarySubjectType?.name ?: "")
                         put("root6NarrativeRole", c.root6NarrativeRole)
                         put("cameraGrammarTag", c.cameraGrammarTag)
+                        put("cognitiveTrunkId", c.cognitiveTrunkId)
+                        put("narrativeRole", c.narrativeRole)
                     })
                 }
                 put("clips", cArr)
@@ -939,6 +945,12 @@ object DraftStore {
                         secondarySubjectType = o.optString("secondarySubjectType", "").takeIf { it.isNotBlank() }?.let { runCatching { com.travelaieditor.nativeapp.model.SubjectType.valueOf(it) }.getOrNull() },
                         root6NarrativeRole = o.optString("root6NarrativeRole", ""),
                         cameraGrammarTag = o.optString("cameraGrammarTag", ""),
+                        cognitiveTrunkId = o.optString("cognitiveTrunkId", ""),
+                        cognitiveBranchLabel = o.optString("cognitiveBranchLabel", ""),
+                        secondaryTrunkLabel = o.optString("secondaryTrunkLabel", ""),
+                        cognitiveReason = o.optString("cognitiveReason", ""),
+                        needsUserConfirm = o.optBoolean("needsUserConfirm", false),
+                        narrativeRole = o.optString("narrativeRole", ""),
                         trimmedHeadBadSec = o.optDouble("trimmedHeadBadSec", 0.0).toFloat(),
                         trimmedTailBadSec = o.optDouble("trimmedTailBadSec", 0.0).toFloat(),
                         clipAestheticDelta = o.optDouble("clipAestheticDelta", 0.0).toFloat(),
@@ -1122,6 +1134,8 @@ object DraftStore {
                         },
                         root6NarrativeRole = o.optString("root6NarrativeRole", ""),
                         cameraGrammarTag = o.optString("cameraGrammarTag", ""),
+                        cognitiveTrunkId = o.optString("cognitiveTrunkId", ""),
+                        narrativeRole = o.optString("narrativeRole", ""),
                         thumbnail = getThumb(uriStr, (inS + outS) * 0.5f)
                     )
                 )

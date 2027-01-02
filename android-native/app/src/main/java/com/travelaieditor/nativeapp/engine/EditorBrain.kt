@@ -125,18 +125,30 @@ object EditorBrain {
         musicList: List<com.travelaieditor.nativeapp.model.MusicItem> = emptyList(),
         onStage: (ReviewStageUpdate) -> Unit
     ): TimelineDoc {
-        val rawUsable = selects.filter { !it.excluded || it.mustInclude }
+        val rawUsable = selects.filter { it.mustInclude || (!it.excluded && it.narrativeRole != "物理隔離" && it.subjectType != com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT) }
         if (rawUsable.isEmpty()) return current
 
         val targetSec = current.targetDurationSec.coerceIn(10, 1200).toFloat()
         val learnedOffset = if (context != null) AestheticMemory.getLearnedCutOffsetSec(context) else 0f
+        val learnedWeights = context?.let { AestheticMemory.getSelfLearnedWeights(it) }
+        val learnedPaceMul = if (learnedWeights != null) {
+            (learnedWeights.userTrimLengthBias * learnedWeights.durationScaleCorrection).coerceIn(0.86f, 1.16f)
+        } else 1.0f
         val music = current.musicPlan.musicItem
         val bpm = (music?.bpm ?: 115f).coerceIn(70f, 200f)
         val beatLen = 60f / bpm
 
         // ===== STAGE 1: 章節分站與 5 大題材配方規劃 =====
         onStage(ReviewStageUpdate(1, 1, "1. 章節故事與題材配方規劃", "嚴守「${current.theme.label}」配方＋分站章節大→中→特語法..."))
-        val clustered = MediaAnalyzer.clusterScenes(rawUsable)
+        val personalizedUsable = if (context != null) {
+            rawUsable.map { s ->
+                val subjB = AestheticMemory.getSubjectBoost(context, s.subjectType, current.theme)
+                val tagB = AestheticMemory.getTagBoost(context, s.colorTag)
+                val delta = (subjB * 0.14f + tagB * 0.10f).coerceIn(-0.08f, 0.12f)
+                if (kotlin.math.abs(delta) > 0.002f) s.copy(aestheticScore = (s.aestheticScore + delta).coerceIn(0.05f, 1.0f)) else s
+            }
+        } else rawUsable
+        val clustered = MediaAnalyzer.clusterScenes(personalizedUsable)
 
         // Smooth continuous high-BPM scaling (hits ~1.85x at 150 BPM and scales smoothly up to 2.15x at 176-196 BPM!)
         val highBpmFactor = if (bpm > 124f && current.pacingDensity != PacingDensity.MUSIC_DRIVEN) {
@@ -150,9 +162,9 @@ object EditorBrain {
             BeatCutMode.RAPID_BURST -> 0.72f
         }
         val estAvgSec = if (music != null) {
-            (beatLen * current.pacingDensity.beatsPerCut * highBpmFactor * beatDensityFactor).coerceIn(1.45f, 5.5f)
+            (beatLen * current.pacingDensity.beatsPerCut * highBpmFactor * beatDensityFactor * learnedPaceMul).coerceIn(1.45f, 5.5f)
         } else {
-            (current.theme.avgClipSec * current.pacingDensity.multiplier * beatDensityFactor).coerceIn(1.50f, 5.2f)
+            (current.theme.avgClipSec * current.pacingDensity.multiplier * beatDensityFactor * learnedPaceMul).coerceIn(1.50f, 5.2f)
         }
         val lockedClips = current.clips.filter { it.locked || it.lockLevel == com.travelaieditor.nativeapp.model.ClipLockLevel.HARD_USER || it.bypassSelfReview }
         val lockedDur = lockedClips.sumOf { it.playDurationSec.toDouble() }.toFloat()
@@ -353,6 +365,8 @@ object EditorBrain {
                 root5Intent = sel.root5Intent,
                 secondarySubjectType = sel.secondarySubjectType,
                 root6NarrativeRole = sel.root6NarrativeRole,
+                cognitiveTrunkId = sel.cognitiveTrunkId,
+                narrativeRole = sel.narrativeRole,
                 cameraGrammarTag = sel.cameraGrammarTag,
                 thumbnail = sel.thumbnail
             )
@@ -419,6 +433,13 @@ object EditorBrain {
         )
 
         val diag = v9Outcome.report
+        // v25.0 Close Cross-Project Self-Review Learning Loop:
+        // Persist fixed defect codes & 90+ score milestones into AestheticMemory so the Director improves every trip!
+        val fixedCodes = v9Outcome.auditLog
+            .flatMap { line -> Regex("\b[A-Z]{2,}(?:_[A-Z0-9]+)+\b").findAll(line).map { it.value }.toList() }
+            .toSet()
+        AestheticMemory.recordSelfReviewLearning(context, fixedCodes, v9Outcome.score)
+        AestheticMemory.recordDefectLedger(context, fixedCodes)
         onStage(
             ReviewStageUpdate(
                 stage = 6,

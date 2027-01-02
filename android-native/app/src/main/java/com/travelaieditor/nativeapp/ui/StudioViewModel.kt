@@ -319,7 +319,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         sem.acquire()
                         try {
                             if (com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.isCancelled(targetDraftId)) return@async null
-                            com.travelaieditor.nativeapp.engine.ThermalAwareScheduler.maybeCooldown()
+                            com.travelaieditor.nativeapp.engine.ThermalMemoryWatchdog.maybeCooldown()
                             val p = MediaAnalyzer.stage1ScanVideoProfile(ctx, uri, forceRecompute = forceRecompute)
                             val d = s1Done.incrementAndGet()
                             val elapsed = ((System.currentTimeMillis() - runT0) / 1000L).coerceAtLeast(1L)

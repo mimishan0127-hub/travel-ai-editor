@@ -6,6 +6,7 @@ import com.travelaieditor.nativeapp.model.CutCueTier
 import com.travelaieditor.nativeapp.model.DiagnosticReport
 import com.travelaieditor.nativeapp.model.MusicItem
 import com.travelaieditor.nativeapp.model.SelectClip
+import com.travelaieditor.nativeapp.model.SubjectType
 import com.travelaieditor.nativeapp.model.TimelineClip
 import com.travelaieditor.nativeapp.model.TimelineDoc
 import kotlin.math.abs

@@ -438,8 +438,10 @@ object EditorBrain {
         val fixedCodes = v9Outcome.auditLog
             .flatMap { line -> Regex("\b[A-Z]{2,}(?:_[A-Z0-9]+)+\b").findAll(line).map { it.value }.toList() }
             .toSet()
-        AestheticMemory.recordSelfReviewLearning(context, fixedCodes, v9Outcome.score)
-        AestheticMemory.recordDefectLedger(context, fixedCodes)
+        context?.let { ctx ->
+            AestheticMemory.recordSelfReviewLearning(ctx, fixedCodes, v9Outcome.score)
+            AestheticMemory.recordDefectLedger(ctx, fixedCodes)
+        }
         onStage(
             ReviewStageUpdate(
                 stage = 6,

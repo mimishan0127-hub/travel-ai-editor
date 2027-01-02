@@ -5,6 +5,7 @@ import com.travelaieditor.nativeapp.engine.MediaNormalizer
 import com.travelaieditor.nativeapp.engine.PortableProjectExporter
 import com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue
 import com.travelaieditor.nativeapp.engine.QueuedProjectTask
+import com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine
 import com.travelaieditor.nativeapp.engine.RootTaxonomyEngine
 import com.travelaieditor.nativeapp.engine.TimecodeContract
 import com.travelaieditor.nativeapp.model.LightingMood
@@ -184,5 +185,102 @@ class CoreBrainRegressionTest {
         assertFalse("Must not release models while active ref > 0", ModelLifecycleManager.canSafelyReleaseModels(force = true))
         ModelLifecycleManager.release("test_job")
         assertTrue("Force release allowed once ref == 0", ModelLifecycleManager.canSafelyReleaseModels(force = true))
+    }
+
+    @Test
+    fun testV25MtFujiBackViewNeverHijackedByAnimal() {
+        CognitiveReasoningEngine.clearMemoryForTest()
+        val ev = CognitiveReasoningEngine.SensoryEvidence(
+            clipTopSummary = "雪頂高峰與壯麗山岳全景(62%) · 旅人背影走進壯麗風景(33%)",
+            clipTopDesc = "雪頂高峰與壯麗山岳全景",
+            clipTopSubjectName = "NATURE_SCENERY",
+            clipTopConf = 0.62f,
+            labels = listOf("mountain", "lake", "bird", "person"),
+            faceAreaRatio = 0.18f,
+            hasBackViewPose = true,
+            shotScale = ShotScale.WIDE,
+            topSkyRatio = 0.30f,
+            topThirdDepth = 0.95f
+        )
+        val verdict = CognitiveReasoningEngine.adjudicateClip(ev)
+        assertNotEquals(SubjectType.ANIMAL_PET, verdict.canonicalSubject)
+        assertNotEquals(SubjectType.PEOPLE_INTERACTION, verdict.canonicalSubject)
+        assertEquals(CognitiveReasoningEngine.PhysicalTrunk.LAND_NATURE, verdict.primaryTrunk)
+    }
+
+    @Test
+    fun testV25CharrGallery2DFlatArtShieldsCartoonFaceAndAnimal() {
+        CognitiveReasoningEngine.clearMemoryForTest()
+        val ev = CognitiveReasoningEngine.SensoryEvidence(
+            clipTopSummary = "現代美術館與展覽廳(48%)",
+            clipTopDesc = "現代美術館與展覽廳",
+            clipTopSubjectName = "CRAFT_SOUVENIR",
+            clipTopConf = 0.48f,
+            labels = listOf("dog", "cartoon", "painting", "person"),
+            ocrText = "CHARR ¥22,000 ¥44,000 ヌードルドラゴン",
+            faceAreaRatio = 0.12f,
+            foregroundFaceCount = 1,
+            depthFlatnessAroundSubject = 0.95f,
+            internalMotionDelta = 0.01f
+        )
+        val verdict = CognitiveReasoningEngine.adjudicateClip(ev)
+        assertEquals(CognitiveReasoningEngine.PhysicalTrunk.ART_EXHIBITION, verdict.primaryTrunk)
+        assertNotEquals(SubjectType.ANIMAL_PET, verdict.canonicalSubject)
+        assertNotEquals(SubjectType.PEOPLE_INTERACTION, verdict.canonicalSubject)
+    }
+
+    @Test
+    fun testV25OutdoorStorefrontSkyGateBlocksFoodMisclassification() {
+        CognitiveReasoningEngine.clearMemoryForTest()
+        val ev = CognitiveReasoningEngine.SensoryEvidence(
+            clipTopSummary = "酥脆炸物與鐵板街頭小吃(45%)",
+            clipTopDesc = "酥脆炸物與鐵板街頭小吃",
+            clipTopSubjectName = "FOOD_SHOP",
+            clipTopConf = 0.45f,
+            labels = listOf("building", "street", "sign"),
+            ocrText = "Aqua",
+            shotScale = ShotScale.WIDE,
+            topSkyRatio = 0.32f,
+            topThirdDepth = 0.94f
+        )
+        val verdict = CognitiveReasoningEngine.adjudicateClip(ev)
+        assertEquals(CognitiveReasoningEngine.PhysicalTrunk.CITY_ARCH, verdict.primaryTrunk)
+        assertNotEquals(SubjectType.FOOD_SHOP, verdict.canonicalSubject)
+    }
+
+    @Test
+    fun testV25FrostWindshieldAtHighwaySpeedLocksTransit() {
+        CognitiveReasoningEngine.clearMemoryForTest()
+        val ev = CognitiveReasoningEngine.SensoryEvidence(
+            clipTopSummary = "銀白雪景與冬日(52%)",
+            clipTopDesc = "銀白雪景與冬日",
+            clipTopSubjectName = "NATURE_SCENERY",
+            clipTopConf = 0.52f,
+            labels = listOf("windshield", "car", "snow"),
+            gpsSpeedKmh = 48f
+        )
+        val verdict = CognitiveReasoningEngine.adjudicateClip(ev)
+        assertEquals(CognitiveReasoningEngine.PhysicalTrunk.TRANSIT_JOURNEY, verdict.primaryTrunk)
+    }
+
+    @Test
+    fun testV25OneShotPrototypeMemorySnapsSimilarClip() {
+        CognitiveReasoningEngine.clearMemoryForTest()
+        val protoVec = List(32) { i -> if (i % 2 == 0) 0.25f else 0.05f }
+        CognitiveReasoningEngine.recordOneShotCorrection(
+            context = null,
+            clip64 = protoVec,
+            correctedTrunk = CognitiveReasoningEngine.PhysicalTrunk.ART_EXHIBITION,
+            correctedBranch = "美術館畫作"
+        )
+        val ev = CognitiveReasoningEngine.SensoryEvidence(
+            clipTopConf = 0.35f,
+            clip64 = protoVec,
+            labels = listOf("wall")
+        )
+        val verdict = CognitiveReasoningEngine.adjudicateClip(ev)
+        assertEquals(CognitiveReasoningEngine.PhysicalTrunk.ART_EXHIBITION, verdict.primaryTrunk)
+        assertTrue(verdict.cognitiveReason.contains("1-Shot"))
+        CognitiveReasoningEngine.clearMemoryForTest()
     }
 }

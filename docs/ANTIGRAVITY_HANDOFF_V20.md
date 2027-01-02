@@ -205,3 +205,10 @@
 - All 20 Core Architectural Pillars are live in `V24CoreArchitectures.kt`, `ProjectAnalysisQueue.kt`, `RootTaxonomyEngine.kt`, `ChapterStoryPlanner.kt`, `AnalysisCacheStore.kt`, `OnDeviceNeuralSuite.kt`, `ExportForegroundService.kt`, `StudioViewModel.kt`, `StudioModals.kt`, and `MainActivity.kt`.
 - CI runs `CoreBrainRegressionTest` (`./gradlew testDebugUnitTest`) automatically before `assembleDebug`.
 - 6-Stage 100% Full-Watch analysis and 20-round Self-Review remain 100% intact.
+
+## v25.0.0 (`versionCode = 250`) — 24-Layer Cognitive Reasoning Brain
+- Full architecture spec: `docs/V25_COGNITIVE_BRAIN_SPEC.md`
+- New core engine: `engine/CognitiveReasoningEngine.kt` (12 Physical Trunks × 12 Branches = 144 universal de-localized themes, Stage 0 Hygiene Gate, Hypothesis Courtroom with 6 Physical Vetoes, 1-Shot User Prototype Bank, On-Device Weight Adapter, Trip-Wide Visual-Graph Episode Self-Correction, Recurring Protagonist Lock, Anonymized Diagnostic JSON).
+- Upgraded `OnDeviceNeuralSuite.kt`: Fixed `NO_SUBJECT_DEFECT` leak into `clipTopSummary`, added Layer 15 Auto Letterbox Crop + Layer 19 DJI D-Log M / 10-bit HDR Auto Tone-Stretch on AI analysis tensors only, and Layer 22 Flagship Backbone Hot-Swap (`siglip2_base_vision.onnx` / `mobileclip_s2_vision.onnx` in `filesDir/models/` with fallback to bundled `mobileclip_s0_vision.onnx`).
+- De-localized all 28 hardcoded proper nouns in `assets/models/clip_concepts.tsv` (exact 192-line alignment with `clip_concepts.bin`).
+- Added 5 OPPO Find X8 real-world adversarial regression tests in `CoreBrainRegressionTest.kt`.

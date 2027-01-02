@@ -23,7 +23,7 @@ import java.security.MessageDigest
  */
 object AnalysisCacheStore {
     const val FEATURE_SCHEMA_VERSION = 240
-    const val RULE_SCHEMA_VERSION = 240
+    const val RULE_SCHEMA_VERSION = 250
     const val CACHE_SCHEMA_VERSION = 240
 
     private fun cacheDir(context: Context): File {

@@ -1648,7 +1648,13 @@ object MediaAnalyzer {
                         root5Intent = root5d.root5Intent,
                         secondarySubjectType = root5d.secondarySubject,
                         root6NarrativeRole = root5d.root6NarrativeRole,
-                        cameraGrammarTag = root5d.cameraGrammarTag
+                        cameraGrammarTag = root5d.cameraGrammarTag,
+                        cognitiveTrunkId = root5d.cognitiveTrunkId,
+                        cognitiveBranchLabel = root5d.cognitiveBranchLabel,
+                        secondaryTrunkLabel = root5d.secondaryTrunkLabel,
+                        cognitiveReason = root5d.cognitiveReason,
+                        needsUserConfirm = root5d.needsUserConfirm,
+                        narrativeRole = root5d.narrativeRole
                     )
                 )
             }

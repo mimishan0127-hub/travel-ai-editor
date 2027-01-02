@@ -788,22 +788,33 @@ object OnDeviceNeuralSuite {
             val chosen = if (!isWarm && curS2 != null && (clipPoolCounter.getAndIncrement() and 1) == 1) curS2 else curS1
             return chosen to curB
         }
-        if (!assetExists(context, "models/mobileclip_s0_vision.onnx") || !assetExists(context, "models/clip_concepts.bin")) return null
+        val flagshipDir = java.io.File(context.filesDir, "models")
+        val flagshipModel = listOf("siglip2_base_vision.onnx", "mobileclip_s2_vision.onnx")
+            .map { java.io.File(flagshipDir, it) }
+            .firstOrNull { it.exists() && it.length() > 10_000_000L }
+        val flagshipBin = java.io.File(flagshipDir, "clip_concepts_flagship.bin")
+        val flagshipTsv = java.io.File(flagshipDir, "clip_concepts_flagship.tsv")
+        val useFlagship = flagshipModel != null && flagshipBin.exists() && flagshipTsv.exists()
+        if (!useFlagship && (!assetExists(context, "models/mobileclip_s0_vision.onnx") || !assetExists(context, "models/clip_concepts.bin"))) return null
         return try {
             val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
-            val modelBytes = context.assets.open("models/mobileclip_s0_vision.onnx").use { it.readBytes() }
+            val modelBytes = if (useFlagship && flagshipModel != null) {
+                flagshipModel.readBytes()
+            } else {
+                context.assets.open("models/mobileclip_s0_vision.onnx").use { it.readBytes() }
+            }
             val sess1 = createFlagshipOrtSession(env, modelBytes, tryNnapi = false)
             // v18.6 Thermal-Aware 2-Slot Pool: doubles 20-frame FP32 throughput on >= 8GB flagships while leaving 4 cores cool!
             val sess2 = if (Runtime.getRuntime().availableProcessors() >= 6) {
                 runCatching { createFlagshipOrtSession(env, modelBytes, tryNnapi = false) }.getOrNull()
             } else null
 
-            // Load pre-compiled concept vectors (clip_concepts.bin + clip_concepts.tsv)
-            val binBytes = context.assets.open("models/clip_concepts.bin").use { it.readBytes() }
+            // Load pre-compiled concept vectors (flagship hot-swap OR bundled clip_concepts.bin + clip_concepts.tsv)
+            val binBytes = if (useFlagship) flagshipBin.readBytes() else context.assets.open("models/clip_concepts.bin").use { it.readBytes() }
             val bb = ByteBuffer.wrap(binBytes).order(ByteOrder.LITTLE_ENDIAN)
             val n = bb.int
             val dim = bb.int
-            val tsvLines = context.assets.open("models/clip_concepts.tsv").bufferedReader(Charsets.UTF_8).readLines()
+            val tsvLines = if (useFlagship) flagshipTsv.readLines(Charsets.UTF_8) else context.assets.open("models/clip_concepts.tsv").bufferedReader(Charsets.UTF_8).readLines()
             val bank = ArrayList<ClipConceptEntry>(n)
             for (i in 0 until n) {
                 val vec = FloatArray(dim) { bb.float }
@@ -830,18 +841,83 @@ object OnDeviceNeuralSuite {
     private fun extractClipEmbedding(sess: OrtSession, env: OrtEnvironment, bmp: Bitmap): FloatArray? {
         if (bmp.isRecycled || bmp.width < 32 || bmp.height < 32) return null
         val sz = 256
-        val scaled = Bitmap.createScaledBitmap(bmp, sz, sz, true)
+        // v25.0 Layer 15: Auto-strip top/bottom black letterbox bars so AI never mistakes black bars for night sky!
+        val activeBmp = run {
+            val w = bmp.width; val h = bmp.height
+            if (h >= 120 && w >= 120) {
+                var topBar = 0; var botBar = h - 1
+                val stepX = max(1, w / 16)
+                while (topBar < h / 5) {
+                    var sumL = 0
+                    var x = 0
+                    var cnt = 0
+                    while (x < w) {
+                        val c = bmp.getPixel(x, topBar)
+                        sumL += ((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF)
+                        x += stepX; cnt++
+                    }
+                    if (sumL / max(1, cnt * 3) > 14) break
+                    topBar += 4
+                }
+                while (botBar > h - h / 5) {
+                    var sumL = 0
+                    var x = 0
+                    var cnt = 0
+                    while (x < w) {
+                        val c = bmp.getPixel(x, botBar)
+                        sumL += ((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF)
+                        x += stepX; cnt++
+                    }
+                    if (sumL / max(1, cnt * 3) > 14) break
+                    botBar -= 4
+                }
+                val cropH = (botBar - topBar).coerceAtLeast(h / 2)
+                if (topBar >= 8 || botBar <= h - 9) Bitmap.createBitmap(bmp, 0, topBar, w, cropH) else bmp
+            } else bmp
+        }
+        val scaled = Bitmap.createScaledBitmap(activeBmp, sz, sz, true)
+        if (activeBmp != bmp) activeBmp.recycle()
         val px = clipPxBuf.get() ?: IntArray(sz * sz)
         scaled.getPixels(px, 0, sz, 0, 0, sz, sz)
         if (scaled != bmp) scaled.recycle()
 
         val chw = clipChwBuf.get() ?: FloatArray(3 * sz * sz)
         val plane = sz * sz
+        var lumaSum = 0f; var lumaSqSum = 0f; var satSum = 0f
+        var minV = 1f; var maxV = 0f
         for (i in 0 until plane) {
             val c = px[i]
-            chw[i] = ((c shr 16) and 0xFF) / 255f
-            chw[plane + i] = ((c shr 8) and 0xFF) / 255f
-            chw[2 * plane + i] = (c and 0xFF) / 255f
+            val r = ((c shr 16) and 0xFF) / 255f
+            val g = ((c shr 8) and 0xFF) / 255f
+            val b = (c and 0xFF) / 255f
+            chw[i] = r
+            chw[plane + i] = g
+            chw[2 * plane + i] = b
+            if ((i and 15) == 0) {
+                val y = 0.299f * r + 0.587f * g + 0.114f * b
+                lumaSum += y; lumaSqSum += y * y
+                val hi = max(r, max(g, b)); val lo = min(r, min(g, b))
+                satSum += (hi - lo)
+                if (y < minV) minV = y
+                if (y > maxV) maxV = y
+            }
+        }
+        // v25.0 Layer 19: DJI D-Log M / 10-bit HDR Auto Tone-Stretch (for AI analysis tensor ONLY, zero export impact!)
+        val sampleN = max(1, plane / 16)
+        val meanY = lumaSum / sampleN
+        val stdY = sqrt((lumaSqSum / sampleN - meanY * meanY).coerceAtLeast(0f))
+        val meanSat = satSum / sampleN
+        if (stdY < 0.145f && meanSat < 0.165f && (maxV - minV) > 0.08f) {
+            val span = (maxV - minV).coerceAtLeast(0.12f)
+            for (i in 0 until plane) {
+                val r = ((chw[i] - minV) / span).coerceIn(0f, 1f)
+                val g = ((chw[plane + i] - minV) / span).coerceIn(0f, 1f)
+                val b = ((chw[2 * plane + i] - minV) / span).coerceIn(0f, 1f)
+                val y = 0.299f * r + 0.587f * g + 0.114f * b
+                chw[i] = (y + (r - y) * 1.28f).coerceIn(0f, 1f)
+                chw[plane + i] = (y + (g - y) * 1.28f).coerceIn(0f, 1f)
+                chw[2 * plane + i] = (y + (b - y) * 1.28f).coerceIn(0f, 1f)
+            }
         }
         val inName = sess.inputNames.firstOrNull() ?: "pixel_values"
         val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(chw), longArrayOf(1, 3, sz.toLong(), sz.toLong()))
@@ -1004,6 +1080,13 @@ object OnDeviceNeuralSuite {
                         val isOpenScene = geoPriorHint in setOf("SHRINE_TEMPLE", "WATER_RIVER", "NATURE_MOUNTAIN")
                         val blockedPasserbyBack = isPasserbyBackCriticBlocked(entry.descZh, hasFace, isOpenLandmarkOrStreet = isOpenScene)
                         if ((hasFace || !isPortraitNeg) && !blockedPasserbyBack && dot > bestNegCritic) {
+                            bestNegCritic = dot
+                            bestNegDesc = entry.descZh
+                        }
+                    }
+                    "NO_SUBJECT_DEFECT" -> {
+                        // v25.0 Zero Critic Leak Shield: NEVER allow defect/critic strings into clipTopSummary or topic ranking!
+                        if (dot > bestNegCritic) {
                             bestNegCritic = dot
                             bestNegDesc = entry.descZh
                         }

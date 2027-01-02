@@ -269,3 +269,16 @@
 - Wired `MusicItem.lufsCurve` & `tempoDensityCurve` breathing multiplier + `TimecodeContract.snapOutWithActionGuard()` into `BeatCutPlannerV7.kt`; added `isProtectedGoldenBeatCue()` shield (`hits`, `dynamicShiftPoints`, `pauseStutterPoints`, `strongDownbeats`) + safe `firstOrNull()`/`lastOrNull()` into `SelfReviewEngineV7.kt` & `ChapterStoryPlanner.kt`.
 - Hardened `StudioViewModel.kt`: independent non-cancellable `flushCurrentDraftAsync()`, routed `reanalyzeAllVideos()` through `ProjectAnalysisQueue`, synced `cancelAnalysis()`, added Stage 3-4 queue progress + per-5-clip `AtomicCheckpointEngine` persistence, auto-executed `applyV24BatchConsensusAndTakeClusters()` at Stage 6, refreshed `timelineSnapshots` on `loadDraft()`, released unused URI permissions on `deleteDraft()`, and added pre-export 2.5x `StorageQuotaGC` check.
 - Hardened `DraftStore` per-draft lock + atomic writes, `AnalysisCacheStore.saveMusicCache` atomic write, and removed `doc.aspectRatio` from `ExoPlayer` `remember` key in `StudioModals.kt` for 0ms aspect switch.
+
+
+## v25.0.0 (versionCode = 250) — 24-Layer Cognitive Reasoning Brain & 12×12 Universal Taxonomy
+- **24-Layer Cognitive Brain (`engine/CognitiveReasoningEngine.kt`)**:
+  - Stage 0 Physical Hygiene Gate + Stage A 12 Mutually Exclusive Physical Trunks + Stage B 12 De-Localized Branches per Trunk (144 Universal Themes) with Z-Score (`z >= 1.85σ`) & Margin (`>= 0.08`) honest abstention.
+  - 6 Hard Physical Vetoes: 3D Depth Flat-Plane + Price-Tag OCR (`¥/$/€`), Rigid-vs-Living Optical Flow, Back-View Vista Sovereignty, Real-Animal 3-Lock Gate, Sky-Infinity Outdoor vs Ceiling-Close Indoor Gate, and Zero Critic Leak (`NO_SUBJECT_DEFECT` strictly excluded from `clipTopSummary`).
+  - Layer 15 Auto Letterbox Black-Bar Crop + Layer 19 DJI D-Log M / 10-bit HDR Auto Tone-Stretch on AI analysis tensors only (`OnDeviceNeuralSuite.kt`).
+  - Layer 22 Flagship Backbone Hot-Swap Loader (`siglip2_base_vision.onnx` / `mobileclip_s2_vision.onnx` in `filesDir/models/` with automatic fallback to bundled `mobileclip_s0_vision.onnx`).
+  - Layer 9 + 24: 1-Shot User Visual Prototype Bank + On-Device Weight Calibration Adapter hooked into `StudioViewModel.overrideSelectSubject()`.
+  - Trip-Wide Visual-Graph Episode Self-Correction + Recurring Protagonist Face Lock wired at Stage 6 (`ChapterStoryPlanner.applyV24BatchConsensusAndTakeClusters()`).
+- **De-Localized `clip_concepts.tsv`**: All 28 hardcoded Kyoto/Osaka/Tokyo/Thailand/Taiwan/Korea/Vietnam proper nouns replaced with universal physical descriptions (exact 192-line alignment preserved).
+- **UI & Regression Tests**: Added 1-line `💡 思考推論` inside Inspector card (`StudioModals.kt`), active backbone display in v25 Settings Toolbox (100% of existing buttons preserved), and 5 adversarial OPPO Find X8 golden regression tests in `CoreBrainRegressionTest.kt`.
+- **Full Spec Archived**: `docs/V25_COGNITIVE_BRAIN_SPEC.md`.

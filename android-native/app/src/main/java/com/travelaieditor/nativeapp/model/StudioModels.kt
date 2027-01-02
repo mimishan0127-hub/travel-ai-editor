@@ -393,7 +393,14 @@ data class SelectClip(
     // v22.0 Universal Daily-Life + Global-Travel 6D Extensions (dual-label + camera grammar + narrative role)
     val secondarySubjectType: SubjectType? = null,
     val root6NarrativeRole: String = "",
-    val cameraGrammarTag: String = ""
+    val cameraGrammarTag: String = "",
+    // v25.0 24-Layer Cognitive Reasoning Brain fields (100% backward-compatible defaults!)
+    val cognitiveTrunkId: String = "",
+    val cognitiveBranchLabel: String = "",
+    val secondaryTrunkLabel: String = "",
+    val cognitiveReason: String = "",
+    val needsUserConfirm: Boolean = false,
+    val narrativeRole: String = ""
 ) {
     val durationSec: Float get() = (outSec - inSec).coerceAtLeast(0.5f)
     fun root5DSignature(): String = "$root1Entity|$root2Activity|$root3Place"
@@ -402,7 +409,8 @@ data class SelectClip(
      * Single Source of Truth for People Quota (respects Root-1 NON_HUMAN_PURE hard lock!).
      */
     fun isTruePersonShot(): Boolean {
-        if (root1Entity == "NON_HUMAN_PURE") return false
+        if (root1Entity == "NON_HUMAN_PURE" || cognitiveTrunkId == "TRUNK_07_ART_EXHIBITION") return false
+        if (hasBackViewPose && faceAreaRatio < 0.25f && subjectType != SubjectType.PEOPLE_INTERACTION) return false
         if (root1Entity.startsWith("PROTAGONIST") || root1Entity == "COMPANION_CANDID" || root1Entity == "SILHOUETTE_HUMAN") return true
         if (isGroupHero) return true
         if (subjectType == SubjectType.PEOPLE_INTERACTION) return true

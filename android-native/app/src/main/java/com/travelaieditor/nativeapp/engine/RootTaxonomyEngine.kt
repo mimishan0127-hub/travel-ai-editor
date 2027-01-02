@@ -74,7 +74,14 @@ object RootTaxonomyEngine {
         // v22.0 6D Universal Extensions (dual-label + camera grammar + narrative role)
         val secondarySubject: SubjectType? = null,
         val root6NarrativeRole: String = "CORE_EXPERIENCE",
-        val cameraGrammarTag: String = "MEDIUM_ACTION"
+        val cameraGrammarTag: String = "MEDIUM_ACTION",
+        // v25.0 24-Layer Cognitive Reasoning Brain outputs
+        val cognitiveTrunkId: String = "",
+        val cognitiveBranchLabel: String = "",
+        val secondaryTrunkLabel: String = "",
+        val cognitiveReason: String = "",
+        val needsUserConfirm: Boolean = false,
+        val narrativeRole: String = ""
     )
 
     data class Signals(
@@ -189,10 +196,17 @@ object RootTaxonomyEngine {
             clip.contains("柴犬") || clip.contains("狗狗") || clip.contains("小狗") || clip.contains("小鹿") || clip.contains("奈良鹿") ||
             clip.contains("飛鳥") || clip.contains("海鷗") || clip.contains("鴿子") || clip.contains("鴨子") || clip.contains("天鵝") ||
             clip.contains("動物") || clip.contains("水族") || clip.contains("海豚") || clip.contains("寵物") || clip.contains("騎馬")
-        val clipIsStrongScenicOrStreet = clipIsIconicLandmarkOrWater || clipIsSouvenirOrDaruma ||
+        val clipIsGalleryOrFlatArt = clip.contains("美術館") || clip.contains("展覽") || clip.contains("畫作") ||
+            clip.contains("teamlab") || clip.contains("博物館") ||
+            Regex("([¥￥$€£]|nt\\$|円)\\s*\\d{2,6}", RegexOption.IGNORE_CASE).containsMatchIn(sig.ocrText)
+        val clipIsStrongScenicOrStreet = clipIsIconicLandmarkOrWater || clipIsSouvenirOrDaruma || clipIsGalleryOrFlatArt ||
             clip.contains("步道") || clip.contains("夜景") || clip.contains("商店街") ||
-            clip.contains("建築") || clip.contains("街道") || clip.contains("運河")
-        val hasAnimalLbl = !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) && (
+            clip.contains("建築") || clip.contains("街道") || clip.contains("運河") ||
+            clip.contains("雪頂") || clip.contains("雪山") || clip.contains("山岳") || clip.contains("富士") ||
+            clip.contains("全景") || clip.contains("湖") || clip.contains("海")
+        // v25.0 Real-Animal 3-Lock Gate: NEVER fire inside Art Gallery / 2D Flat Art or Wide Scenic Vistas without strong CLIP animal consensus!
+        val hasAnimalLbl = !clipIsGalleryOrFlatArt && !(clipIsStrongScenicOrStreet && !clipHasAnimalConcept) &&
+            !(sig.shotScale == ShotScale.WIDE && !clipHasAnimalConcept) && (
             hasWord("cat") || hasWord("cats") || hasWord("kitten") || hasWord("dog") || hasWord("dogs") || hasWord("puppy") ||
                 hasWord("deer") || hasWord("bird") || hasWord("birds") || hasWord("animal") || hasWord("horse") ||
                 hasWord("wildlife") || hasWord("pet") || hasWord("pets") || clipHasAnimalConcept
@@ -481,20 +495,67 @@ object RootTaxonomyEngine {
             else -> "CORE_EXPERIENCE"
         }
 
+        // v25.0 24-Layer Cognitive Hypothesis Courtroom Adjudication
+        val cogEvidence = CognitiveReasoningEngine.SensoryEvidence(
+            clipTopSummary = sig.clipTopSummary,
+            clipTopDesc = sig.clipTopSummary.substringBefore("("),
+            clipTopSubjectName = sig.clipTopSubjectName,
+            clipTopConf = sig.clipTopConfidence,
+            labels = sig.rawLabels,
+            ocrText = sig.ocrText,
+            yamnetTopHint = sig.audioSceneTag,
+            speechRatio = if (sig.hasGenuineVocal) 0.50f else 0f,
+            faceAreaRatio = sig.faceAreaRatio,
+            foregroundFaceCount = sig.foregroundFaceCount,
+            hasBackViewPose = sig.isBackViewPose,
+            hasHandInteraction = sig.hasHandAction || root1 == "HAND_ACTION_POV" || root1 == "HANDS_POV_CRAFT",
+            shotScale = sig.shotScale,
+            luma = sig.meanLuma,
+            sharpness = sig.roiSharpness,
+            shakeScore = if (sig.roiSharpness < 14f) 0.72f else sig.motionScore.coerceIn(0f, 0.7f),
+            depthFlatnessAroundSubject = if (clipIsGalleryOrFlatArt || isFakeStatueOrScreenFace) 0.94f else 0.45f,
+            topSkyRatio = if (sig.shotScale == ShotScale.WIDE && !clipIsGalleryOrFlatArt && root3 !in setOf("DINING_CAFE_AMBIENCE", "RESORT_STAY_INTERIOR", "GALLERY_INDOOR_CULTURE", "GENERAL_INDOOR_SPACE")) 0.26f else 0.04f,
+            topThirdDepth = if (root3 in setOf("DINING_CAFE_AMBIENCE", "RESORT_STAY_INTERIOR", "GALLERY_INDOOR_CULTURE", "GENERAL_INDOOR_SPACE")) 0.35f else 0.92f,
+            internalMotionDelta = if (clipIsGalleryOrFlatArt || isFakeStatueOrScreenFace) 0.01f else sig.motionScore.coerceAtLeast(0.15f),
+            startEndSemanticSim = if (sig.isRevealArc) 0.65f else 0.90f,
+            isSlowMo = isSuperSlowMo
+        )
+        val cogVerdict = CognitiveReasoningEngine.adjudicateClip(cogEvidence)
+        val finalSubject = when {
+            isHardReject || cogVerdict.isHygieneQuarantined -> SubjectType.NO_SUBJECT_DEFECT
+            cogVerdict.primaryTrunk == CognitiveReasoningEngine.PhysicalTrunk.ART_EXHIBITION -> SubjectType.CRAFT_SOUVENIR
+            canonicalSubject == SubjectType.ANIMAL_PET && cogVerdict.primaryTrunk != CognitiveReasoningEngine.PhysicalTrunk.REAL_ANIMAL -> cogVerdict.canonicalSubject
+            canonicalSubject == SubjectType.PEOPLE_INTERACTION && sig.isBackViewPose && sig.faceAreaRatio < 0.25f -> cogVerdict.canonicalSubject
+            cogVerdict.zScore >= 2.15f -> cogVerdict.canonicalSubject
+            else -> canonicalSubject
+        }
+        val finalSecondary = secondarySubject ?: cogVerdict.secondaryTrunk?.canonicalSubject
+        val finalSubCluster = if (cogVerdict.primaryBranch.isNotBlank()) {
+            "${cogVerdict.primaryTrunk.icon} ${cogVerdict.primaryBranch}"
+        } else {
+            canonicalSubCluster
+        }
+
         return Root5DResult(
-            root1Entity = root1,
+            root1Entity = if (cogVerdict.primaryTrunk == CognitiveReasoningEngine.PhysicalTrunk.ART_EXHIBITION) "NON_HUMAN_PURE" else root1,
             root2Activity = root2,
             root3Place = root3,
             root4Climate = root4,
             root5Intent = root5,
-            canonicalSubject = canonicalSubject,
-            canonicalSubCluster = canonicalSubCluster,
+            canonicalSubject = finalSubject,
+            canonicalSubCluster = finalSubCluster,
             criticScorePenalty = criticPen,
-            isHardRejected = isHardReject,
+            isHardRejected = isHardReject || cogVerdict.isHygieneQuarantined,
             isTransitExempt = isTransitExempt,
-            secondarySubject = secondarySubject,
+            secondarySubject = finalSecondary,
             root6NarrativeRole = root6Role,
-            cameraGrammarTag = cameraGrammar
+            cameraGrammarTag = cameraGrammar,
+            cognitiveTrunkId = cogVerdict.primaryTrunk.id,
+            cognitiveBranchLabel = cogVerdict.primaryBranch,
+            secondaryTrunkLabel = cogVerdict.secondaryTrunk?.labelZh ?: "",
+            cognitiveReason = cogVerdict.cognitiveReason,
+            needsUserConfirm = cogVerdict.needsUserConfirm,
+            narrativeRole = cogVerdict.narrativeRole
         )
     }
 

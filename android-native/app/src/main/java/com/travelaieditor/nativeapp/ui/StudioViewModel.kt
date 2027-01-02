@@ -102,6 +102,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     init {
         val ctx = getApplication<Application>()
         com.travelaieditor.nativeapp.engine.ThermalMemoryWatchdog.init(ctx)
+        com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.loadMemory(ctx)
         viewModelScope.launch {
             com.travelaieditor.nativeapp.engine.ProjectAnalysisQueue.snapshot.collect { snap ->
                 _state.update { it.copy(queueSnapshot = snap) }
@@ -1347,6 +1348,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             isMemoryLocked = true,
                             subClusterTag = newSubTag,
                             subjectClarity = if (isDefect) 0.18f else maxOf(s.subjectClarity, 0.85f),
+                            needsUserConfirm = false,
+                            cognitiveTrunkId = com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.PhysicalTrunk.fromSubjectType(newSubject).id,
+                            cognitiveReason = "📌 使用者手動定案（已寫入 1-Shot 個人視覺記憶）",
                             summary = "📌記憶·$rolePrefix$newSubTag · ${(s.highlightScore * 100).toInt()}分"
                         )
                     }
@@ -1356,6 +1360,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val ctx = getApplication<Application>()
         val isDefect = newSubject == com.travelaieditor.nativeapp.model.SubjectType.NO_SUBJECT_DEFECT
         if (targetClip != null) {
+            if (!isDefect) {
+                com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.recordOneShotCorrection(
+                    context = ctx,
+                    clip64 = targetClip.semanticSig,
+                    correctedTrunk = com.travelaieditor.nativeapp.engine.CognitiveReasoningEngine.PhysicalTrunk.fromSubjectType(newSubject),
+                    correctedBranch = cleanCustom,
+                    wasClipWrong = targetClip.subjectType != newSubject
+                )
+            }
             AestheticMemory.saveMediaLabelOverride(
                 context = ctx,
                 displayName = targetClip.displayName,

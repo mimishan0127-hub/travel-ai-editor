@@ -103,6 +103,9 @@ object ChapterStoryPlanner {
                 siblingGroupId = clusterId,
                 privacyCaution = c.privacyCaution || safety.privacyAlert.isNotBlank()
             )
+        }.let { enriched ->
+            // v25.0 Layer 4 + 12 + 21: Trip-Wide Visual-Graph Episode Self-Correction & Recurring Protagonist Lock
+            CognitiveReasoningEngine.runTripWideCognitivePass(enriched)
         }
     }
 

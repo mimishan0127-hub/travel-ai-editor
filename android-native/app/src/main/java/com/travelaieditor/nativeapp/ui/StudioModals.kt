@@ -916,7 +916,7 @@ fun SelectPeekBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("🔬 v24.1 二十核心鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
+                    Text("🔬 v25.0 二十四層認知鑑識儀表", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TealAccent)
                     StudioBadge(
                         text = if (framingOk) "✅ 構圖居中正常" else "⚠️ 邊緣切臉風險",
                         color = if (framingOk) TealAccent else AmberAccent
@@ -980,6 +980,15 @@ fun SelectPeekBottomSheet(
                         "🧠 ${select.clipTopSummary.split(" · ").take(2).joinToString(" · ")}",
                         fontSize = 10.5.sp,
                         color = Color(0xFFC084FC),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (select.cognitiveReason.isNotBlank()) {
+                    Text(
+                        "💡 思考推論：${select.cognitiveReason}",
+                        fontSize = 10.sp,
+                        color = if (select.needsUserConfirm) AmberAccent else Color(0xFF38BDF8),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1518,8 +1527,10 @@ fun SettingsBoostBottomSheet(
 
             // v24.0 20-Core Engine Toolbox Card
             StudioCard {
-                Text("⚙️ v24.1 二十核心引擎工具箱", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
-                Text("0.2 秒免重解碼規則重算、URI 健康體檢、儲存清理，以及標準 FCPXML/EDL 開放匯出。", fontSize = 11.sp, color = MutedText)
+                Text("⚙️ v25.0 二十四層認知大腦工具箱", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TealAccent)
+                val backboneCtx = androidx.compose.ui.platform.LocalContext.current
+                val activeBackbone = remember { com.travelaieditor.nativeapp.engine.OnDeviceNeuralSuite.activeClipBackboneName(backboneCtx) }
+                Text("視覺底座：$activeBackbone · 含 12×12 萬用樹、1-Shot 記憶、0.2 秒規則重算與匿名診斷匯出。", fontSize = 11.sp, color = MutedText)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = onRecomputeRulesV24, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
                         Text("⚡ 0.2s 規則重算", fontSize = 10.5.sp, maxLines = 1)

@@ -11,8 +11,8 @@ android {
         applicationId = "com.travelaieditor.nativeapp"
         minSdk = 26
         targetSdk = 34
-        versionCode = 241
-        versionName = "24.1.0"
+        versionCode = 250
+        versionName = "25.0.0"
         ndk {
             // All modern flagship & mid-range Android devices (Snapdragon, Dimensity, Tensor, Exynos)
             abiFilters += listOf("arm64-v8a")
@@ -89,9 +89,9 @@ dependencies {
 
     // v9.2 On-Device Neural Network Runtimes (100% Offline, ZERO .so JNI collision!):
     // MediaPipe Vision (HandLandmarker + MobileNetV3) + Native TFLite (YAMNet 521) + ONNX Runtime (Silero VAD + Depth V2)
-    implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    implementation("com.google.mediapipe:tasks-vision:0.10.26")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.0")
     // v11.0 Pure-Java LAME MP3 Encoder (ZERO native .so conflict, exports standard .mp3 directly!)
     implementation("de.sciss:jump3r:1.0.5")
 
